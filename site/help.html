@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help | Postie</title>
+<meta name="description" content="Troubleshooting, frequently asked questions, security and privacy, and how to remove Postie.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<noscript><style>.copy { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="index.html"><svg class="mark" viewBox="0 0 32 24" aria-hidden="true" focusable="false"><path d="M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="27" cy="12" r="3.4" fill="currentColor"/></svg>Postie</a>
+    <nav aria-label="Main">
+      <ul class="nav">
+        <li><a href="index.html">Product</a></li>
+        <li><a href="guide.html">Guide</a></li>
+        <li><a href="using.html">Using it</a></li>
+        <li><a href="help.html" aria-current="page">Help</a></li>
+        <li class="ext"><a href="https://github.com/darkiceinteractive/postie">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="page-head">
+    <div class="wrap">
+      <h1>Help</h1>
+      <p class="lede">Troubleshooting, questions people ask, how security and privacy work, and how to remove everything.</p>
+    </div>
+  </div>
+
+  <div class="wrap guide" style="padding-top:2.5rem">
+
+    <nav class="toc" aria-label="On this page">
+      <h2>On this page</h2>
+      <ul>
+        <li><a href="#troubleshooting">Troubleshooting</a></li>
+        <li><a href="#faq">Questions</a></li>
+        <li><a href="#security">Security and privacy</a></li>
+        <li><a href="#remove">Removing everything</a></li>
+      </ul>
+    </nav>
+
+    <div>
+
+      <section class="part" id="troubleshooting">
+        <h2>Troubleshooting</h2>
+        <p class="muted">Find what you see on the left. The cause and the fix are on the right.</p>
+
+        <div class="trouble" id="t-weekly">
+          <h3>Sign-ins stop working after a week</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>The Google app was left in Testing. In Testing, Google expires every sign-in after 7 days.</dd>
+            <dt>Fix</dt><dd>In the Google console, go to Google Auth Platform, then Audience. Choose Publish app, then Confirm, until the status reads "In production". Then add the affected accounts again.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-notallowed">
+          <h3>"Not allowed" when signing in to the account page</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>You signed in with an address that is not the owner address.</dd>
+            <dt>Fix</dt><dd>Sign in with the owner address. Only the owner address, or the addresses you set, can sign in.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-needs">
+          <h3>An account shows "Needs permissions"</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>A box was left unticked at Google.</dd>
+            <dt>Fix</dt><dd>Add the account again and tick every permission.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-signin">
+          <h3>An account shows "Sign in again"</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>Access was revoked or has expired.</dd>
+            <dt>Fix</dt><dd>Add the account again.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-workaccount">
+          <h3>A work account is refused</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>Administrator policy. A Google Workspace administrator can block unverified apps.</dd>
+            <dt>Fix</dt><dd>The administrator has to allow the app. In the Admin console: Security, Access and data control, API controls, Manage App Access, Configure new app. Enter the OAuth client ID and mark it Trusted.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-fewresults">
+          <h3>Fewer results than expected when searching all accounts</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>A free plan limit. Cloudflare allows 50 outgoing calls per request on the free plan, so each account returns fewer results as you add accounts.</dd>
+            <dt>Fix</dt><dd>Search one account by name, which is unaffected. Or use the paid Workers plan, US$5 a month, which lifts the limit.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-publish">
+          <h3>Publish app is greyed out</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>Branding is not finished. Google will not let you publish until it is.</dd>
+            <dt>Fix</dt><dd>Fill in Branding first: the application home page, the privacy policy link and the authorised domain. Save, then publish. The values are in <a href="guide.html#google">step 5 of the guide</a>.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-redirect">
+          <h3>redirect_uri_mismatch at Google</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>The 2 authorised redirect URIs do not match your address.</dd>
+            <dt>Fix</dt><dd>In Clients, check that they match your address exactly: <code>&lt;your address&gt;/login/callback</code> and <code>&lt;your address&gt;/google/callback</code>.</dd>
+          </dl>
+        </div>
+      </section>
+
+      <section class="part" id="faq">
+        <h2>Questions</h2>
+        <details>
+          <summary>Do I have to pay?</summary>
+          <p>No. It is free, under the MIT licence. The free Cloudflare Workers plan covers normal use with a few accounts. The paid plan is US$5 a month and lifts the limit on searching across all accounts.</p>
+        </details>
+        <details>
+          <summary>Can I mix personal Gmail and Google Workspace accounts?</summary>
+          <p>Yes. It works with both, mixed. A Workspace administrator can block unverified apps, so a work account may need the administrator to allow the app.</p>
+        </details>
+        <details>
+          <summary>Why is there no hosted version?</summary>
+          <p>Reading other people's Gmail needs Google to verify the app, and an independent security assessment every year. I would also be holding everyone's mailbox access. Running your own copy avoids both.</p>
+        </details>
+        <details>
+          <summary>Why does Google say it has not verified the app?</summary>
+          <p>That is expected for your own app. Choose Advanced, then continue, and tick every permission. For your own use you do not need to submit for verification. An unverified app can be used by up to 100 Google accounts.</p>
+        </details>
+        <details>
+          <summary>Can Claude send email?</summary>
+          <p>There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts with Send on. Send is off until you switch it on.</p>
+        </details>
+        <details>
+          <summary>Does it keep a copy of my mail?</summary>
+          <p>No. Mail is fetched when Claude asks and passed straight through, not kept.</p>
+        </details>
+        <details>
+          <summary>Which clients can I use?</summary>
+          <p>Claude Code, claude.ai, Claude Desktop and Codex. The steps for each are in <a href="using.html#connect">Using it</a>.</p>
+        </details>
+        <details>
+          <summary>Can I run it on my own machine instead of Cloudflare?</summary>
+          <p>A Docker image is included. It is experimental.</p>
+        </details>
+        <details>
+          <summary>What is planned?</summary>
+          <p>Telling Claude when new mail arrives, Calendar, and other mail providers. None of these is built yet.</p>
+        </details>
+        <details>
+          <summary>How do I update it?</summary>
+          <p>Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</p>
+        </details>
+        <details>
+          <summary>Is there something better?</summary>
+          <p>If there is a more mature tool that already does this, I would like to know about it. Open an issue at <a href="https://github.com/darkiceinteractive/postie/issues">https://github.com/darkiceinteractive/postie/issues</a> and point me at it.</p>
+        </details>
+      </section>
+
+      <section class="part" id="security">
+        <h2>Security and privacy</h2>
+        <dl class="board">
+          <div><dt>Where it runs</dt><dd>In your own Cloudflare account. It talks to Google with your own Google app.</dd></div>
+          <div><dt>Tokens</dt><dd>Access tokens are encrypted and stored in your account.</dd></div>
+          <div><dt>Your mail</dt><dd>Fetched when Claude asks and passed straight through, not kept.</dd></div>
+          <div><dt>Who can sign in</dt><dd>Only the owner address, or the addresses you set.</dd></div>
+          <div><dt>Permissions</dt><dd>The switches are enforced on the server. There is no direct send tool, and Send is off until you switch it on.</dd></div>
+          <div><dt>Removing an account</dt><dd>Deletes its token and revokes it at Google.</dd></div>
+          <div><dt>Privacy page</dt><dd>The server serves its own privacy page, at <code>&lt;your address&gt;/privacy</code>.</dd></div>
+          <div><dt>Unverified app</dt><dd>Your Google app is unverified, which is expected for your own use. An unverified app can be used by up to 100 Google accounts.</dd></div>
+          <div><dt>Questions</dt><dd>Open an issue at <a href="https://github.com/darkiceinteractive/postie/issues">https://github.com/darkiceinteractive/postie/issues</a>.</dd></div>
+        </dl>
+      </section>
+
+      <section class="part" id="remove">
+        <h2>Removing everything</h2>
+        <p>Go in this order.</p>
+        <ol class="steps compact" style="max-width:46rem">
+          <li><p>Remove each account on the account page. This deletes its token and revokes it at Google. Do this first, while the server is still running.</p></li>
+          <li><p>Remove the connector from each Claude client you added it to.</p></li>
+          <li><p>Delete the server from your Cloudflare account.</p></li>
+          <li><p>Delete the Google Cloud project. This removes your Google app, with its Client ID and secret.</p></li>
+        </ol>
+        <div class="next">
+          <p>Want to set it up again? <a href="guide.html">The setup guide</a></p>
+          <p><a href="using.html">Using it</a></p>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <p>MIT licence</p>
+    <p>Made by Dark Ice</p>
+    <p><a href="https://github.com/darkiceinteractive/postie">https://github.com/darkiceinteractive/postie</a></p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>

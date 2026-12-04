@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup guide | Postie</title>
+<meta name="description" content="Step by step setup for Postie, with the exact values to type in the Google Cloud console.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<noscript><style>.copy { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="index.html"><svg class="mark" viewBox="0 0 32 24" aria-hidden="true" focusable="false"><path d="M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="27" cy="12" r="3.4" fill="currentColor"/></svg>Postie</a>
+    <nav aria-label="Main">
+      <ul class="nav">
+        <li><a href="index.html">Product</a></li>
+        <li><a href="guide.html" aria-current="page">Guide</a></li>
+        <li><a href="using.html">Using it</a></li>
+        <li><a href="help.html">Help</a></li>
+        <li class="ext"><a href="https://github.com/darkiceinteractive/postie">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="page-head">
+    <div class="wrap">
+      <h1>Setup guide</h1>
+      <p class="lede">First setup takes about half an hour, and most of it is in the Google console. Do the steps in order. Every value you need to type has a Copy button.</p>
+    </div>
+  </div>
+
+  <div class="wrap guide" style="padding-top:2.5rem">
+
+    <nav class="toc" aria-label="On this page">
+      <h2>On this page</h2>
+      <ul>
+        <li><a href="#before">Before you start</a></li>
+        <li><a href="#button">Or use the button</a></li>
+        <li><a href="#start">Start the command</a></li>
+        <li><a href="#google">The Google console</a></li>
+        <li><a href="#finish">Finish</a></li>
+        <li><a href="#later">Check it, then update later</a></li>
+      </ul>
+    </nav>
+
+    <div>
+
+      <section class="part" id="before">
+        <h2>Before you start</h2>
+        <ul class="ruled">
+          <li>Node.js 22.12 or newer.</li>
+          <li>A Cloudflare account. The free Workers plan is enough for a few accounts.</li>
+          <li>A Google account to own a free Google Cloud project.</li>
+          <li>About half an hour.</li>
+        </ul>
+        <p class="small muted" style="margin-top:1rem">You do five things by hand, because nobody else should do them for you: sign in to Cloudflare, the Google console steps, paste the Client ID and secret, sign in, and add each mailbox.</p>
+        <p class="small muted">Wherever you see <code>&lt;your address&gt;</code>, type the address of your server. <code>&lt;your-subdomain&gt;</code> is the part of your address just before <code>.workers.dev</code>.</p>
+      </section>
+
+      <section class="part" id="button">
+        <h2>Or use the button, no terminal</h2>
+        <p class="lede">If you would rather not use a terminal, the Deploy to Cloudflare button does the same job. You need a GitHub account instead of Node.js.</p>
+        <ul class="ruled">
+          <li>Choose <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie">Deploy to Cloudflare</a>, and sign in to Cloudflare and GitHub when asked.</li>
+          <li>The form asks for one value, <code>SETUP_CODE</code>. Make up a passphrase of 12 characters or more and keep it.</li>
+          <li>When the deploy finishes, open your server address. It ends in <code>.workers.dev</code>.</li>
+          <li>The page shows the same Google console steps as below, with the values for your address filled in. Do them, then paste the Client ID and secret, the Google address you will sign in with, and your setup code.</li>
+          <li>Sign in, add your mailboxes and connect Claude.</li>
+        </ul>
+        <p class="small muted" style="margin-top:1rem">Changing <code>SETUP_CODE</code> in Cloudflare later resets setup. You would enter the Google values again and add each mailbox again.</p>
+      </section>
+
+      <section class="part" id="start">
+        <h2>Start the command</h2>
+        <ol class="steps">
+          <li>
+            <div class="body">
+              <h3>Check Node.js</h3>
+              <p>Open a terminal and run this. It should show 22.12 or newer.</p>
+              <ul class="vals">
+                <li><span class="k">Command</span><code class="v">node --version</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Run the command</h3>
+              <p>It checks your Cloudflare login, deploys a small server to your own Cloudflare account, then walks you through the Google steps. If you are not signed in to Cloudflare, sign in when it asks.</p>
+              <ul class="vals">
+                <li><span class="k">Command</span><code class="v">npx postie-mcp</code><button class="copy primary" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">Keep the terminal open. It will ask for the Client ID and secret in step 9. Now go to the Google console.</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="part" id="google">
+        <h2>The Google console</h2>
+        <p class="lede">Six parts, steps 3 to 8. Do them in this order. Google will not let you skip ahead.</p>
+
+        <ol class="steps" style="counter-reset: step 2">
+          <li>
+            <div class="body">
+              <h3>Create a project and turn on the Gmail API</h3>
+              <p class="where">In the Google Cloud console, signed in as the Google account that will own the project.</p>
+              <ul>
+                <li>Create a project. Give it a name you will recognise.</li>
+                <li>Go to APIs and Services, then Library.</li>
+                <li>Find the Gmail API and choose Enable.</li>
+              </ul>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Get started with Google Auth Platform</h3>
+              <p class="where">Google Auth Platform, then Get started.</p>
+              <ul class="vals">
+                <li><span class="k">App name</span><code class="v">Postie</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">User support email</span><span class="v">Your own email address</span></li>
+                <li><span class="k">Audience</span><span class="v">Choose External</span></li>
+                <li><span class="k">Contact email</span><span class="v">Your own email address</span></li>
+              </ul>
+              <p class="hint">The app name can be any plain name. Agree to Google's API user data policy, then choose Create.</p>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Fill in Branding</h3>
+              <p class="where">Google Auth Platform, then Branding.</p>
+              <ul class="vals">
+                <li><span class="k">Application home page</span><code class="v">&lt;your address&gt;</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Privacy policy link</span><code class="v">&lt;your address&gt;/privacy</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Authorised domain</span><code class="v">&lt;your-subdomain&gt;.workers.dev</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">Replace the parts in angle brackets with your own address, then choose Save. The authorised domain above is for a workers.dev address.</p>
+              <div class="attn">
+                <p><span class="lead">Set all 3.</span> Google will not let you publish the app until they are set. Your server serves its own privacy page, so the privacy policy link works.</p>
+              </div>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Publish the app</h3>
+              <p class="where">Google Auth Platform, then Audience.</p>
+              <p>Choose Publish app, then Confirm. The status should read "In production".</p>
+              <div class="attn">
+                <p><span class="lead">Do not leave it in Testing.</span> In Testing, Google expires every sign-in after 7 days.</p>
+                <p>If Publish app is greyed out, go back and fill in Branding first.</p>
+              </div>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Add the scopes</h3>
+              <p class="where">Google Auth Platform, then Data Access.</p>
+              <p>Choose Add or remove scopes and paste the list below. Then choose Add to table, Update, and Save.</p>
+              <ul class="vals">
+                <li class="wide"><span class="k">Scope list</span><pre class="v">openid
+https://www.googleapis.com/auth/userinfo.email
+https://www.googleapis.com/auth/gmail.readonly
+https://www.googleapis.com/auth/gmail.modify
+https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Settings tools</span><code class="v">https://www.googleapis.com/auth/gmail.settings.basic</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">A "verification required" notice appears. For your own use you do not need to submit for verification.</p>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Create the client</h3>
+              <p class="where">Google Auth Platform, then Clients.</p>
+              <p>Choose Create client and set the type to Web application. Add 2 authorised redirect URIs:</p>
+              <ul class="vals">
+                <li><span class="k">Redirect URI 1</span><code class="v">&lt;your address&gt;/login/callback</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Redirect URI 2</span><code class="v">&lt;your address&gt;/google/callback</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">Choose Create. Google then shows the Client ID and the Client secret.</p>
+              <div class="attn">
+                <p><span class="lead">The secret is shown once.</span> Copy the Client ID and the Client secret before you leave the page.</p>
+                <p>Both redirect URIs must match your address exactly. If they do not, Google shows redirect_uri_mismatch.</p>
+              </div>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="part" id="finish">
+        <h2>Finish</h2>
+        <ol class="steps" style="counter-reset: step 8">
+          <li>
+            <div class="body">
+              <h3>Paste the Client ID and secret</h3>
+              <p>Go back to the terminal. When the command asks, paste the Client ID, then the Client secret. It stores the secrets, checks that the server answers, then tells you how to connect your client.</p>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Sign in and add your first mailbox</h3>
+              <p>Open your server address in a browser and sign in with your owner address. Only the owner address, or the addresses you set, can sign in. Then add an account.</p>
+              <p>Google shows "Google hasn't verified this app". That is expected for your own app:</p>
+              <ul>
+                <li>Choose Advanced, then continue.</li>
+                <li>Tick every permission.</li>
+              </ul>
+              <div class="attn">
+                <p><span class="lead">Tick every box.</span> If one is left unticked the account shows "Needs permissions". Add it again and tick them all.</p>
+              </div>
+              <p>Repeat for each mailbox. You can mix personal Gmail and Google Workspace accounts. An unverified app can be used by up to 100 Google accounts.</p>
+              <details>
+                <summary>A work account is refused</summary>
+                <p>A Google Workspace administrator can block unverified apps. The administrator has to allow the app, in the Admin console:</p>
+                <p>Security, Access and data control, API controls, Manage App Access, Configure new app. Enter the OAuth client ID (the Client ID from step 8) and mark it Trusted.</p>
+              </details>
+            </div>
+          </li>
+
+          <li>
+            <div class="body">
+              <h3>Connect Claude</h3>
+              <p>The connector address is your server address with <code>/mcp</code> on the end.</p>
+              <ul class="vals">
+                <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">The command also prints how to connect. Steps for Claude Code, claude.ai, Claude Desktop and Codex are in <a href="using.html#connect">Using it</a>.</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="part" id="later">
+        <h2>Check it, then update later</h2>
+        <dl class="board">
+          <div><dt>Check it</dt><dd>In Claude, ask for your accounts. Results say which account each came from.</dd></div>
+          <div><dt>Update later</dt><dd>Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</dd></div>
+          <div><dt>Stuck</dt><dd>Try <a href="help.html#troubleshooting">troubleshooting</a>. The common Google problems are there: <a href="help.html#t-weekly">sign-ins stop after a week</a>, <a href="help.html#t-publish">Publish app is greyed out</a> and <a href="help.html#t-redirect">redirect_uri_mismatch</a>.</dd></div>
+        </dl>
+        <div class="next">
+          <p>Next: <a href="using.html">using it day to day</a></p>
+          <p><a href="help.html">Help and FAQ</a></p>
+        </div>
+      </section>
+
+    </div>
+  </div>
+
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <p>MIT licence</p>
+    <p>Made by Dark Ice</p>
+    <p><a href="https://github.com/darkiceinteractive/postie">https://github.com/darkiceinteractive/postie</a></p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>

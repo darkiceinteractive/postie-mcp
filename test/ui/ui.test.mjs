@@ -1,0 +1,512 @@
+// Browser tests for the account page (public/), run against the canned API in stub-server.mjs.
+// Usage: npm run test:ui   (node --test test/ui/)
+//
+// Needs Chrome or Chromium. It is found on the usual macOS paths and on PATH; set CHROME_PATH to override.
+// Without a browser the whole suite is skipped (not failed). In CI, install one before the run, for example
+// on GitHub Actions the ubuntu runners already ship google-chrome, or use `browser-actions/setup-chrome`
+// and export its path as CHROME_PATH.
+import { after, before, describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { connect, describeEvent, findChrome, launchChrome, pageEndpoint, sleep } from "./cdp.mjs";
+import { STUB_SETUP_CODE, STUB_SIGN_IN, STUB_TOO_MANY, requests, start, stop } from "./stub-server.mjs";
+
+const chromePath = findChrome();
+const skip = chromePath ? false : "Chrome or Chromium not found: install one or set CHROME_PATH to run the browser tests";
+
+const SCENARIOS = ["signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
+// Requests the page makes that are meant to fail in a scenario, and so log a network error in the console.
+const EXPECTED_FAILURES = { signedout: 401, missing: 401, error: 500, setup: 401, setupshort: 401 };
+
+const PAGE_HELPERS = `window.__t = {
+  rows: () => [...document.querySelectorAll('tbody.berth')],
+  alias: (r) => r.querySelector('td.sw input').getAttribute('aria-label').split(' for ')[1],
+  row: (alias) => __t.rows().find((r) => __t.alias(r) === alias),
+  sw: (alias, label) => document.querySelector('input[aria-label="' + label + ' for ' + alias + '"]'),
+  info: () => __t.rows().map((r) => ({
+    alias: __t.alias(r),
+    address: r.querySelector('.address').textContent,
+    status: r.querySelector('.lamp').textContent,
+    isDefault: !!r.querySelector('.default-tag'),
+    switches: Object.fromEntries([...r.querySelectorAll('td.sw input')].map((i) => [i.getAttribute('aria-label').split(' for ')[0].toLowerCase(), i.checked])),
+  })),
+  msg: (alias) => { const m = __t.row(alias).querySelector('.row-msg'); return { text: m.textContent, cls: m.className }; },
+};`;
+
+const CSP_PROBE = `window.__csp = [];
+document.addEventListener('securitypolicyviolation', (e) => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI));`;
+
+describe("account page in headless Chrome", { skip }, () => {
+  let base;
+  let chrome;
+  let cdp;
+  let events = [];
+  let dialogs = [];
+  let dialogAnswer = false;
+
+  const send = (method, params) => cdp.send(method, params);
+
+  async function ev(expression) {
+    const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(`page error: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+    return r.result.value;
+  }
+
+  async function waitUntil(fn, what, ms = 5000) {
+    const end = Date.now() + ms;
+    let last;
+    while (Date.now() < end) {
+      try {
+        last = await fn();
+        if (last) return last;
+      } catch (e) {
+        last = e;
+      }
+      await sleep(40);
+    }
+    throw new Error(`timed out waiting for ${what}${last instanceof Error ? `: ${last.message}` : ""}`);
+  }
+
+  const waitFor = (expression, what, ms) => waitUntil(() => ev(expression), what, ms);
+
+  async function visit(scenario, { width = 1280, height = 900, query = "" } = {}) {
+    await fetch(`${base}/__reset`, { redirect: "manual" });
+    requests.length = 0;
+    dialogs = [];
+    dialogAnswer = false;
+    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 720 });
+    await send("Page.navigate", { url: "about:blank" });
+    events = [];
+    const path = `/s/${scenario}/${query}`;
+    await send("Page.navigate", { url: `${base}${path}` });
+    await waitFor(`location.pathname === '/s/${scenario}/' && document.readyState === 'complete' && !!document.getElementById('app') && document.getElementById('app').textContent.trim() !== 'Loading'`, `${scenario} to render`);
+    await ev(PAGE_HELPERS);
+  }
+
+  const info = () => ev("JSON.stringify(__t.info())").then(JSON.parse);
+  const bodyText = () => ev("document.body.innerText");
+  const settle = () => sleep(250);
+
+  async function problems(scenario) {
+    await settle();
+    const expected = EXPECTED_FAILURES[scenario];
+    const lines = events
+      .filter((m) => m.method === "Log.entryAdded" ? m.params.entry.level === "error" || m.params.entry.level === "warning" : true)
+      .filter((m) => !(m.method === "Log.entryAdded" && expected && m.params.entry.source === "network" && m.params.entry.text.includes(String(expected)) && m.params.entry.url?.endsWith("/api/state")))
+      .map(describeEvent)
+      .filter(Boolean)
+      .filter((l) => !l.startsWith("console.log") && !l.startsWith("console.info") && !l.startsWith("console.debug"));
+    const csp = await ev("JSON.stringify(window.__csp || [])").then(JSON.parse);
+    return [...lines, ...csp.map((c) => `csp: ${c}`)];
+  }
+
+  before(async () => {
+    base = `http://127.0.0.1:${await start(0)}`;
+    chrome = await launchChrome(chromePath);
+    cdp = await connect(await pageEndpoint(chrome.port));
+    cdp.on((m) => {
+      if (m.method === "Page.javascriptDialogOpening") {
+        dialogs.push(m.params.message);
+        send("Page.handleJavaScriptDialog", { accept: dialogAnswer }).catch(() => {});
+      } else if (["Log.entryAdded", "Runtime.consoleAPICalled", "Runtime.exceptionThrown"].includes(m.method)) events.push(m);
+    });
+    await send("Page.enable");
+    await send("Runtime.enable");
+    await send("Log.enable");
+    await send("Page.addScriptToEvaluateOnNewDocument", { source: CSP_PROBE });
+  });
+
+  after(async () => {
+    cdp?.close();
+    await chrome?.close();
+    await stop();
+  });
+
+  describe("states", () => {
+    test("signed out shows the sign-in control and no account table", async () => {
+      await visit("signedout");
+      const r = await ev(`JSON.stringify({ link: document.querySelector('#app a.button[href="/login"]')?.textContent, table: !!document.querySelector('table'), who: document.getElementById('who').textContent })`).then(JSON.parse);
+      assert.equal(r.link, "Sign in with Google");
+      assert.equal(r.table, false);
+      assert.equal(r.who, "");
+    });
+
+    test("zero accounts shows the empty state and an Add account control", async () => {
+      await visit("zero");
+      const r = await ev(`JSON.stringify({ empty: document.querySelector('.empty-row')?.textContent, add: document.querySelector('#app a.button[href="/google/start"]')?.textContent, rows: __t.rows().length, tally: document.getElementById('tally').textContent })`).then(JSON.parse);
+      assert.match(r.empty, /No accounts yet/);
+      assert.equal(r.add, "Add an account");
+      assert.equal(r.rows, 0);
+      assert.equal(r.tally, "None linked yet");
+    });
+
+    test("three accounts render with addresses, status, default badge and switches", async () => {
+      await visit("three");
+      const rows = await info();
+      assert.deepEqual(
+        rows.map(({ alias, address, status, isDefault }) => ({ alias, address, status, isDefault })),
+        [
+          { alias: "personal", address: "morgan.reyes@example.test", status: "Working", isDefault: true },
+          { alias: "studio", address: "morgan@studio-harbour.example.test", status: "Needs permissions", isDefault: false },
+          { alias: "work", address: "m.reyes@northwind.example.test", status: "Sign in again", isDefault: false },
+        ],
+      );
+      assert.deepEqual(rows.map((r) => r.switches.send), [false, true, false]);
+      assert.deepEqual(rows.map((r) => r.switches.settings), [false, false, false]);
+      assert.deepEqual(rows.map((r) => [r.switches.read, r.switches.organise, r.switches.draft]), [[true, true, true], [true, true, true], [true, true, true]]);
+      const tally = await ev("document.getElementById('tally').textContent");
+      assert.equal(tally, "3 linked, 2 need attention");
+      const defaults = await ev("document.querySelectorAll('.default-tag').length");
+      assert.equal(defaults, 1);
+    });
+
+    test("the switches match what the API reports", async () => {
+      await visit("three");
+      const state = await ev("fetch('/api/state').then((r) => r.json())");
+      const rows = await info();
+      state.accounts.forEach((a, i) => {
+        for (const g of ["read", "organise", "draft", "send", "settings"]) assert.equal(rows[i].switches[g], a.groups[g], `${a.alias} ${g}`);
+      });
+    });
+
+    test("the error scenario shows an error and never prints [object or undefined", async () => {
+      await visit("error");
+      const r = await ev(`JSON.stringify({ alert: document.querySelector('.errorblock[role="alert"]')?.textContent, retry: [...document.querySelectorAll('button')].some((b) => b.textContent === 'Try again'), table: !!document.querySelector('table') })`).then(JSON.parse);
+      assert.match(r.alert, /Could not load/);
+      assert.equal(r.retry, true);
+      assert.equal(r.table, false);
+      assert.doesNotMatch(await bodyText(), /\[object|undefined/);
+    });
+
+    test("no scenario prints [object, undefined or NaN", async () => {
+      for (const s of SCENARIOS) {
+        await visit(s);
+        assert.doesNotMatch(await bodyText(), /\[object|undefined|NaN/, s);
+      }
+    });
+
+    test("twelve long-named accounts render and do not overflow a phone screen", async () => {
+      await visit("twelve", { width: 390, height: 844 });
+      assert.equal((await info()).length, 12);
+      const m = await ev("JSON.stringify({ sw: document.documentElement.scrollWidth, iw: innerWidth })").then(JSON.parse);
+      assert.equal(m.iw, 390);
+      assert.ok(m.sw <= m.iw, `page is ${m.sw}px wide in a ${m.iw}px viewport`);
+    });
+
+    test("twelve accounts also fit a desktop screen", async () => {
+      await visit("twelve");
+      assert.equal((await info()).length, 12);
+      const m = await ev("JSON.stringify({ sw: document.documentElement.scrollWidth, iw: innerWidth })").then(JSON.parse);
+      assert.ok(m.sw <= m.iw, `page is ${m.sw}px wide in a ${m.iw}px viewport`);
+    });
+
+    for (const s of SCENARIOS) {
+      test(`no console errors or CSP violations: ${s}`, async () => {
+        await visit(s);
+        assert.deepEqual(await problems(s), []);
+      });
+    }
+  });
+
+  describe("connector address", () => {
+    test("is shown ending in /mcp with a copy button", async () => {
+      await visit("three");
+      const r = await ev(`JSON.stringify({ code: document.querySelector('#connect-h')?.closest('section').querySelector('.copy code')?.textContent, label: document.querySelector('button[aria-label="Copy connector address"]')?.textContent })`).then(JSON.parse);
+      assert.equal(r.code, `${base}/mcp`);
+      assert.match(r.code, /\/mcp$/);
+      assert.equal(r.label, "Copy");
+    });
+
+    test("the copy button gives feedback when pressed", async () => {
+      await visit("three");
+      await ev(`document.querySelector('button[aria-label="Copy connector address"]').click()`);
+      const label = await waitFor(`(() => { const t = document.querySelector('button[aria-label="Copy connector address"]').textContent; return t !== 'Copy' ? t : false; })()`, "copy feedback");
+      assert.ok(["Copied", "Select and copy"].includes(label), label);
+    });
+  });
+
+  describe("switches", () => {
+    test("turning a switch off and on sends the request and the page shows the result", async () => {
+      await visit("three");
+      const sub = (await ev("fetch('/api/state').then((r) => r.json())")).accounts[1].sub;
+
+      await ev(`window.__old = __t.sw('studio', 'Send'); __old.click()`);
+      await waitUntil(() => requests.find((r) => r.method === "POST" && r.path === `/api/accounts/${sub}/switch`), "switch request");
+      assert.deepEqual(requests.at(-1).body, { group: "send", on: false });
+      await waitFor(`__t.sw('studio', 'Send') !== __old && __t.sw('studio', 'Send').checked === false`, "re-rendered switch off");
+
+      requests.length = 0;
+      await ev(`window.__old = __t.sw('studio', 'Send'); __old.click()`);
+      await waitUntil(() => requests.length === 1, "second switch request");
+      assert.deepEqual(requests[0].body, { group: "send", on: true });
+      await waitFor(`__t.sw('studio', 'Send') !== __old && __t.sw('studio', 'Send').checked === true`, "re-rendered switch on");
+      assert.equal(await ev("document.getElementById('notice').hidden"), true);
+    });
+
+    test("a switch that is off in the stub can be turned on", async () => {
+      await visit("three");
+      await ev(`window.__old = __t.sw('personal', 'Settings'); __old.click()`);
+      await waitUntil(() => requests.length === 1, "request");
+      assert.deepEqual(requests[0].body, { group: "settings", on: true });
+      assert.equal(requests[0].alias, "personal");
+      await waitFor(`__t.sw('personal', 'Settings') !== __old && __t.sw('personal', 'Settings').checked`, "re-rendered switch on");
+    });
+  });
+
+  describe("short name", () => {
+    const type = (alias, value) => ev(`(() => { const i = __t.row('${alias}').querySelector('.berth-input'); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+
+    test("a new short name is saved and shown", async () => {
+      await visit("three");
+      assert.equal(await ev("__t.row('personal').querySelector('button.save').hidden"), true);
+      await type("personal", "home");
+      assert.equal(await ev("__t.row('personal').querySelector('button.save').hidden"), false);
+      await ev("__t.row('personal').querySelector('button.save').click()");
+      await waitUntil(() => requests.length === 1, "alias request");
+      assert.equal(requests[0].method, "POST");
+      assert.match(requests[0].path, /\/alias$/);
+      assert.deepEqual(requests[0].body, { alias: "home" });
+      await waitFor("!!__t.row('home') && !__t.row('personal') && __t.row('home').querySelector('button.save').hidden", "renamed row");
+      assert.equal((await info()).find((r) => r.alias === "home").address, "morgan.reyes@example.test");
+    });
+
+    test("Enter saves too", async () => {
+      await visit("three");
+      await type("work", "office");
+      await ev("__t.row('work').querySelector('.berth-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+      await waitUntil(() => requests.length === 1, "alias request");
+      assert.deepEqual(requests[0].body, { alias: "office" });
+      await waitFor("!!__t.row('office')", "renamed row");
+    });
+
+    test("an invalid short name shows an error and keeps what was typed", async () => {
+      await visit("three");
+      await type("personal", "not valid!");
+      await ev("__t.row('personal').querySelector('button.save').click()");
+      await waitFor("__t.msg('personal').cls.includes('bad') && __t.msg('personal').text !== ''", "error message");
+      const r = await ev(`JSON.stringify({ msg: __t.msg('personal').text, invalid: __t.row('personal').querySelector('.berth-input').getAttribute('aria-invalid'), value: __t.row('personal').querySelector('.berth-input').value })`).then(JSON.parse);
+      assert.match(r.msg, /Alias must be/);
+      assert.equal(r.invalid, "true");
+      assert.equal(r.value, "not valid!");
+      assert.deepEqual(requests[0].body, { alias: "not valid!" });
+    });
+
+    test("a short name that is already used shows an error", async () => {
+      await visit("three");
+      await type("personal", "work");
+      await ev("__t.row('personal').querySelector('button.save').click()");
+      await waitFor("__t.msg('personal').cls.includes('bad')", "error message");
+      assert.match(await ev("__t.msg('personal').text"), /already used/);
+    });
+  });
+
+  describe("check", () => {
+    test("a working account shows the result inline", async () => {
+      await visit("three");
+      await ev("__t.row('personal').querySelector('button[data-fk$=\"|check\"]').click()");
+      await waitFor("/^Working, checked just now$/.test(__t.msg('personal').text)", "check result");
+      assert.match(await ev("__t.msg('personal').cls"), /good/);
+      assert.equal(requests[0].method, "POST");
+      assert.match(requests[0].path, /\/check$/);
+      assert.equal(await ev("__t.row('personal').querySelector('button[data-fk$=\"|check\"]').textContent"), "Check personal");
+    });
+
+    test("an account that cannot be reached shows the error inline", async () => {
+      await visit("twelve");
+      await ev("__t.row('flaky').querySelector('button[data-fk$=\"|check\"]').click()");
+      await waitFor("__t.msg('flaky').text === 'Could not reach Google'", "check error");
+      assert.match(await ev("__t.msg('flaky').cls"), /bad/);
+    });
+
+    test("an account that recovers is re-rendered as working", async () => {
+      await visit("twelve");
+      assert.equal((await info()).find((r) => r.alias === "support").status, "Sign in again");
+      await ev("__t.row('support').querySelector('button[data-fk$=\"|check\"]').click()");
+      await waitFor("(() => { const r = __t.row('support'); return r && r.querySelector('.lamp').textContent === 'Working'; })()", "status change");
+      await waitFor("/checked just now/.test(__t.msg('support').text)", "message after re-render");
+    });
+  });
+
+  describe("remove", () => {
+    const clickRemove = (alias) => ev(`setTimeout(() => __t.row('${alias}').querySelector('button.danger').click(), 0)`);
+
+    test("asks first, and deletes only after the owner agrees", async () => {
+      await visit("three");
+
+      dialogAnswer = false;
+      await clickRemove("work");
+      await waitUntil(() => dialogs.length === 1, "confirmation dialog");
+      assert.match(dialogs[0], /m\.reyes@northwind\.example\.test/);
+      await settle();
+      assert.deepEqual(requests, []);
+      assert.equal((await info()).length, 3);
+
+      dialogAnswer = true;
+      await clickRemove("work");
+      await waitUntil(() => dialogs.length === 2, "second confirmation dialog");
+      await waitUntil(() => requests.find((r) => r.method === "DELETE"), "delete request");
+      assert.equal(requests[0].alias, "work");
+      await waitFor("document.querySelectorAll('tbody.berth').length === 2", "row removed");
+      assert.deepEqual((await info()).map((r) => r.alias), ["personal", "studio"]);
+      assert.equal(await ev("document.getElementById('tally').textContent"), "2 linked, 1 needs attention");
+    });
+
+    test("warns when Google did not confirm the revoke", async () => {
+      await visit("twelve");
+      dialogAnswer = true;
+      await clickRemove("stubborn");
+      await waitFor("document.getElementById('notice').hidden === false", "notice");
+      assert.match(await ev("document.getElementById('notice').textContent"), /Google did not confirm the revoke/);
+      assert.equal((await info()).length, 11);
+    });
+  });
+
+  describe("first-run setup", () => {
+    const VALID = { ownerEmail: "owner@example.test", clientId: "123456789-fakeclientid.apps.googleusercontent.com", clientSecret: "fake-client-secret-0001", code: STUB_SETUP_CODE };
+    const fill = (values) =>
+      ev(`(() => { const v = ${JSON.stringify(values)}; for (const [k, x] of Object.entries(v)) { const i = document.getElementById('setup-' + k); i.value = x; i.dispatchEvent(new Event('input', { bubbles: true })); } document.querySelector('.setup-form button[type="submit"]').click(); })()`);
+    const fieldError = (name) => ev(`JSON.stringify({ text: document.getElementById('setup-${name}-error').textContent, hidden: document.getElementById('setup-${name}-error').hidden, invalid: document.getElementById('setup-${name}').getAttribute('aria-invalid') })`).then(JSON.parse);
+    const fits = async () => {
+      const m = await ev("JSON.stringify({ sw: document.documentElement.scrollWidth, iw: innerWidth })").then(JSON.parse);
+      assert.ok(m.sw <= m.iw, `page is ${m.sw}px wide in a ${m.iw}px viewport`);
+    };
+
+    test("shows the steps with the server's values in copy fields, and the form", async () => {
+      await visit("setup");
+      const r = await ev(`JSON.stringify({
+        title: document.getElementById('title').textContent,
+        steps: document.querySelectorAll('ol.steps > li').length,
+        codes: [...document.querySelectorAll('ol.steps .copy code')].map((c) => c.textContent),
+        copies: [...document.querySelectorAll('ol.steps .copy button')].map((b) => b.getAttribute('aria-label')),
+        labels: [...document.querySelectorAll('.setup-form input')].map((i) => [i.type, document.querySelector('label[for="' + i.id + '"]')?.textContent]),
+        submit: document.querySelector('.setup-form button[type="submit"]')?.textContent,
+        signin: !!document.querySelector('a[href="/login"]'),
+        text: document.getElementById('app').innerText,
+      })`).then(JSON.parse);
+      assert.equal(r.title, "Finish setup");
+      assert.equal(r.steps, 6);
+      assert.deepEqual(r.codes, [
+        base,
+        `${base}/privacy`,
+        "127.0.0.1",
+        "openid, email, https://www.googleapis.com/auth/gmail.readonly, https://www.googleapis.com/auth/gmail.modify, https://www.googleapis.com/auth/gmail.compose",
+        "https://www.googleapis.com/auth/gmail.settings.basic",
+        `${base}/login/callback`,
+        `${base}/google/callback`,
+      ]);
+      assert.equal(r.copies.length, r.codes.length);
+      assert.ok(r.copies.every((l) => /^Copy /.test(l)));
+      assert.deepEqual(r.labels, [["text", "Owner Google address"], ["text", "Client ID"], ["password", "Client secret"], ["password", "Setup code"]]);
+      assert.equal(r.submit, "Save and continue");
+      assert.equal(r.signin, false);
+      assert.match(r.text, /about 20 minutes/);
+      assert.match(r.text, /In production/);
+      assert.match(r.text, /7 days/);
+      assert.match(r.text, /The setup code you chose when you deployed/);
+      assert.doesNotMatch(r.text, /[–—!]|claude|anthropic|openai|chatgpt|gemini|copilot/i);
+    });
+
+    test("a copy button in the steps gives feedback", async () => {
+      await visit("setup");
+      await ev(`document.querySelector('button[aria-label="Copy privacy policy link"]').click()`);
+      const label = await waitFor(`(() => { const t = document.querySelector('button[aria-label="Copy privacy policy link"]').textContent; return t !== 'Copy' ? t : false; })()`, "copy feedback");
+      assert.ok(["Copied", "Select and copy"].includes(label), label);
+    });
+
+    test("empty fields are flagged without sending anything", async () => {
+      await visit("setup");
+      await fill({});
+      for (const name of ["ownerEmail", "clientId", "clientSecret", "code"]) {
+        assert.deepEqual(await fieldError(name), { text: "Fill in this field.", hidden: false, invalid: "true" }, name);
+      }
+      assert.equal(await ev("document.activeElement.id"), "setup-ownerEmail");
+      await settle();
+      assert.deepEqual(requests, []);
+    });
+
+    const fieldCases = [
+      ["code", { code: "not-the-code-0001" }, /setup code is not right/],
+      ["ownerEmail", { ownerEmail: "not an address" }, /Google addresses/],
+      ["clientId", { clientId: "fake-client-id" }, /client ID/],
+      ["clientSecret", { clientSecret: "short" }, /client secret/],
+    ];
+    for (const [name, patch, message] of fieldCases) {
+      test(`shows the ${name} error inline next to its field`, async () => {
+        await visit("setup");
+        await fill({ ...VALID, ...patch });
+        await waitFor(`!document.getElementById('setup-${name}-error').hidden`, `${name} error`);
+        const e = await fieldError(name);
+        assert.match(e.text, message);
+        assert.equal(e.invalid, "true");
+        assert.equal(await ev("document.activeElement.id"), `setup-${name}`);
+        await waitFor(`document.getElementById('sr').textContent === ${JSON.stringify(e.text)}`, "announcement");
+        const others = ["ownerEmail", "clientId", "clientSecret", "code"].filter((n) => n !== name);
+        for (const o of others) assert.equal((await fieldError(o)).hidden, true, o);
+        assert.equal(requests.at(-1).path, "/api/setup");
+      });
+    }
+
+    test("shows too many attempts and sign-in required above the button", async () => {
+      await visit("setup");
+      await fill({ ...VALID, code: STUB_TOO_MANY });
+      await waitFor("!document.querySelector('.form-error').hidden", "too-many message");
+      assert.match(await ev("document.querySelector('.form-error').textContent"), /Too many wrong setup codes/);
+      await fill({ ...VALID, code: STUB_SIGN_IN });
+      await waitFor("/Sign in as the owner/.test(document.querySelector('.form-error').textContent)", "sign-in message");
+      assert.equal(await ev("document.querySelector('.form-error a[href=\"/login\"]')?.textContent"), "Sign in");
+      await fits();
+    });
+
+    test("a good save reloads into the sign-in view", async () => {
+      await visit("setup");
+      await fill(VALID);
+      await waitFor("!!document.querySelector('#app a.button[href=\"/login\"]')", "sign-in view");
+      assert.equal(await ev("!!document.querySelector('.setup-form')"), false);
+      assert.match(await ev("document.getElementById('notice').textContent"), /Setup saved/);
+      assert.deepEqual(requests.at(-1).body, VALID);
+    });
+
+    test("fits a phone screen, with and without errors showing", async () => {
+      await visit("setup", { width: 390, height: 844 });
+      await fits();
+      await fill({ ...VALID, clientSecret: "short" });
+      await waitFor("!document.getElementById('setup-clientSecret-error').hidden", "error");
+      await fits();
+      await visit("setupshort", { width: 390, height: 844 });
+      await fits();
+    });
+
+    test("uses the dark palette for the form in dark mode", async () => {
+      await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+      try {
+        await visit("setup");
+        const bg = await ev("getComputedStyle(document.getElementById('setup-code')).backgroundColor");
+        assert.equal(bg, "rgb(20, 35, 43)");
+      } finally {
+        await send("Emulation.setEmulatedMedia", { features: [] });
+      }
+    });
+
+    test("a setup code under 12 characters shows how to fix it instead of the form", async () => {
+      await visit("setupshort");
+      const r = await ev(`JSON.stringify({ form: !!document.querySelector('.setup-form'), alert: document.querySelector('.errorblock[role="alert"]')?.textContent, signin: !!document.querySelector('a[href="/login"]') })`).then(JSON.parse);
+      assert.equal(r.form, false);
+      assert.match(r.alert, /at least 12 characters/);
+      assert.match(r.alert, /Variables and Secrets/);
+      assert.equal(r.signin, false);
+    });
+  });
+
+  describe("link results", () => {
+    test("?linked= shows a success notice and is removed from the address", async () => {
+      await visit("three", { query: "?linked=added-1" });
+      assert.match(await ev("document.getElementById('notice').textContent"), /Account added as added-1/);
+      assert.equal(await ev("location.search"), "");
+    });
+
+    test("?link_error= shows an error notice", async () => {
+      await visit("three", { query: "?link_error=access_denied" });
+      assert.match(await ev("document.getElementById('notice').textContent"), /Could not add the account \(access_denied\)/);
+      assert.match(await ev("document.getElementById('notice').className"), /error/);
+    });
+  });
+});

@@ -1,0 +1,657 @@
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const app = $("app");
+const who = $("who");
+const notice = $("notice");
+const titleEl = $("title");
+const tally = $("tally");
+const sr = $("sr");
+const main = $("main");
+
+const open = new Set(); // accounts whose tool list is expanded
+const drafts = new Map(); // unsaved short names
+const checks = new Map(); // last live check per account
+const rowMsgs = new Map(); // inline message per account
+let seq = 0;
+let rendered = false;
+
+const STATUS_TEXT = { ok: "Working", needs_scopes: "Needs permissions", reauth_needed: "Sign in again" };
+
+const GROUP_HINT = {
+  read: "Search, open threads, attachments, labels",
+  organise: "Archive, mark read, star, label, trash",
+  draft: "Write, reply and forward as drafts",
+  send: "Send a draft you have reviewed",
+  settings: "Filters and send-as addresses",
+  accounts: "Hand out the link to this page",
+};
+
+const LEGEND = {
+  read: "search and open",
+  organise: "archive, label, trash",
+  draft: "write, reply, forward as drafts",
+  send: "send a reviewed draft",
+  settings: "filters, send-as",
+};
+
+const COMMANDS = [
+  ["accounts", "List linked accounts and the link to this page"],
+  ["inbox", "Unread mail across every account"],
+  ["find", "Search every account at once"],
+  ["add-account", "Get the link to add another account"],
+];
+
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (k === "value" || k === "checked") node[k] = v;
+    else if (v === true) node.setAttribute(k, "");
+    else if (v !== false && v != null) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === false || kid == null || kid === "") continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+const vh = (text) => el("span", { class: "vh" }, text);
+
+// Text nodes and <wbr> only: lets long addresses wrap at separators before falling back to mid-word.
+const breakable = (text) => String(text).split(/([@.\-+_])/).flatMap((p) => (/^[@.\-+_]$/.test(p) ? [p, document.createElement("wbr")] : [p]));
+const acct = (sub, tail) => `/api/accounts/${encodeURIComponent(sub)}${tail || ""}`;
+
+function announce(text) {
+  sr.textContent = "";
+  setTimeout(() => (sr.textContent = text), 40);
+}
+
+function say(content, kind) {
+  notice.hidden = !content;
+  notice.className = `notice${kind ? ` ${kind}` : ""}`;
+  if (!content) return void notice.replaceChildren();
+  const dismiss = el("button", { class: "quiet", type: "button", onclick: () => say("") }, "Dismiss");
+  notice.replaceChildren(el("span", { class: "msg" }, content), dismiss);
+  if (kind) notice.scrollIntoView({ block: "nearest" });
+}
+
+async function call(method, path, body) {
+  const res = await fetch(path, {
+    method,
+    headers: body ? { "content-type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    await load().catch(() => {});
+    throw new Error("Signed out");
+  }
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+function rowMessage(sub) {
+  const m = rowMsgs.get(sub);
+  if (m) return m;
+  const c = checks.get(sub);
+  if (!c) return null;
+  if (c.error) return { text: c.error, kind: "bad" };
+  const mins = Math.floor((Date.now() - c.at) / 60000);
+  const ago = mins < 1 ? "just now" : mins === 1 ? "1 minute ago" : `${mins} minutes ago`;
+  return { text: `${STATUS_TEXT[c.status] || c.status}, checked ${ago}`, kind: c.status === "ok" ? "good" : "" };
+}
+
+function fillMsg(node, sub) {
+  const m = rowMessage(sub);
+  node.textContent = m ? m.text : "";
+  node.className = `row-msg${m && m.kind ? ` ${m.kind}` : ""}`;
+}
+
+function updateRowMsg(sub) {
+  for (const n of app.querySelectorAll("[data-msg]")) if (n.getAttribute("data-msg") === sub) fillMsg(n, sub);
+}
+
+// opts.keep: leave the page as it is on failure (used for the short name, where the draft must survive)
+async function act(fn, sub, opts) {
+  say("");
+  if (sub) rowMsgs.delete(sub);
+  try {
+    await fn();
+    await load();
+  } catch (e) {
+    if (e.message === "Signed out") return;
+    if (!sub) return say(e.message, "error");
+    rowMsgs.set(sub, { text: e.message, kind: "bad" });
+    if (opts && opts.keep) updateRowMsg(sub);
+    else await load().catch(() => {});
+  }
+}
+
+function focusKey() {
+  const a = document.activeElement;
+  if (!a || !app.contains(a)) return null;
+  const key = a.getAttribute("data-fk");
+  return key ? { key, start: a.selectionStart, end: a.selectionEnd } : null;
+}
+
+function restoreFocus(saved) {
+  if (!saved) return;
+  for (const n of app.querySelectorAll("[data-fk]")) {
+    if (n.getAttribute("data-fk") !== saved.key) continue;
+    n.focus({ preventScroll: true });
+    if (saved.start != null && n.setSelectionRange) n.setSelectionRange(saved.start, saved.end);
+    return;
+  }
+}
+
+async function getJson(path) {
+  const res = await fetch(path);
+  if (!res.ok && res.status !== 401) throw new Error(`Could not load ${path.replace("/api/", "")} (${res.status})`);
+  return res;
+}
+
+async function load() {
+  const mine = ++seq;
+  const saved = focusKey();
+  const [setupRes, stateRes] = await Promise.all([getJson("/api/setup"), getJson("/api/state")]);
+  const setup = await setupRes.json();
+  const state = stateRes.status === 401 ? null : await stateRes.json();
+  if (mine !== seq) return;
+  if (state) renderSignedIn(setup, state);
+  else if (setup.setup === "open") renderSetup(setup);
+  else if (setup.setupCodeTooShort) renderSetupCodeTooShort();
+  else renderSignedOut(setup);
+  rendered = true;
+  restoreFocus(saved);
+}
+
+function showLoadError(e) {
+  if (rendered) return say(e.message, "error");
+  who.replaceChildren();
+  tally.textContent = "";
+  app.replaceChildren(
+    el(
+      "div",
+      { class: "errorblock", role: "alert" },
+      el("h2", {}, "Could not load this page"),
+      el("p", {}, e.message || "The server did not answer."),
+      el("button", { class: "secondary", type: "button", onclick: () => load().catch(showLoadError) }, "Try again"),
+    ),
+  );
+}
+
+function copyField(text, label) {
+  const btn = el("button", { class: "secondary small", type: "button", "aria-label": `Copy ${label.toLowerCase()}` }, "Copy");
+  const code = el("code", {}, text);
+  const status = el("span", { class: "vh", role: "status" });
+  let timer;
+  btn.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = "Copied";
+      status.textContent = `${label} copied`;
+    } catch {
+      getSelection().selectAllChildren(code);
+      btn.textContent = "Select and copy";
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      btn.textContent = "Copy";
+      status.textContent = "";
+    }, 1800);
+  });
+  return el("div", { class: "field" }, el("p", { class: "field-label" }, label), el("div", { class: "copy" }, code, btn, status));
+}
+
+function setupChecklist(setup, hasAccounts, withHeading = true) {
+  const steps = [];
+  if (setup.missing.length) {
+    steps.push(
+      el("li", {}, el("div", {}, "Set these secrets on the server, then reload:", el("div", { class: "secrets" }, setup.missing.map((m) => el("code", {}, m))))),
+    );
+  }
+  steps.push(
+    el("li", {}, el("div", {}, "In your Google Cloud project, create a Web application OAuth client with these redirect URIs:", setup.redirectUris.map((u) => copyField(u, "Redirect URI")))),
+    el("li", {}, el("div", {}, "Set the consent screen to External and publish it (In production), so sign-ins do not expire after 7 days.")),
+    el("li", {}, el("div", {}, "Add this address as a connector in your AI client:", copyField(setup.mcpUrl, "Connector address"))),
+  );
+  if (!hasAccounts) steps.push(el("li", {}, el("div", {}, "Add your first mail account below.")));
+  const list = el("ol", { class: "steps" }, steps);
+  if (!withHeading) return el("section", { class: "checklist", "aria-label": "Setup steps" }, list);
+  return el("section", { class: "checklist", "aria-labelledby": "setup-h" }, el("h2", { id: "setup-h" }, "Finish setting up"), list);
+}
+
+function addSection(count) {
+  const settings = el("input", { type: "checkbox", id: "want-settings" });
+  const link = el("a", { class: "button", href: "/google/start" }, count ? "Add another account" : "Add an account");
+  settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/google/start?settings=1" : "/google/start"));
+  return el(
+    "section",
+    { class: "section", "aria-labelledby": "add-h" },
+    el("div", {}, el("h2", { id: "add-h" }, "Add an account"), el("p", { class: "aside" }, "Personal Gmail and Google Workspace accounts both work.")),
+    el(
+      "div",
+      { class: "add-form" },
+      link,
+      el("label", { class: "opt", for: "want-settings" }, settings, el("span", {}, "Also ask Google for filter and send-as access", el("small", {}, "Needed for the Settings switch. You can leave it off and add it later."))),
+      el("p", { class: "warn-note" }, "Google will warn that the app is unverified: choose Advanced, then continue."),
+    ),
+  );
+}
+
+function connectSection(mcpUrl) {
+  return el(
+    "section",
+    { class: "section", "aria-labelledby": "connect-h" },
+    el("div", {}, el("h2", { id: "connect-h" }, "Connect your AI client"), el("p", { class: "aside" }, "Add this address once as a custom connector. Every account above comes with it.")),
+    el(
+      "div",
+      {},
+      copyField(mcpUrl, "Connector address"),
+      el("h3", {}, "Quick commands"),
+      el("p", { class: "aside muted" }, "These show up as prompts or slash commands in clients that support them."),
+      el("dl", { class: "commands" }, COMMANDS.map(([name, text]) => el("div", {}, el("dt", {}, el("code", {}, name)), el("dd", {}, text)))),
+    ),
+  );
+}
+
+function setLayout(kind) {
+  document.body.classList.toggle("solo", kind === "solo");
+  document.body.classList.toggle("setup", kind === "setup");
+  main.classList.toggle("narrow", kind === "solo");
+  main.classList.toggle("setup", kind === "setup");
+}
+
+function renderSignedOut(setup) {
+  const missing = setup.missing.length > 0;
+  setLayout(missing ? "setup" : "solo");
+  who.replaceChildren();
+  tally.textContent = "";
+  titleEl.textContent = missing ? "Finish setting up" : "Your mail accounts, one connector";
+  const signin = el(
+    "div",
+    { class: "signin" },
+    missing ? el("h2", {}, "Then sign in") : "",
+    el("p", { class: "muted" }, "Sign in with the Google account that owns this server to manage linked mailboxes."),
+    el("a", { class: "button", href: "/login" }, "Sign in with Google"),
+    missing
+      ? ""
+      : el("ul", { class: "points" }, ["Link personal and work accounts in one place.", "Give each a short name you can say.", "Choose what the assistant may do, account by account."].map((t) => el("li", {}, t))),
+    el("p", { class: "foot" }, el("a", { href: "/privacy.html" }, "How this server handles your mail")),
+  );
+  app.replaceChildren(...(missing ? [setupChecklist(setup, false, false), signin] : [signin]));
+}
+
+const SETUP_FIELDS = [
+  { name: "ownerEmail", label: "Owner Google address", hint: "The address allowed to sign in here. Separate more than one with commas.", type: "text", inputmode: "email", autocomplete: "email" },
+  { name: "clientId", label: "Client ID", hint: "Ends in .apps.googleusercontent.com.", type: "text", autocomplete: "off" },
+  { name: "clientSecret", label: "Client secret", hint: "Shown by Google when you created the client.", type: "password", autocomplete: "off" },
+  { name: "code", label: "Setup code", hint: "The setup code you chose when you deployed.", type: "password", autocomplete: "off" },
+];
+
+const SETUP_ERRORS = {
+  bad_owner_email: ["ownerEmail", "Enter one or more Google addresses, separated by commas."],
+  bad_client_id: ["clientId", "This does not look like a client ID. Copy it again from the Clients page."],
+  bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy it again from the Clients page."],
+  bad_code: ["code", "That setup code is not right."],
+  too_many_attempts: [null, "Too many wrong setup codes. Wait an hour, then try again."],
+  sign_in_required: [null, "This server is already set up. Sign in as the owner, then try again."],
+};
+
+function setupStep(title, ...rest) {
+  return el("li", {}, el("div", {}, el("p", { class: "step-title" }, title), rest));
+}
+
+const stepNote = (text) => el("p", { class: "step-note" }, text);
+
+function setupForm() {
+  const inputs = {};
+  const errors = {};
+  const fields = SETUP_FIELDS.map((f) => {
+    const id = `setup-${f.name}`;
+    const input = el("input", { id, name: f.name, type: f.type, inputmode: f.inputmode, autocomplete: f.autocomplete, spellcheck: "false", autocapitalize: "off", required: true, "aria-describedby": `${id}-hint ${id}-error` });
+    const error = el("p", { class: "field-error", id: `${id}-error`, hidden: true });
+    inputs[f.name] = input;
+    errors[f.name] = error;
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid");
+      error.hidden = true;
+      error.textContent = "";
+    });
+    return el("div", { class: "form-field" }, el("label", { for: id }, f.label), el("p", { class: "hint", id: `${id}-hint` }, f.hint), input, error);
+  });
+  const formError = el("p", { class: "form-error", hidden: true });
+  const submit = el("button", { type: "submit" }, "Save and continue");
+  const form = el("form", { class: "setup-form", novalidate: true, "aria-labelledby": "setup-form-h" }, el("h2", { id: "setup-form-h" }, "Enter the client details"), fields, formError, el("div", {}, submit));
+
+  const clear = () => {
+    formError.hidden = true;
+    formError.replaceChildren();
+    for (const name of Object.keys(inputs)) {
+      inputs[name].removeAttribute("aria-invalid");
+      errors[name].hidden = true;
+      errors[name].textContent = "";
+    }
+  };
+  const fieldError = (name, text) => {
+    inputs[name].setAttribute("aria-invalid", "true");
+    errors[name].textContent = text;
+    errors[name].hidden = false;
+  };
+  const show = (code) => {
+    const [field, text] = SETUP_ERRORS[code] || [null, "Could not save the setup. Reload the page and try again."];
+    if (field) {
+      fieldError(field, text);
+      inputs[field].focus();
+    } else {
+      formError.replaceChildren(text, ...(code === "sign_in_required" ? [" ", el("a", { href: "/login" }, "Sign in")] : []));
+      formError.hidden = false;
+    }
+    announce(text);
+  };
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    clear();
+    const body = Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value]));
+    const empty = SETUP_FIELDS.filter((f) => !body[f.name].trim());
+    if (empty.length) {
+      for (const f of empty) fieldError(f.name, "Fill in this field.");
+      inputs[empty[0].name].focus();
+      announce("Fill in every field.");
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const res = await fetch("/api/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) return show(data.error);
+      await load();
+      say("Setup saved. Sign in with the owner address to continue.");
+      announce("Setup saved. Sign in with the owner address to continue.");
+    } catch {
+      show(null);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return form;
+}
+
+function renderSetup(setup) {
+  setLayout("setup");
+  who.replaceChildren();
+  tally.textContent = "";
+  titleEl.textContent = "Finish setup";
+  const scopes = setup.scopes || { required: [], optional: [] };
+  const steps = el(
+    "ol",
+    { class: "steps" },
+    setupStep("Create a project in the Google Cloud console and enable the Gmail API (APIs and Services, Library)."),
+    setupStep("Open Google Auth Platform and choose Get started. Enter any plain app name and your email for support and contact. Choose Audience External."),
+    setupStep(
+      "Open Branding and enter these values, then Save.",
+      copyField(setup.homeUrl, "Application home page"),
+      copyField(setup.privacyUrl, "Privacy policy link"),
+      copyField(setup.authorizedDomain, "Authorised domain"),
+    ),
+    setupStep("Open Audience, choose Publish app and confirm. The status must read In production.", stepNote("In Testing, Google expires sign-ins after 7 days.")),
+    setupStep(
+      "Open Data Access and add these scopes.",
+      copyField(scopes.required.join(", "), "Scopes"),
+      scopes.optional.length ? copyField(scopes.optional.join(", "), "Optional scope, for the Settings tools") : "",
+    ),
+    setupStep(
+      "Open Clients, choose Create client and pick Web application. Add these 2 authorised redirect URIs.",
+      setup.redirectUris.map((u, i) => copyField(u, `Redirect URI ${i + 1}`)),
+      stepNote("Google shows the client secret only once. Keep the page open until you have pasted it below."),
+    ),
+  );
+  app.replaceChildren(
+    el("p", { class: "lede" }, "This takes about 20 minutes, most of it in the Google Cloud console."),
+    el("section", { class: "checklist", "aria-label": "Google Cloud steps" }, steps),
+    setupForm(),
+  );
+}
+
+function renderSetupCodeTooShort() {
+  setLayout("setup");
+  who.replaceChildren();
+  tally.textContent = "";
+  titleEl.textContent = "Finish setup";
+  app.replaceChildren(
+    el(
+      "div",
+      { class: "errorblock", role: "alert" },
+      el("h2", {}, "The setup code is too short"),
+      el("p", {}, "The SETUP_CODE secret must be at least 12 characters. Change it in the Cloudflare dashboard (Worker, Settings, Variables and Secrets), then reload this page."),
+    ),
+  );
+}
+
+const role = (r, node) => (node.setAttribute("role", r), node);
+
+function quiet(text, hidden, fk, onclick, extra) {
+  return el("button", { class: `quiet ${extra || ""}`, type: "button", "data-fk": fk, onclick }, text, hidden ? vh(` ${hidden}`) : "");
+}
+
+function markLast(tbody) {
+  const rows = [...tbody.children];
+  for (const r of rows) r.classList.remove("last");
+  const visible = rows.filter((r) => !r.hidden);
+  if (visible.length) visible[visible.length - 1].classList.add("last");
+}
+
+function lamp(status) {
+  return el("span", { class: `lamp ${status}` }, STATUS_TEXT[status] || status);
+}
+
+function berthCell(a, i) {
+  const id = `alias-${i}`;
+  const input = el("input", { class: "berth-input", id, type: "text", value: drafts.get(a.sub) ?? a.alias, maxlength: "32", spellcheck: "false", autocomplete: "off", autocapitalize: "off", "data-fk": `${a.sub}|alias` });
+  const save = el("button", { class: "quiet save", type: "button", "data-fk": `${a.sub}|save` }, "Save", vh(` short name for ${a.email}`));
+  const dirty = () => input.value.trim() !== a.alias;
+  save.hidden = !dirty();
+  const commit = () => {
+    if (!dirty()) return;
+    input.removeAttribute("aria-invalid");
+    return act(async () => {
+      await call("POST", acct(a.sub, "/alias"), { alias: input.value.trim() });
+      drafts.delete(a.sub);
+    }, a.sub, { keep: true }).then(() => rowMsgs.has(a.sub) && input.setAttribute("aria-invalid", "true"));
+  };
+  input.addEventListener("input", () => {
+    if (dirty()) drafts.set(a.sub, input.value);
+    else drafts.delete(a.sub);
+    save.hidden = !dirty();
+    input.removeAttribute("aria-invalid");
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commit();
+    } else if (e.key === "Escape" && dirty()) {
+      input.value = a.alias;
+      drafts.delete(a.sub);
+      save.hidden = true;
+    }
+  });
+  save.addEventListener("click", commit);
+  return role("cell", el("td", { class: "berth-cell" }, el("div", { class: "berth-box" }, el("label", { class: "lbl-m", for: id }, "Short name", vh(` for ${a.email}`)), input, save)));
+}
+
+function accountCell(a) {
+  const msg = el("span", { class: "row-msg", "data-msg": a.sub });
+  fillMsg(msg, a.sub);
+  return role(
+    "rowheader",
+    el(
+      "th",
+      { class: "acct", scope: "row" },
+      el("span", { class: "address" }, breakable(a.email)),
+      el(
+        "div",
+        { class: "status-line" },
+        lamp(a.status),
+        a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
+      ),
+      msg,
+    ),
+  );
+}
+
+function switchCell(state, a, i, g) {
+  const hintId = `hint-${i}-${g.id}`;
+  const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });
+  input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { group: g.id, on: input.checked }), a.sub));
+  const careful = g.id === "send" || g.id === "settings";
+  return role(
+    "cell",
+    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, GROUP_HINT[g.id] || "")))),
+  );
+}
+
+function toolsRow(state, a, i, span) {
+  const groups = state.groups.map((g) => {
+    const on = a.groups[g.id];
+    const list = state.tools
+      .filter((t) => t.group === g.id)
+      .map((t) => {
+        const input = el("input", { type: "checkbox", checked: a.tools[t.name] !== false, "data-fk": `${a.sub}|t:${t.name}` });
+        input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { tool: t.name, on: input.checked }), a.sub));
+        return el("li", {}, el("label", { class: "tool", title: t.description }, input, el("span", { class: "tool-name" }, t.name)));
+      });
+    return el("div", { class: `tool-group${on ? "" : " is-off"}` }, el("h3", {}, g.label, on ? "" : el("span", { class: "off" }, " (switched off)")), el("ul", {}, list));
+  });
+  const row = role("row", el("tr", { class: "tools-row", id: `tools-${i}`, hidden: !open.has(a.sub) }, role("cell", el("td", { colspan: span }, el("div", { class: "tools-panel" }, el("div", { class: "tool-groups" }, groups))))));
+  return row;
+}
+
+function berthBody(state, a, i, cols) {
+  const span = cols.length + 3;
+  const tools = toolsRow(state, a, i, span);
+  const tbody = role("rowgroup", el("tbody", { class: `berth ${a.status}` }));
+  const toggle = el("button", { class: "quiet", type: "button", "aria-expanded": String(open.has(a.sub)), "aria-controls": tools.id, "data-fk": `${a.sub}|tools` }, "Tools", vh(` for ${a.alias}`));
+  toggle.addEventListener("click", () => {
+    const now = !open.has(a.sub);
+    if (now) open.add(a.sub);
+    else open.delete(a.sub);
+    toggle.setAttribute("aria-expanded", String(now));
+    tools.hidden = !now;
+    markLast(tbody);
+  });
+  const check = el("button", { class: "quiet", type: "button", "data-fk": `${a.sub}|check` }, "Check", vh(` ${a.alias}`));
+  check.addEventListener("click", () => runCheck(a, check));
+  const actions = role("cell", el("td", { class: "act" }, el("div", { class: "acts" }, toggle, check, quiet("Remove", a.email, `${a.sub}|remove`, () => removeAccount(a), "danger"))));
+  const main = role("row", el("tr", { class: "main" }, berthCell(a, i), accountCell(a), cols.map((g) => switchCell(state, a, i, g)), actions));
+  const rows = [main];
+  if (a.status !== "ok") {
+    const sentence =
+      a.status === "reauth_needed"
+        ? ["Google stopped accepting this account's access. ", el("a", { href: "/google/start" }, "Add it again"), " to restore it."]
+        : ["Some permissions were not granted. ", el("a", { href: "/google/start" }, "Add it again"), " and allow every permission."];
+    rows.push(role("row", el("tr", { class: "note" }, role("cell", el("td", { colspan: span }, el("p", { class: "note-text" }, sentence))))));
+  }
+  rows.push(tools);
+  tbody.append(...rows);
+  markLast(tbody);
+  return tbody;
+}
+
+async function runCheck(a, btn) {
+  if (btn.getAttribute("aria-disabled") === "true") return;
+  btn.setAttribute("aria-disabled", "true");
+  btn.firstChild.textContent = "Checking";
+  rowMsgs.delete(a.sub);
+  try {
+    const r = await call("POST", acct(a.sub, "/check"));
+    checks.set(a.sub, { status: r.status, error: r.error, at: Date.now() });
+    const m = rowMessage(a.sub);
+    announce(`${a.alias}: ${m.text}`);
+    if (r.status !== a.status) await load();
+    else updateRowMsg(a.sub);
+  } catch (e) {
+    if (e.message === "Signed out") return;
+    rowMsgs.set(a.sub, { text: e.message, kind: "bad" });
+    updateRowMsg(a.sub);
+  } finally {
+    btn.removeAttribute("aria-disabled");
+    btn.firstChild.textContent = "Check";
+  }
+}
+
+async function removeAccount(a) {
+  if (!confirm(`Remove ${a.email} and revoke its access at Google?`)) return;
+  say("");
+  try {
+    const revoked = (await call("DELETE", acct(a.sub))).revoked !== false;
+    for (const m of [open, drafts, checks, rowMsgs]) m.delete(a.sub);
+    await load();
+    titleEl.focus();
+    if (!revoked) say(`${a.email} was removed here, but Google did not confirm the revoke. Remove access at myaccount.google.com/permissions.`, "warn");
+  } catch (e) {
+    if (e.message !== "Signed out") say(e.message, "error");
+  }
+}
+
+function board(state, cols) {
+  const heads = [
+    role("columnheader", el("th", { class: "l c-berth", scope: "col" }, "Short name")),
+    role("columnheader", el("th", { class: "l", scope: "col" }, "Account")),
+    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${g.id === "send" || g.id === "settings" ? " hot" : ""}`, scope: "col" }, g.label))),
+    role("columnheader", el("th", { class: "c-act", scope: "col" }, vh("Actions"))),
+  ];
+  const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));
+  const bodies = state.accounts.map((a, i) => berthBody(state, a, i, cols));
+  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Add one below and it will appear here.")))));
+  return role("table", el("table", { class: "board" }, el("caption", {}, "Linked accounts and what the assistant may do with each"), thead, state.accounts.length ? bodies : role("rowgroup", empty)));
+}
+
+function legend(cols) {
+  return el(
+    "ul",
+    { class: "legend" },
+    cols.map((g) => el("li", {}, el("b", {}, g.label), ` ${LEGEND[g.id] || ""}. `)),
+    el("li", { class: "key-careful" }, "Amber marks the sensitive ones."),
+  );
+}
+
+function renderSignedIn(setup, state) {
+  setLayout("app");
+  titleEl.textContent = "Mail accounts";
+  const n = state.accounts.length;
+  const attention = state.accounts.filter((a) => a.status !== "ok").length;
+  tally.replaceChildren(n ? `${n} linked` : "None linked yet", attention ? ", " : "", attention ? el("span", { class: "attn" }, `${attention} need${attention === 1 ? "s" : ""} attention`) : "");
+  who.replaceChildren(
+    el("span", { class: "data" }, state.owner),
+    el("button", { class: "quiet", type: "button", onclick: () => fetch("/logout", { method: "POST" }).then(() => load()).catch(showLoadError) }, "Sign out"),
+  );
+  const cols = state.groups.filter((g) => g.id !== "accounts");
+  const parts = [];
+  if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
+  parts.push(
+    el("p", { class: "lede" }, "Each row is one Google account. Say its short name to pick it in your AI client, and switch on only what the assistant may do there."),
+    el("div", { class: "board-wrap" }, board(state, cols)),
+    legend(cols),
+    addSection(n),
+    connectSection(state.mcpUrl),
+  );
+  if (!setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
+  app.replaceChildren(...parts);
+}
+
+const params = new URLSearchParams(location.search);
+const linked = params.get("linked");
+const linkError = params.get("link_error");
+if (linked) say(["Account added as ", el("code", {}, linked), "."]);
+if (linkError) say(["Could not add the account (", el("code", {}, linkError), ")."], "error");
+if (linked || linkError) {
+  params.delete("linked");
+  params.delete("link_error");
+  const rest = params.toString();
+  history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
+}
+load().catch(showLoadError);

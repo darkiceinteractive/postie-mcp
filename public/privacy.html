@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Privacy</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230e4d64'/%3E%3Cpath d='M3 5.5h10M3 8h10M3 10.5h10' stroke='%23fff' stroke-width='1'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="masthead">
+  <a class="wordmark" href="/">Postie</a>
+  <a class="quiet" href="/">Back to the accounts page</a>
+</header>
+<main>
+  <article class="prose">
+    <h1>Privacy</h1>
+    <p>This is a private, self-hosted mail tool. It is run by its owner for the owner's own mailboxes. Only the owner can sign in.</p>
+    <h2>What it stores</h2>
+    <p>For each mailbox the owner links, it stores the address, the Google account id, the permissions granted and an encrypted Google refresh token. It stores the owner's settings for each mailbox.</p>
+    <h2>What it does with mail</h2>
+    <p>It reads and changes mail in a linked mailbox only when the owner asks, through the Gmail API. Mail is passed to the owner's own connected tools and is not kept on this server.</p>
+    <h2>Sharing</h2>
+    <p>Nothing is sold or shared with anyone else. Data stays in the owner's own hosting account.</p>
+    <h2>Removing access</h2>
+    <p>Removing a mailbox on the <a href="/">accounts page</a> deletes its stored token and revokes it at Google. Access can also be removed at any time in the Google account's security settings.</p>
+  </article>
+</main>
+</body>
+</html>

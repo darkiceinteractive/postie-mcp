@@ -1,0 +1,56 @@
+{
+  "name": "postie-mcp",
+  "version": "0.1.0",
+  "description": "One Claude connector for all of your Gmail and Google Workspace accounts. Self-hosted on Cloudflare Workers.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/darkiceinteractive/postie.git" },
+  "bin": { "postie-mcp": "cli/bin.mjs" },
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:cli": "node --test cli/test/",
+    "test:ui": "node --test test/ui/",
+    "check": "wrangler types && tsc --noEmit && vitest run && node --test cli/test/ && node --test test/ui/",
+    "build:selfhost": "esbuild src/index.ts --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --main-fields=module,main '--external:cloudflare:*' '--external:node:*' --target=es2022 --outfile=dist/worker.js",
+    "selfhost": "npm run build:selfhost && workerd serve workerd.capnp --experimental"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
+    "wrangler": "4.169.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.0",
+    "esbuild": "0.28.2",
+    "msw": "3.0.8",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "workerd": "1.20261127.1"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SETUP_CODE": {
+        "description": "Make up a passphrase of **12 characters or more** and keep it. You type it once on the setup page of your new server."
+      }
+    }
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "files": [
+    "cli/bin.mjs",
+    "cli/node-check.mjs",
+    "cli/lib",
+    "src",
+    "public",
+    "wrangler.jsonc",
+    "tsconfig.json",
+    "worker-configuration.d.ts",
+    "README.md",
+    "LICENSE"
+  ]
+}

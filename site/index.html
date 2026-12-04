@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Postie: every Gmail account you have, in Claude</title>
+<meta name="description" content="Use every Gmail account you have, personal and Google Workspace, in Claude through one connector. One command sets it up.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<noscript><style>.copy { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="index.html"><svg class="mark" viewBox="0 0 32 24" aria-hidden="true" focusable="false"><path d="M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="27" cy="12" r="3.4" fill="currentColor"/></svg>Postie</a>
+    <nav aria-label="Main">
+      <ul class="nav">
+        <li><a href="index.html" aria-current="page">Product</a></li>
+        <li><a href="guide.html">Guide</a></li>
+        <li><a href="using.html">Using it</a></li>
+        <li><a href="help.html">Help</a></li>
+        <li class="ext"><a href="https://github.com/darkiceinteractive/postie">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="hero-end">
+    <div class="wrap hero">
+      <div>
+        <h1>Every Gmail account you have, in Claude, through one connector</h1>
+        <p class="lede">Postie lets Claude use all of your Google accounts, personal and Google Workspace, through one connector. It is free, it runs in your own Cloudflare account, and one command sets it up.</p>
+
+        <div class="notice">
+          <p class="notice-head"><span>Set up with one command</span><span>Run it in a terminal</span></p>
+          <div class="notice-cmd">
+            <code>npx postie-mcp</code>
+            <button class="copy primary" type="button">Copy</button>
+          </div>
+          <p class="notice-foot">Needs Node.js 22.12 or newer and a Cloudflare account. First setup takes about half an hour, most of it in the Google console. <a href="guide.html">Read the setup guide first</a>.</p>
+        </div>
+      </div>
+
+      <figure class="plate">
+        <div class="frame"><img src="assets/hero.png" width="1600" height="893" alt="Three envelopes, one blue, one green and one orange, joined by cables into a single plug."></div>
+        <figcaption>Three mailboxes, one connector.</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  <section class="band" id="problem">
+    <div class="wrap margin">
+      <h2>The problem</h2>
+      <div>
+        <p class="lede">Claude's Gmail connector takes one Google account, and it cannot be added twice.</p>
+        <p>If you have a personal address and a work address, Claude can see only one of them. I built this because of that. Postie is one connector that holds all of your accounts, so Claude can search them together or work in one by name.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="how">
+    <div class="wrap">
+      <h2>How it works</h2>
+      <p class="lede">The command puts a small server in your own Cloudflare account. The server keeps an encrypted access token for each mailbox and shows Claude a single connector.</p>
+
+      <figure class="diagram">
+        <svg class="d-wide" viewBox="0 0 1000 300" role="img" aria-labelledby="dw-t dw-d">
+          <title id="dw-t">How the pieces connect</title>
+          <desc id="dw-d">Three mailboxes join into your own small server in your Cloudflare account. The server presents one connector. The connector goes to Claude.</desc>
+          <defs><marker id="ah-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
+
+          <rect class="d-box" x="2" y="14" width="224" height="64" rx="3"/>
+          <path class="d-line" d="M18 36h28v20h-28zM18 36l14 11l14-11"/>
+          <text class="d-lab" x="60" y="51">Personal Gmail</text>
+          <rect class="d-box" x="2" y="118" width="224" height="64" rx="3"/>
+          <path class="d-line" d="M18 140h28v20h-28zM18 140l14 11l14-11"/>
+          <text class="d-lab" x="60" y="155">Google Workspace</text>
+          <rect class="d-box" x="2" y="222" width="224" height="64" rx="3"/>
+          <path class="d-line" d="M18 244h28v20h-28zM18 244l14 11l14-11"/>
+          <text class="d-lab" x="60" y="259">Another account</text>
+
+          <path class="d-line" d="M226 46C272 46 256 150 302 150"/>
+          <path class="d-line" d="M226 150H302"/>
+          <path class="d-line" d="M226 254C272 254 256 150 302 150"/>
+          <path class="d-line" d="M302 150H328" marker-end="url(#ah-w)"/>
+
+          <rect class="d-solid" x="332" y="94" width="232" height="112" rx="3"/>
+          <text class="d-on" x="448" y="144" text-anchor="middle">Your small server</text>
+          <text class="d-on-sub" x="448" y="170" text-anchor="middle">in your Cloudflare account</text>
+
+          <path class="d-line" d="M564 150H618" marker-end="url(#ah-w)"/>
+
+          <rect class="d-box" x="622" y="116" width="188" height="68" rx="34"/>
+          <text class="d-head" x="716" y="147" text-anchor="middle">One connector</text>
+          <text class="d-sub d-mono" x="716" y="168" text-anchor="middle">&lt;your address&gt;/mcp</text>
+
+          <path class="d-line" d="M810 150H850" marker-end="url(#ah-w)"/>
+
+          <rect class="d-box" x="854" y="108" width="144" height="84" rx="3"/>
+          <text class="d-head" x="926" y="157" text-anchor="middle">Claude</text>
+        </svg>
+
+        <svg class="d-tall" viewBox="0 0 360 470" role="img" aria-labelledby="dt-t dt-d">
+          <title id="dt-t">How the pieces connect</title>
+          <desc id="dt-d">Three mailboxes join into your own small server in your Cloudflare account. The server presents one connector. The connector goes to Claude.</desc>
+          <defs><marker id="ah-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
+
+          <rect class="d-box" x="4" y="6" width="104" height="48" rx="3"/>
+          <text class="d-head" x="56" y="36" text-anchor="middle" style="font-size:15px">Personal</text>
+          <rect class="d-box" x="128" y="6" width="104" height="48" rx="3"/>
+          <text class="d-head" x="180" y="36" text-anchor="middle" style="font-size:15px">Workspace</text>
+          <rect class="d-box" x="252" y="6" width="104" height="48" rx="3"/>
+          <text class="d-head" x="304" y="36" text-anchor="middle" style="font-size:15px">Another</text>
+
+          <path class="d-line" d="M56 54C56 100 180 90 180 126"/>
+          <path class="d-line" d="M180 54V126"/>
+          <path class="d-line" d="M304 54C304 100 180 90 180 126"/>
+          <path class="d-line" d="M180 126V152" marker-end="url(#ah-t)"/>
+
+          <rect class="d-solid" x="40" y="156" width="280" height="84" rx="3"/>
+          <text class="d-on" x="180" y="192" text-anchor="middle">Your small server</text>
+          <text class="d-on-sub" x="180" y="216" text-anchor="middle">in your Cloudflare account</text>
+
+          <path class="d-line" d="M180 240V284" marker-end="url(#ah-t)"/>
+
+          <rect class="d-box" x="64" y="288" width="232" height="64" rx="32"/>
+          <text class="d-head" x="180" y="316" text-anchor="middle">One connector</text>
+          <text class="d-sub d-mono" x="180" y="336" text-anchor="middle">&lt;your address&gt;/mcp</text>
+
+          <path class="d-line" d="M180 352V396" marker-end="url(#ah-t)"/>
+
+          <rect class="d-box" x="100" y="400" width="160" height="56" rx="3"/>
+          <text class="d-head" x="180" y="434" text-anchor="middle">Claude</text>
+        </svg>
+        <figcaption>Several mailboxes, one small server that you own, one connector, Claude.</figcaption>
+      </figure>
+
+      <div class="split even">
+        <div>
+          <h3>What the command does</h3>
+          <ol class="steps compact" style="margin-top:.9rem">
+            <li><p>Checks your Cloudflare login.</p></li>
+            <li><p>Deploys a small server to your own Cloudflare account.</p></li>
+            <li><p>Walks you through the Google steps.</p></li>
+            <li><p>Stores the secrets.</p></li>
+            <li><p>Checks that the server answers.</p></li>
+            <li><p>Tells you how to connect your client.</p></li>
+          </ol>
+          <p class="small muted" style="margin-top:1rem">Running it again later updates your copy and keeps your settings.</p>
+        </div>
+
+        <figure class="shot">
+          <img src="assets/board.png" width="1440" height="900" loading="lazy" decoding="async" alt="The account page: one row for each Gmail account, with its short name, its status and its permission switches.">
+          <figcaption>The account page, on your own server. You add and remove accounts here, give each a short name, choose a default, check that an account is working, and set its permissions.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="permissions">
+    <div class="wrap">
+      <h2>What Claude can do, account by account</h2>
+      <p class="lede">Each account has its own permission switches, so Claude can read your work mail without being able to touch your personal mail, or the other way round.</p>
+
+      <div class="split">
+        <div>
+          <table class="stack">
+            <caption>Permission groups, set separately for each account</caption>
+            <thead><tr><th scope="col">Group</th><th scope="col">What Claude can do</th><th scope="col">Note</th></tr></thead>
+            <tbody>
+              <tr><th class="rowhead" scope="row">Read</th><td data-label="What Claude can do">Search, open threads, attachments, labels.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Organise</th><td data-label="What Claude can do">Archive, mark read, star, label, trash.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Draft</th><td data-label="What Claude can do">Write, reply and forward as drafts.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Send</th><td data-label="What Claude can do">Send a draft.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Settings</th><td data-label="What Claude can do">Filters and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional settings permission at Google.</td></tr>
+            </tbody>
+          </table>
+          <p class="small muted" style="margin-top:1rem">Individual tools can be switched on and off as well. The switches are enforced on the server.</p>
+        </div>
+
+        <figure class="plate">
+          <div class="frame"><img src="assets/switches.png" width="1600" height="893" loading="lazy" decoding="async" alt="Three account panels, each with its own Read, Organise, Draft and Send switches."></div>
+          <figcaption>Each account gets its own switches.</figcaption>
+        </figure>
+      </div>
+
+      <div class="cols">
+        <div>
+          <h3>Naming accounts</h3>
+          <p>In Claude you can name an account by its short name, or search all accounts at once. Results say which account each came from.</p>
+        </div>
+        <div>
+          <h3>Sending is separate</h3>
+          <div class="attn">
+            <p><span class="lead">There is no direct send tool.</span> Mail leaves only as a draft that is then sent, and only for accounts with Send on.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="privacy">
+    <div class="wrap margin">
+      <h2>Where your mail goes</h2>
+      <div>
+        <p class="lede">Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app.</p>
+        <dl class="board">
+          <div><dt>Tokens</dt><dd>Access tokens are encrypted and stored in your account.</dd></div>
+          <div><dt>Mail</dt><dd>Fetched when Claude asks and passed straight through, not kept.</dd></div>
+          <div><dt>Sign-in</dt><dd>Only the owner address, or the addresses you set, can sign in.</dd></div>
+          <div><dt>Removing an account</dt><dd>Deletes its token and revokes it at Google.</dd></div>
+          <div><dt>Why you run your own copy</dt><dd>Reading other people's Gmail needs Google to verify the app, and an independent security assessment every year, and I would be holding everyone's mailbox access. Running your own copy avoids both.</dd></div>
+        </dl>
+        <p class="small"><a href="help.html#security">Security and privacy, in more detail</a></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="need">
+    <div class="wrap">
+      <h2>What you need</h2>
+      <div class="cols">
+        <div>
+          <h3>You bring</h3>
+          <ul class="ruled">
+            <li>Node.js 22.12 or newer.</li>
+            <li>A Cloudflare account. The free Workers plan is enough for a few accounts.</li>
+            <li>A Google account to own a free Google Cloud project.</li>
+            <li>About half an hour for the first setup, most of it in the Google console.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>You do by hand</h3>
+          <ul class="ruled">
+            <li>Sign in to Cloudflare.</li>
+            <li>The Google console steps.</li>
+            <li>Paste the Client ID and secret.</li>
+            <li>Sign in.</li>
+            <li>Add each mailbox.</li>
+          </ul>
+          <p class="small muted" style="margin-top:.8rem">Nobody else should do these for you.</p>
+        </div>
+      </div>
+      <dl class="board">
+        <div><dt>Which accounts</dt><dd>Personal Gmail and Google Workspace accounts, mixed. A Workspace administrator can block unverified apps, so if adding a work account is refused, the administrator has to allow the app.</dd></div>
+        <div><dt>Docker</dt><dd>A Docker image is included for running it on your own machine instead of Cloudflare. It is experimental.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="band" id="cost">
+    <div class="wrap">
+      <h2>Cost and limits</h2>
+      <p class="lede">It is free. The free Cloudflare Workers plan covers normal use with a few accounts. The paid plan is US$5 a month and lifts the search limit below.</p>
+      <table class="stack">
+        <caption>Limits, stated plainly</caption>
+        <thead><tr><th scope="col">Where</th><th scope="col">What you will see</th><th scope="col">What to do</th></tr></thead>
+        <tbody>
+          <tr>
+            <th class="rowhead" scope="row" style="white-space:normal">Search across all accounts, free plan</th>
+            <td data-label="What you will see">Fewer results per account as you add accounts. This is a platform limit of 50 outgoing calls per request.</td>
+            <td data-label="What to do">Search one account by name, which is unaffected, or use the paid plan.</td>
+          </tr>
+          <tr>
+            <th class="rowhead" scope="row" style="white-space:normal">Google has not verified the app</th>
+            <td data-label="What you will see">Google shows "Google hasn't verified this app" when you add a mailbox. An unverified app can be used by up to 100 Google accounts.</td>
+            <td data-label="What to do">Expected for your own app. Choose Advanced, then continue, and tick every permission.</td>
+          </tr>
+          <tr>
+            <th class="rowhead" scope="row" style="white-space:normal">Workspace administrator policy</th>
+            <td data-label="What you will see">Adding a work account is refused.</td>
+            <td data-label="What to do">The administrator has to allow the app.</td>
+          </tr>
+          <tr>
+            <th class="rowhead" scope="row" style="white-space:normal">Send and Settings</th>
+            <td data-label="What you will see">Off until you switch them on.</td>
+            <td data-label="What to do">Switch them on for the accounts that need them.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="band" id="better">
+    <div class="wrap margin">
+      <h2>Is there something better?</h2>
+      <div>
+        <p class="lede">If there is a more mature tool that already does this, I would like to know about it.</p>
+        <p>Open an issue at <a href="https://github.com/darkiceinteractive/postie/issues">https://github.com/darkiceinteractive/postie/issues</a> and point me at it.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="contribute">
+    <div class="wrap">
+      <h2>Contribute, and what is planned</h2>
+      <div class="cols">
+        <div>
+          <h3>Contribute</h3>
+          <p>It is free, under the MIT licence, and contributions are welcome. The code and the issue list are at <a href="https://github.com/darkiceinteractive/postie">https://github.com/darkiceinteractive/postie</a>.</p>
+        </div>
+        <div>
+          <h3>Planned, not built</h3>
+          <ul class="ruled">
+            <li>Telling Claude when new mail arrives.</li>
+            <li>Calendar.</li>
+            <li>Other mail providers.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="start">
+    <div class="wrap margin">
+      <h2>Set it up</h2>
+      <div>
+        <p class="lede">One command, about half an hour.</p>
+        <div class="notice">
+          <p class="notice-head"><span>Set up with one command</span><span>Run it in a terminal</span></p>
+          <div class="notice-cmd">
+            <code>npx postie-mcp</code>
+            <button class="copy primary" type="button">Copy</button>
+          </div>
+          <p class="notice-foot">Next: <a href="guide.html">the setup guide</a>, with the exact values to type in the Google console.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <p>MIT licence</p>
+    <p>Made by Dark Ice</p>
+    <p><a href="https://github.com/darkiceinteractive/postie">https://github.com/darkiceinteractive/postie</a></p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>

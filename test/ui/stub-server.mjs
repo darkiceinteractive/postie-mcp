@@ -1,0 +1,316 @@
+// In-memory stand-in for the accounts page API, for previews and browser tests. Node built-ins only.
+// Usage: node test/ui/stub-server.mjs [port]   (default 8799)
+//
+// Pick a scenario with a path prefix (/s/three/) or ?scenario=three. It is remembered in a cookie.
+//   signedout  signed out, secrets set
+//   missing    signed out, secrets missing (setup checklist)
+//   zero       signed in, no accounts
+//   three      signed in, 3 accounts: working default, needs permissions, sign in again
+//   twelve     signed in, 12 accounts with long addresses (one recovers on Check, one fails Check)
+//   error      signed in is unknown: /api/state answers 500
+//   setup      first run with SETUP_CODE set: setup page; a good POST /api/setup turns it ready
+//   setupshort first run with a SETUP_CODE under 12 characters
+// Server-rendered sample pages (same markup as src/session.ts page()): /page/consent, /page/forbidden, /page/error
+// Extra: /google/start adds a stub account and redirects with ?linked=..., /google/start?fail=1 redirects with ?link_error=...
+// Reset all state: /__reset
+
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { dirname, extname, join, normalize } from "node:path";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "public");
+export const requests = []; // account API calls received, for tests to assert on
+const DEFAULT_SCENARIO = "three";
+const SCENARIOS = ["signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
+
+// Fake values for the setup scenario. The right code saves; two others stand in for server refusals.
+export const STUB_SETUP_CODE = "stub-setup-code-0001";
+export const STUB_TOO_MANY = "stub-too-many-0001";
+export const STUB_SIGN_IN = "stub-sign-in-0001";
+const SETUP_REQUIRED_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose"];
+const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
+
+const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+const CONSENT_CSP = "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'";
+const TYPES = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon" };
+
+const GROUPS = [
+  { id: "read", label: "Read", defaultOn: true },
+  { id: "organise", label: "Organise", defaultOn: true },
+  { id: "draft", label: "Draft", defaultOn: true },
+  { id: "send", label: "Send", defaultOn: false },
+  { id: "settings", label: "Settings", defaultOn: false },
+  { id: "accounts", label: "Accounts", defaultOn: true },
+];
+const TOOLS = [
+  ["list_accounts", "read", "List the linked Gmail accounts with alias, address, default flag and status."],
+  ["search", "read", "Search threads with Gmail query syntax."],
+  ["get_thread", "read", "Read a thread."],
+  ["get_attachment", "read", "Fetch an attachment."],
+  ["list_labels", "read", "List labels for an account."],
+  ["archive", "organise", "Archive a thread (remove it from the inbox)."],
+  ["mark_read", "organise", "Mark a thread read, or unread with read=false."],
+  ["star", "organise", "Star a thread, or unstar with starred=false."],
+  ["modify_labels", "organise", "Add and remove labels on a thread by label name or id."],
+  ["create_label", "organise", "Create a label."],
+  ["trash", "organise", "Move a thread to the trash."],
+  ["untrash", "organise", "Restore a thread from the trash."],
+  ["create_draft", "draft", "Create a draft. It is not sent."],
+  ["reply_draft", "draft", "Create a reply draft in an existing thread."],
+  ["forward_draft", "draft", "Create a draft forwarding a message inline."],
+  ["update_draft", "draft", "Replace a draft's body, and optionally its recipients or subject."],
+  ["delete_draft", "draft", "Delete a draft."],
+  ["send_draft", "send", "Send an existing draft. Off by default."],
+  ["list_filters", "settings", "List Gmail filters."],
+  ["create_filter", "settings", "Create a Gmail filter."],
+  ["list_send_as", "settings", "List send-as addresses."],
+  ["add_account", "accounts", "Return the link where the owner adds another Google account."],
+].map(([name, group, description]) => ({ name, group, scope: group === "accounts" ? null : "https://example.test/scope/" + group, description }));
+
+const OWNER = "owner@example.test";
+const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
+
+function makeAccount(n, email, alias, status, extra = {}) {
+  const groups = { read: true, organise: true, draft: true, send: false, settings: false, accounts: true, ...(extra.groups || {}) };
+  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, isDefault: !!extra.isDefault, groups, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
+}
+
+function fixtures(name) {
+  if (name === "three") {
+    return [
+      makeAccount(1, "morgan.reyes@example.test", "personal", "ok", { isDefault: true }),
+      makeAccount(2, "morgan@studio-harbour.example.test", "studio", "needs_scopes", { groups: { send: true } }),
+      makeAccount(3, "m.reyes@northwind.example.test", "work", "reauth_needed", { off: ["trash", "untrash"] }),
+    ];
+  }
+  if (name === "twelve") {
+    const longs = [
+      ["very.long.first-name.and.surname.of.a.person@a-rather-long-subdomain.department.example.test", "client-acme-international"],
+      ["accounts-payable-and-receivable@northwind-logistics-holdings.example.test", "ap-ar"],
+      ["morgan@example.test", "me"],
+      ["a.b@example.test", "a"],
+      ["support+escalations.tier2@helpdesk.harbour-and-marine-services.example.test", "support"],
+      ["newsletter.subscriptions.archive@example.test", "news"],
+      ["thisisanextremelylongunbrokenlocalpartwithnospacesoranything@example.test", "flaky"],
+      ["board@community-sailing-association.example.test", "sailing"],
+      ["morgan.reyes.consulting@example.test", "consulting"],
+      ["billing@studio-harbour.example.test", "billing"],
+      ["hr.confidential@northwind.example.test", "hr"],
+      ["old.address@example.test", "stubborn"],
+    ];
+    return longs.map(([email, alias], i) =>
+      makeAccount(i + 1, email, alias, i === 4 ? "reauth_needed" : i === 2 || i === 9 ? "needs_scopes" : "ok", {
+        isDefault: i === 2,
+        groups: i % 4 === 1 ? { send: true, settings: i === 5 } : {},
+      }),
+    );
+  }
+  return [];
+}
+
+const stores = new Map();
+const store = (name) => {
+  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), added: 0, checks: new Map() });
+  return stores.get(name);
+};
+
+const cookies = (req) => Object.fromEntries((req.headers.cookie || "").split(/;\s*/).filter(Boolean).map((p) => [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)]));
+const scenarioOf = (req) => {
+  const c = cookies(req).scenario;
+  return SCENARIOS.includes(c) ? c : DEFAULT_SCENARIO;
+};
+const signedIn = (name) => !["signedout", "missing", "setup", "setupshort"].includes(name);
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { "cache-control": "no-store", "content-security-policy": CSP, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY", ...headers });
+  res.end(body);
+}
+const json = (res, data, status = 200) => send(res, status, JSON.stringify(data), { "content-type": "application/json" });
+const redirect = (res, location, extra = {}) => send(res, 302, "", { location, ...extra });
+const setScenario = (name) => ({ "set-cookie": `scenario=${name}; Path=/; SameSite=Lax` });
+
+const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const page = (title, body, status = 200, csp = CSP) =>
+  [status, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/style.css"><main class="narrow"><h1>${esc(title)}</h1>${body}</main></html>`, { "content-type": "text/html; charset=utf-8", "content-security-policy": csp }];
+
+const SAMPLES = {
+  consent: () =>
+    page(
+      "Allow access",
+      `<p><strong>Example Assistant</strong> wants to use your mail accounts.</p>
+<p>Published by <strong>assistant.example.test</strong>. Access will be sent to <strong>assistant.example.test</strong>.</p>
+<p>Next you will sign in with Google to prove you are the owner. Nothing is shared with the app until you do.</p>
+<form method="post"><input type="hidden" name="handle" value="stub">
+<button name="decision" value="approve">Allow</button> <button name="decision" value="deny" class="secondary">Deny</button></form>`,
+      200,
+      CONSENT_CSP,
+    ),
+  forbidden: () => page("Not allowed", "<p>This Google account is not an owner of this server.</p>", 403),
+  error: () => page("Cannot continue", "<p>This app could not be verified.</p>", 400),
+};
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  try { return JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch { return {}; }
+}
+
+// Mirrors POST /api/setup in src/api.ts and src/hub.ts: code first, then the fields.
+function setupAnswer(body) {
+  const str = (v) => (typeof v === "string" ? v : "");
+  const code = str(body.code);
+  if (code === STUB_TOO_MANY) return [429, { error: "too_many_attempts" }];
+  if (code === STUB_SIGN_IN) return [401, { error: "sign_in_required" }];
+  if (code !== STUB_SETUP_CODE) return [403, { error: "bad_code" }];
+  const owners = str(body.ownerEmail).split(",").map((e) => e.trim()).filter(Boolean);
+  if (!owners.length || owners.some((e) => !/^[a-z0-9._+'-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(e))) return [400, { error: "bad_owner_email" }];
+  if (!/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(str(body.clientId).trim())) return [400, { error: "bad_client_id" }];
+  if (!/^[\x21-\x7e]{10,200}$/.test(str(body.clientSecret).trim())) return [400, { error: "bad_client_secret" }];
+  return [200, { ok: true }];
+}
+
+async function api(req, res, url, name) {
+  const path = url.pathname;
+  if (path === "/api/setup" && req.method === "GET") {
+    const origin = `http://${req.headers.host}`;
+    const base = { redirectUris: [`${origin}/login/callback`, `${origin}/google/callback`], mcpUrl: `${origin}/mcp` };
+    if (name === "setup" || name === "setupshort") {
+      const ready = name === "setup" && store(name).saved;
+      return json(res, {
+        ...base,
+        missing: ready ? [] : ["OWNER_EMAILS", "TOKEN_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"],
+        setup: ready ? "ready" : name === "setup" ? "open" : "off",
+        ...(name === "setupshort" ? { setupCodeTooShort: true } : {}),
+        origin,
+        homeUrl: origin,
+        privacyUrl: `${origin}/privacy`,
+        authorizedDomain: "127.0.0.1",
+        scopes: { required: SETUP_REQUIRED_SCOPES, optional: SETUP_OPTIONAL_SCOPES },
+      });
+    }
+    const missing = name === "missing" ? ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TOKEN_KEY"] : [];
+    return json(res, { ...base, missing, setup: missing.length ? "off" : "ready" });
+  }
+  if (path === "/api/setup" && req.method === "POST") {
+    const body = await readBody(req);
+    requests.push({ method: "POST", path, body });
+    if (name !== "setup") return json(res, { error: "setup_unavailable" }, 404);
+    const [status, answer] = setupAnswer(body);
+    if (status === 200) store(name).saved = true;
+    return json(res, answer, status);
+  }
+  if (!signedIn(name)) return json(res, { error: "sign_in_required" }, 401);
+  const st = store(name);
+  if (path === "/api/state" && req.method === "GET") {
+    if (name === "error") return json(res, { error: "boom" }, 500);
+    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
+  }
+  const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check))?$/.exec(path);
+  if (!m) return json(res, { error: "not_found" }, 404);
+  const sub = decodeURIComponent(m[1]);
+  const a = st.accounts.find((x) => x.sub === sub);
+  if (!a) return json(res, { error: "not_found" }, 404);
+  let body = {};
+  if (req.method === "POST") {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    try { body = JSON.parse(Buffer.concat(chunks).toString() || "{}"); } catch { body = {}; }
+  }
+  const action = m[2];
+  requests.push({ method: req.method, path, alias: a.alias, body });
+  if (req.method === "DELETE" && !action) {
+    st.accounts = st.accounts.filter((x) => x !== a);
+    if (a.isDefault && st.accounts[0]) st.accounts[0].isDefault = true;
+    return json(res, { revoked: a.alias !== "stubborn" });
+  }
+  if (action === "alias") {
+    const v = String(body.alias ?? "");
+    if (!ALIAS_RE.test(v) || ["all", "default"].includes(v.toLowerCase())) return json(res, { error: "Alias must be 1-32 letters, digits, dots, dashes or underscores, and not 'all' or 'default'" }, 400);
+    if (st.accounts.some((x) => x !== a && x.alias.toLowerCase() === v.toLowerCase())) return json(res, { error: "That short name is already used" }, 400);
+    a.alias = v;
+    return json(res, a);
+  }
+  if (action === "default") {
+    for (const x of st.accounts) x.isDefault = x === a;
+    return json(res, { ok: true });
+  }
+  if (action === "switch") {
+    if (typeof body.group === "string" && body.group in a.groups) a.groups[body.group] = body.on === true;
+    else if (typeof body.tool === "string" && body.tool in a.tools) a.tools[body.tool] = body.on === true;
+    else return json(res, { error: "Unknown switch" }, 400);
+    return json(res, a);
+  }
+  if (action === "check") {
+    if (a.alias === "flaky") return json(res, { status: a.status, error: "Could not reach Google" });
+    if (a.status === "reauth_needed" && st.accounts.length === 12 && a.email.startsWith("support")) a.status = "ok";
+    return json(res, { status: a.status });
+  }
+  return json(res, { error: "not_found" }, 404);
+}
+
+async function serveFile(res, rel, extra = {}) {
+  const file = normalize(join(root, rel === "/" ? "index.html" : rel));
+  if (!file.startsWith(root)) return send(res, 403, "Forbidden");
+  try {
+    const data = await readFile(file);
+    send(res, 200, data, { "content-type": TYPES[extname(file)] || "application/octet-stream", ...extra });
+  } catch {
+    send(res, 404, "Not found");
+  }
+}
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host}`);
+  let name = scenarioOf(req);
+  const q = url.searchParams.get("scenario");
+  if (q && SCENARIOS.includes(q)) name = q;
+  let path = url.pathname;
+  const prefix = /^\/s\/([a-z]+)(\/.*)?$/.exec(path);
+  if (prefix && SCENARIOS.includes(prefix[1])) {
+    name = prefix[1];
+    path = prefix[2] || "/";
+  }
+  const fresh = q || prefix ? setScenario(name) : {};
+  try {
+    if (path === "/__reset") {
+      stores.clear();
+      return redirect(res, "/", setScenario(DEFAULT_SCENARIO));
+    }
+    if (path.startsWith("/api/")) return await api(req, res, url, name);
+    const sample = /^\/page\/([a-z]+)$/.exec(path);
+    if (sample && SAMPLES[sample[1]]) {
+      const [status, html, headers] = SAMPLES[sample[1]]();
+      return send(res, status, html, headers);
+    }
+    if (path === "/login") return redirect(res, "/", setScenario("three"));
+    if (path === "/logout" && req.method === "POST") return redirect(res, "/", setScenario("signedout"));
+    if (path === "/google/start") {
+      if (url.searchParams.get("fail")) return redirect(res, "/?link_error=access_denied");
+      const st = store(name);
+      st.added += 1;
+      const alias = `added-${st.added}`;
+      st.accounts.push(makeAccount(900 + st.added, `${alias}@example.test`, alias, "ok"));
+      return redirect(res, `/?linked=${alias}`);
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") return send(res, 404, "Not found");
+    return await serveFile(res, path, fresh);
+  } catch (e) {
+    send(res, 500, String(e && e.message));
+  }
+});
+
+// Port 0 picks a free port. Resolves with the port actually bound.
+export function start(port = 0) {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(server.address().port));
+  });
+}
+
+export const stop = () => new Promise((resolve) => server.close(resolve));
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const port = await start(Number(process.argv[2]) || 8799);
+  console.log(`stub server on http://127.0.0.1:${port}/  scenarios: ${SCENARIOS.join(", ")}`);
+}

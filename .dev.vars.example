@@ -1,0 +1,19 @@
+# The Deploy to Cloudflare button asks for every value that is not commented out here.
+# A passphrase of 12 characters or more. You type it once on the setup page of your server.
+SETUP_CODE=choose-a-long-passphrase
+
+# Local development: copy this file to .dev.vars and set the four values below instead of SETUP_CODE.
+# Placeholders only; never commit real values.
+# Comma-separated Google addresses allowed to sign in as owner.
+# OWNER_EMAILS=owner@example.com
+# Base64 of 32 random bytes (openssl rand -base64 32).
+# TOKEN_KEY=base64-of-32-random-bytes
+# Web application OAuth client from your own Google Cloud project.
+# GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+# GOOGLE_CLIENT_SECRET=your-client-secret
+# Optional. Public https URL of this server; defaults to the request origin.
+# PUBLIC_URL=https://example.com
+# Optional overrides, used by tests and local fakes.
+# GMAIL_API_BASE=https://gmail.googleapis.com
+# GOOGLE_OAUTH_BASE=https://oauth2.googleapis.com
+# GOOGLE_AUTH_URL=https://accounts.google.com/o/oauth2/v2/auth

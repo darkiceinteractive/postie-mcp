@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Using it | Postie</title>
+<meta name="description" content="Day to day with Postie: adding accounts, short names, the default account, permission switches, quick commands, example requests and connecting each client.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<noscript><style>.copy { display: none; }</style></noscript>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-head">
+  <div class="wrap">
+    <a class="wordmark" href="index.html"><svg class="mark" viewBox="0 0 32 24" aria-hidden="true" focusable="false"><path d="M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="27" cy="12" r="3.4" fill="currentColor"/></svg>Postie</a>
+    <nav aria-label="Main">
+      <ul class="nav">
+        <li><a href="index.html">Product</a></li>
+        <li><a href="guide.html">Guide</a></li>
+        <li><a href="using.html" aria-current="page">Using it</a></li>
+        <li><a href="help.html">Help</a></li>
+        <li class="ext"><a href="https://github.com/darkiceinteractive/postie">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <div class="page-head">
+    <div class="wrap">
+      <h1>Using it</h1>
+      <p class="lede">You manage accounts on the account page, on your own server. Then you talk to Claude as you normally do, and name an account when it matters.</p>
+    </div>
+  </div>
+
+  <section class="band" id="accounts" style="border-top:0">
+    <div class="wrap margin">
+      <h2>Adding and managing accounts</h2>
+      <div>
+        <dl class="board">
+          <div><dt>Add an account</dt><dd>Open your server address in a browser, sign in with your owner address, and add an account. Google asks you to approve access. Tick every permission.</dd></div>
+          <div><dt>Short name</dt><dd>Give each account a short name, such as <code>home</code> or <code>work</code>. In Claude you can name an account by its short name.</dd></div>
+          <div><dt>Default account</dt><dd>Choose one account as the default.</dd></div>
+          <div><dt>Check an account</dt><dd>Check that an account is working. If it shows <strong>Needs permissions</strong>, a box was left unticked at Google: add it again and tick them all. If it shows <strong>Sign in again</strong>, access was revoked or expired: add it again.</dd></div>
+          <div><dt>Remove an account</dt><dd>Removing an account deletes its token and revokes it at Google.</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="switches">
+    <div class="wrap">
+      <h2>Permission switches</h2>
+      <p class="lede">Each account has its own switches, so what Claude may do in one account is separate from the others.</p>
+      <div class="split">
+        <div>
+        <dl class="board">
+          <div><dt>Read</dt><dd>Search, open threads, attachments, labels.</dd></div>
+          <div><dt>Organise</dt><dd>Archive, mark read, star, label, trash.</dd></div>
+          <div><dt>Draft</dt><dd>Write, reply and forward as drafts.</dd></div>
+          <div><dt>Send</dt><dd>Send a draft. <span class="flag">Off until you switch it on.</span></dd></div>
+          <div><dt>Settings</dt><dd>Filters and send-as. <span class="flag">Off by default.</span> This one needs the optional settings permission at Google.</dd></div>
+        </dl>
+        <p>Individual tools can be switched on and off too. The switches are enforced on the server.</p>
+        <div class="attn">
+          <p><span class="lead">Mail leaves only as a draft that is then sent.</span> There is no direct send tool, and sending works only for accounts with Send on.</p>
+        </div>
+        </div>
+        <figure class="plate">
+          <div class="frame"><img src="assets/switches.png" width="1600" height="893" loading="lazy" decoding="async" alt="Three account panels, each with its own Read, Organise, Draft and Send switches."></div>
+          <figcaption>One panel of switches for each account.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="requests">
+    <div class="wrap">
+      <h2>Example requests</h2>
+      <p class="lede">Name an account by its short name, or leave it out and search all accounts at once. Results say which account each came from.</p>
+      <table class="stack">
+        <caption>Examples, assuming accounts named home and work</caption>
+        <thead><tr><th scope="col">You ask</th><th scope="col">Group it uses</th></tr></thead>
+        <tbody>
+          <tr><th class="ask" scope="row">Search all my accounts for the electrician's invoice.</th><td data-label="Group it uses">Read</td></tr>
+          <tr><th class="ask" scope="row">Show me unread mail in work.</th><td data-label="Group it uses">Read</td></tr>
+          <tr><th class="ask" scope="row">Which account did that message come from?</th><td data-label="Group it uses">Read</td></tr>
+          <tr><th class="ask" scope="row">Archive the newsletters in home and mark them read.</th><td data-label="Group it uses">Organise</td></tr>
+          <tr><th class="ask" scope="row">Draft a reply to the last message from my accountant, from work.</th><td data-label="Group it uses">Draft</td></tr>
+          <tr><th class="ask" scope="row">Send that draft.</th><td data-label="Group it uses"><span class="flag">Send</span>, and only if Send is on for that account.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="band" id="commands">
+    <div class="wrap margin">
+      <h2>Quick commands</h2>
+      <div>
+        <p>Clients that support prompts or slash commands show these.</p>
+        <dl class="board">
+          <div><dt class="mono">accounts</dt><dd>List your linked accounts and the link to manage them.</dd></div>
+          <div><dt class="mono">inbox</dt><dd>Unread mail across every linked account.</dd></div>
+          <div><dt class="mono">find</dt><dd>Search every linked account at once.</dd></div>
+          <div><dt class="mono">add-account</dt><dd>Get the link to add another account.</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="connect">
+    <div class="wrap">
+      <h2>Connecting each client</h2>
+      <p class="lede">The connector address is your server address with <code>/mcp</code> on the end. One connector covers every account.</p>
+      <dl class="board wide">
+        <div>
+          <dt>Claude Code</dt>
+          <dd>
+            <p>Run this, then run <code>/mcp</code> in Claude Code and authenticate.</p>
+            <ul class="vals">
+              <li><span class="k">Command</span><code class="v">claude mcp add --transport http postie &lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
+            </ul>
+          </dd>
+        </div>
+        <div>
+          <dt>claude.ai and Claude Desktop</dt>
+          <dd>
+            <ol class="steps compact">
+              <li><p>Open Customize, then Connectors.</p></li>
+              <li><p>Choose Add, then Add custom connector.</p></li>
+              <li><p>Enter a name and the connector address, then choose Continue, then Add.</p></li>
+              <li><p>Choose Connect and sign in with the owner address.</p></li>
+            </ol>
+            <ul class="vals">
+              <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
+            </ul>
+            <p class="small muted" style="margin-top:.8rem">Custom connectors are available on Free (one connector), Pro, Max, Team and Enterprise plans.</p>
+          </dd>
+        </div>
+        <div>
+          <dt>Codex</dt>
+          <dd>
+            <p>Add the connector, then log in.</p>
+            <ul class="vals">
+              <li><span class="k">Add</span><code class="v">codex mcp add postie --url &lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
+              <li><span class="k">Log in</span><code class="v">codex mcp login postie</code><button class="copy" type="button">Copy</button></li>
+            </ul>
+          </dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="band" id="update">
+    <div class="wrap margin">
+      <h2>Updating</h2>
+      <div>
+        <p class="lede">Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</p>
+        <div class="next">
+          <p>Something not working? <a href="help.html#troubleshooting">Troubleshooting</a></p>
+          <p><a href="help.html">Help and FAQ</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <p>MIT licence</p>
+    <p>Made by Dark Ice</p>
+    <p><a href="https://github.com/darkiceinteractive/postie">https://github.com/darkiceinteractive/postie</a></p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+export const GOOGLE_SCOPES = [
+  "openid",
+  "email",
+  "https://www.googleapis.com/auth/gmail.readonly",
+  "https://www.googleapis.com/auth/gmail.modify",
+  "https://www.googleapis.com/auth/gmail.compose",
+];
+export const OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
+const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
+
+export function registrableDomain(origin) {
+  const host = new URL(origin).hostname;
+  const labels = host.split(".");
+  if (labels.length <= 2 || /^[\d.]+$/.test(host) || host.startsWith("[")) return host;
+  if (host.endsWith(".workers.dev")) return labels.slice(-3).join(".");
+  const tld = labels[labels.length - 1];
+  const take = tld.length === 2 && SECOND_LEVEL.has(labels[labels.length - 2]) ? 3 : 2;
+  return labels.slice(-take).join(".");
+}
+
+export function googleSteps(url) {
+  const redirects = [`${url}/login/callback`, `${url}/google/callback`];
+  const domain = registrableDomain(url);
+  const steps = [
+    { n: 1, title: "Create or pick a Google Cloud project and enable the Gmail API",
+      console: "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
+      detail: "Create a project if you have none, then click Enable on the Gmail API page." },
+    { n: 2, title: "Set up the Google Auth Platform consent screen",
+      console: "https://console.cloud.google.com/auth/overview",
+      values: { "App name": "Mail Accounts Hub", "User support email": "your address", Audience: "External", "Developer contact email": "your address" } },
+    { n: 3, title: "Fill in the Branding page",
+      console: "https://console.cloud.google.com/auth/branding",
+      values: { "Application home page": url, "Application privacy policy link": `${url}/privacy`, "Authorized domain": domain },
+      detail: "The server serves its own privacy page, so the Worker must be deployed first. Save the page." },
+    { n: 4, title: "Publish the app: set the publishing status to In production (not Testing)",
+      console: "https://console.cloud.google.com/auth/audience",
+      detail: "In Testing, Google expires sign-ins after 7 days and every account needs linking again weekly. Click Publish app and confirm. " +
+        "The unverified-app warning at sign-in is expected; click Advanced, then continue." },
+    { n: 5, title: "Add data access scopes",
+      console: "https://console.cloud.google.com/auth/scopes",
+      values: { Scopes: [...GOOGLE_SCOPES], "Optional scope (only for the Settings tools)": [...OPTIONAL_SCOPES] },
+      detail: "Add them on the Data access page. An unverified app is capped at 100 users, which is plenty here." },
+    { n: 6, title: "Create an OAuth client of type Web application",
+      console: "https://console.cloud.google.com/auth/clients",
+      values: { "Application type": "Web application", Name: "Postie", "Authorized redirect URIs": redirects },
+      detail: "Add both redirect URIs: /login/callback is the owner sign-in, /google/callback links a mailbox. Copy the client ID and client secret." },
+  ];
+  return { redirects, domain, steps };
+}
+
+export const GCLOUD_NOTE = {
+  can_create_consent_screen: false,
+  can_create_web_client: false,
+  reason: "The gcloud route is the IAP OAuth Admin API, shut down on March 19, 2026, and it only ever made internal brands and IAP-only clients. " +
+    "`gcloud iam oauth-clients create` makes workforce federation clients, not Google sign-in clients. " +
+    "No supported CLI creates an External consent screen or a standard Web client.",
+  source: "https://docs.cloud.google.com/iap/docs/programmatic-oauth-clients",
+};

@@ -1,0 +1,168 @@
+import type { Env } from "./env";
+import { GoogleAuthError, refreshAccessToken } from "./google";
+
+export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
+
+export class ReauthRequired extends Error {
+  constructor() {
+    super("Google refused the stored refresh token (invalid_grant); the account must be linked again");
+  }
+}
+
+export class GmailError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface AccessToken {
+  token: string;
+  scope: string;
+  // Number of the refresh that issued this token.
+  gen: number;
+}
+
+export class TokenCache {
+  private cached: (AccessToken & { expires: number }) | null = null;
+  private generation = 0;
+
+  constructor(
+    private env: Env,
+    private refreshToken: () => Promise<string>,
+  ) {}
+
+  // Concurrent callers share one in-flight refresh so parallel requests cost one token call.
+  private pending: { gen: number; promise: Promise<AccessToken> } | null = null;
+
+  // `rejected` is the token a caller just saw refused. It forces a refresh, but never one that
+  // started at or before the refresh that issued that token, as it could return the same token.
+  async get(rejected?: AccessToken): Promise<AccessToken> {
+    if (!rejected && this.cached && this.cached.expires - 60_000 > Date.now()) return this.cached;
+    if (this.pending && (!rejected || this.pending.gen > rejected.gen)) return this.pending.promise;
+    const gen = ++this.generation;
+    const promise = this.refresh(gen).finally(() => {
+      if (this.pending?.gen === gen) this.pending = null;
+    });
+    this.pending = { gen, promise };
+    return promise;
+  }
+
+  private async refresh(gen: number): Promise<AccessToken> {
+    try {
+      const res = await refreshAccessToken(this.env, await this.refreshToken());
+      const issued = { token: res.access_token, scope: res.scope ?? "", gen, expires: Date.now() + res.expires_in * 1000 };
+      if (!this.cached || this.cached.gen < gen) this.cached = issued;
+      return issued;
+    } catch (e) {
+      if (this.cached && this.cached.gen < gen) this.cached = null;
+      if (e instanceof GoogleAuthError && e.code === "invalid_grant") throw new ReauthRequired();
+      throw e;
+    }
+  }
+}
+
+type Query = Record<string, string | number | string[] | undefined>;
+
+export class GmailClient {
+  private used = false;
+
+  constructor(
+    private env: Env,
+    private tokens: TokenCache,
+    // Budgeted fan-out turns this off: a retry would add an uncounted token call and a second request.
+    private retryOn401 = true,
+  ) {}
+
+  private base() {
+    return (this.env.GMAIL_API_BASE || DEFAULT_GMAIL_BASE).replace(/\/$/, "");
+  }
+
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
+    const url = new URL(`${this.base()}/gmail/v1/users/me/${path}`);
+    for (const [k, v] of Object.entries(opts.query ?? {})) {
+      if (v === undefined) continue;
+      for (const item of Array.isArray(v) ? v : [v]) url.searchParams.append(k, String(item));
+    }
+    // Only the first call of a client may retry, so a tool's follow-up calls (one per thread in
+    // `search`) cannot each trigger a retry and a refresh.
+    const mayRetry = this.retryOn401 && !this.used;
+    this.used = true;
+    let rejected: AccessToken | undefined;
+    for (let attempt = 0; ; attempt++) {
+      const access = await this.tokens.get(rejected);
+      const { token } = access;
+      rejected = access;
+      const res = await fetch(url, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
+        },
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      if (res.status === 401 && attempt === 0 && mayRetry) continue;
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        throw new GmailError(res.status, data?.error?.message ?? `Gmail API ${res.status}`);
+      }
+      return (res.status === 204 ? {} : await res.json()) as T;
+    }
+  }
+
+  searchThreads(q: string, maxResults: number, includeSpamTrash = false) {
+    return this.request<{ threads?: { id: string }[]; nextPageToken?: string }>("GET", "threads", {
+      query: { q, maxResults, includeSpamTrash: includeSpamTrash ? "true" : undefined },
+    });
+  }
+  getThread(id: string, format: "full" | "metadata" = "full") {
+    return this.request("GET", `threads/${encodeURIComponent(id)}`, { query: { format } });
+  }
+  getMessage(id: string, format: "full" | "metadata" = "full") {
+    return this.request("GET", `messages/${encodeURIComponent(id)}`, { query: { format } });
+  }
+  getAttachment(messageId: string, attachmentId: string) {
+    return this.request("GET", `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
+  }
+  listLabels() {
+    return this.request<{ labels?: { id: string; name: string; type?: string }[] }>("GET", "labels");
+  }
+  createLabel(name: string) {
+    return this.request("POST", "labels", { body: { name, labelListVisibility: "labelShow", messageListVisibility: "show" } });
+  }
+  modifyThread(id: string, addLabelIds: string[], removeLabelIds: string[]) {
+    return this.request("POST", `threads/${encodeURIComponent(id)}/modify`, { body: { addLabelIds, removeLabelIds } });
+  }
+  trashThread(id: string) {
+    return this.request("POST", `threads/${encodeURIComponent(id)}/trash`);
+  }
+  untrashThread(id: string) {
+    return this.request("POST", `threads/${encodeURIComponent(id)}/untrash`);
+  }
+  getDraft(id: string, format: "full" | "metadata" = "full") {
+    return this.request("GET", `drafts/${encodeURIComponent(id)}`, { query: { format } });
+  }
+  createDraft(raw: string, threadId?: string) {
+    return this.request("POST", "drafts", { body: { message: { raw, ...(threadId ? { threadId } : {}) } } });
+  }
+  updateDraft(id: string, raw: string, threadId?: string) {
+    return this.request("PUT", `drafts/${encodeURIComponent(id)}`, { body: { message: { raw, ...(threadId ? { threadId } : {}) } } });
+  }
+  deleteDraft(id: string) {
+    return this.request("DELETE", `drafts/${encodeURIComponent(id)}`);
+  }
+  sendDraft(id: string) {
+    return this.request("POST", "drafts/send", { body: { id } });
+  }
+  listFilters() {
+    return this.request("GET", "settings/filters");
+  }
+  createFilter(filter: unknown) {
+    return this.request("POST", "settings/filters", { body: filter });
+  }
+  listSendAs() {
+    return this.request("GET", "settings/sendAs");
+  }
+}
