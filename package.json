@@ -10,9 +10,9 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:cli": "node --test cli/test/",
-    "test:ui": "node --test test/ui/",
-    "check": "wrangler types && tsc --noEmit && vitest run && node --test cli/test/ && node --test test/ui/",
+    "test:cli": "node --test \"cli/test/*.test.mjs\"",
+    "test:ui": "node --test \"test/ui/*.test.mjs\"",
+    "check": "wrangler types && tsc --noEmit && vitest run && node --test \"cli/test/*.test.mjs\" && node --test \"test/ui/*.test.mjs\"",
     "build:selfhost": "esbuild src/index.ts --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --main-fields=module,main '--external:cloudflare:*' '--external:node:*' --target=es2022 --outfile=dist/worker.js",
     "selfhost": "npm run build:selfhost && workerd serve workerd.capnp --experimental"
   },
