@@ -508,5 +508,15 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.match(await ev("document.getElementById('notice').textContent"), /Could not add the account \(access_denied\)/);
       assert.match(await ev("document.getElementById('notice').className"), /error/);
     });
+
+    test("text someone else put in the link is not shown", async () => {
+      await visit("three", { query: "?link_error=" + encodeURIComponent("Your account is locked, call 555 0100") });
+      const shown = await ev("document.getElementById('notice').textContent");
+      assert.match(shown, /Could not add the account \(failed\)/);
+      assert.doesNotMatch(shown, /locked/);
+      await visit("three", { query: "?linked=" + encodeURIComponent("x. Now sign in again at evil.example") });
+      assert.doesNotMatch(await ev("document.getElementById('notice')?.textContent ?? ''"), /evil/);
+      assert.equal(await ev("location.search"), "");
+    });
   });
 });

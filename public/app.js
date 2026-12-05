@@ -427,7 +427,7 @@ function renderSetupCodeTooShort() {
       "div",
       { class: "errorblock", role: "alert" },
       el("h2", {}, "The setup code is too short"),
-      el("p", {}, "The SETUP_CODE secret must be at least 12 characters. Change it in the Cloudflare dashboard (Worker, Settings, Variables and Secrets), then reload this page."),
+      el("p", {}, "The SETUP_CODE secret must be at least 12 characters, and your own: an example value or one repeated character is refused. Change it in the Cloudflare dashboard (Worker, Settings, Variables and Secrets), then reload this page."),
     ),
   );
 }
@@ -644,11 +644,13 @@ function renderSignedIn(setup, state) {
 }
 
 const params = new URLSearchParams(location.search);
-const linked = params.get("linked");
-const linkError = params.get("link_error");
+// Anyone can craft a link with these parameters, so only short plain tokens are shown.
+const plainToken = (v) => (v && /^[\w.-]{1,40}$/.test(v) ? v : null);
+const linked = plainToken(params.get("linked"));
+const linkError = params.has("link_error") ? plainToken(params.get("link_error")) ?? "failed" : null;
 if (linked) say(["Account added as ", el("code", {}, linked), "."]);
 if (linkError) say(["Could not add the account (", el("code", {}, linkError), ")."], "error");
-if (linked || linkError) {
+if (params.has("linked") || params.has("link_error")) {
   params.delete("linked");
   params.delete("link_error");
   const rest = params.toString();

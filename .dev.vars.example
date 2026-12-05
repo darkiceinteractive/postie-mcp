@@ -1,6 +1,7 @@
 # The Deploy to Cloudflare button asks for every value that is not commented out here.
 # A passphrase of 12 characters or more. You type it once on the setup page of your server.
-SETUP_CODE=choose-a-long-passphrase
+# Left empty on purpose: the button pre-fills whatever is written here, and a published value is no secret.
+SETUP_CODE=
 
 # Local development: copy this file to .dev.vars and set the four values below instead of SETUP_CODE.
 # Placeholders only; never commit real values.

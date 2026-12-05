@@ -59,6 +59,17 @@ describe("tool gating, enforced in the Durable Object", () => {
     expect((await stub().listAccounts())[0].scopes).toEqual([SCOPES.compose]);
   });
 
+  it("refuses ids that are not plain Gmail ids before calling Google", async () => {
+    await seed("a@example.test");
+    const before = fake.calls.length;
+    for (const id of ["..", ".", "a/b", "t1?x=1", ""]) {
+      expect((await call("trash", { account: "a", thread_id: id })).ok, JSON.stringify(id)).toBe(false);
+      expect((await call("delete_draft", { account: "a", draft_id: id })).ok, JSON.stringify(id)).toBe(false);
+      expect((await call("get_attachment", { account: "a", message_id: id, attachment_id: "att1" })).ok, JSON.stringify(id)).toBe(false);
+    }
+    expect(fake.calls.length).toBe(before);
+  });
+
   it("honours per-tool switches inside an enabled group", async () => {
     const acct = await seed("a@example.test");
     await stub().setSwitch(acct.sub, { tool: "trash" }, false);

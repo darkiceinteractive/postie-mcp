@@ -36,7 +36,15 @@ const CLIENT_ID_RE = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;
 const CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
 const OWNER_LIST_MAX = 2000;
 
-export const setupCodeUsable = (env: Env) => typeof env.SETUP_CODE === "string" && env.SETUP_CODE.length >= MIN_SETUP_CODE;
+// The example value this project once published, and codes with almost no variety, are refused.
+const PUBLISHED_CODES = new Set(["choose-a-long-passphrase"]);
+const MIN_DISTINCT_CHARS = 5;
+
+export const setupCodeUsable = (env: Env) =>
+  typeof env.SETUP_CODE === "string" &&
+  env.SETUP_CODE.length >= MIN_SETUP_CODE &&
+  !PUBLISHED_CODES.has(env.SETUP_CODE.trim().toLowerCase()) &&
+  new Set(env.SETUP_CODE).size >= MIN_DISTINCT_CHARS;
 
 export function setupState(env: Env): SetupState {
   if (!missingSecrets(env).length) return "ready";

@@ -54,14 +54,26 @@ function providerFor(origin: string): OAuthProvider<Env> {
         resource_name: "Gmail accounts",
       },
     });
+    // Without PUBLIC_URL the origin comes from the Host header, which a caller chooses.
+    if (providers.size >= 8) providers.clear();
     providers.set(origin, provider);
   }
   return provider;
 }
 
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const live = await resolveEnv(env);
-    return providerFor(publicOrigin(live, request)).fetch(request, live, ctx);
+    const origin = publicOrigin(live, request);
+    // The OAuth provider refuses a plain http origin anywhere but loopback, and cookies need https.
+    const here = new URL(origin);
+    const to = new URL(request.url);
+    if (here.protocol === "http:" && !LOOPBACK.has(here.hostname) && to.protocol === "http:") {
+      to.protocol = "https:";
+      return new Response(null, { status: 308, headers: { location: to.href } });
+    }
+    return providerFor(origin).fetch(request, live, ctx);
   },
 };

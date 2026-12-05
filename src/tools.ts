@@ -66,7 +66,11 @@ type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "inpu
 const tool = <S extends z.ZodObject<z.ZodRawShape>>(def: Def<S>): ToolDef => def as unknown as ToolDef;
 
 const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
-const threadId = z.string().min(1).describe("Gmail thread id");
+// Ids go into the request path. Dots are refused so "." and ".." cannot change which endpoint is called.
+const gmailId = (what: string, max = 256) => z.string().regex(new RegExp(`^[A-Za-z0-9_-]{1,${max}}$`), `Not a valid ${what}`).describe(what);
+const threadId = gmailId("Gmail thread id");
+const messageId = gmailId("Gmail message id");
+const draftId = gmailId("Gmail draft id");
 // Some clients send an array argument as a string: a JSON array or a comma-separated list.
 // Anything that still does not parse falls through to the array check and is rejected there.
 function listFromString(v: unknown): unknown {
@@ -265,7 +269,7 @@ export const TOOLS: ToolDef[] = [
     scope: SCOPES.read,
     readOnly: true,
     description: `Fetch an attachment (limit ${MAX_ATTACHMENT_BYTES} bytes). Set as_text to read it as UTF-8 text; otherwise base64 is returned.`,
-    input: z.object({ account, message_id: z.string().min(1), attachment_id: z.string().min(1), as_text: z.boolean().default(false) }),
+    input: z.object({ account, message_id: messageId, attachment_id: gmailId("Gmail attachment id", 4096), as_text: z.boolean().default(false) }),
     handler: async (ctx, a) => {
       const att = (await ctx.gmail.getAttachment(a.message_id, a.attachment_id)) as { size?: number; data?: string };
       const size = att.size ?? 0;
@@ -407,7 +411,7 @@ export const TOOLS: ToolDef[] = [
     group: "draft",
     scope: SCOPES.compose,
     description: "Create a draft forwarding a message inline. Attachments are not carried over.",
-    input: z.object({ account, message_id: z.string().min(1), to: addresses(1), body: z.string().default("") }),
+    input: z.object({ account, message_id: messageId, to: addresses(1), body: z.string().default("") }),
     handler: async (ctx, a) => {
       const m = (await ctx.gmail.getMessage(a.message_id)) as Msg;
       const quoted = [
@@ -430,7 +434,7 @@ export const TOOLS: ToolDef[] = [
     group: "draft",
     scope: SCOPES.compose,
     description: "Replace a draft's body, and optionally its recipients or subject. Omitted fields keep their current value; reply headers are preserved.",
-    input: z.object({ account, draft_id: z.string().min(1), body: z.string(), to: addresses().optional(), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string().optional() }),
+    input: z.object({ account, draft_id: draftId, body: z.string(), to: addresses().optional(), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string().optional() }),
     handler: async (ctx, a) => {
       const cur = (await ctx.gmail.getDraft(a.draft_id, "metadata")) as { message?: Msg };
       const m = cur.message;
@@ -456,7 +460,7 @@ export const TOOLS: ToolDef[] = [
     scope: SCOPES.compose,
     destructive: true,
     description: "Delete a draft.",
-    input: z.object({ account, draft_id: z.string().min(1) }),
+    input: z.object({ account, draft_id: draftId }),
     handler: async (ctx, a) => {
       await ctx.gmail.deleteDraft(a.draft_id);
       return { account: ctx.alias, draft_id: a.draft_id, deleted: true };
@@ -470,7 +474,7 @@ export const TOOLS: ToolDef[] = [
     scope: SCOPES.compose,
     destructive: true,
     description: "Send an existing draft. Off by default; the owner enables it per account.",
-    input: z.object({ account, draft_id: z.string().min(1) }),
+    input: z.object({ account, draft_id: draftId }),
     handler: async (ctx, a) => {
       const s = (await ctx.gmail.sendDraft(a.draft_id)) as { id: string; threadId: string };
       return { account: ctx.alias, message_id: s.id, thread_id: s.threadId, sent: true };

@@ -27,7 +27,7 @@ export function googleSteps(url) {
       detail: "Create a project if you have none, then click Enable on the Gmail API page." },
     { n: 2, title: "Set up the Google Auth Platform consent screen",
       console: "https://console.cloud.google.com/auth/overview",
-      values: { "App name": "Mail Accounts Hub", "User support email": "your address", Audience: "External", "Developer contact email": "your address" } },
+      values: { "App name": "Postie", "User support email": "your address", Audience: "External", "Developer contact email": "your address" } },
     { n: 3, title: "Fill in the Branding page",
       console: "https://console.cloud.google.com/auth/branding",
       values: { "Application home page": url, "Application privacy policy link": `${url}/privacy`, "Authorized domain": domain },

@@ -44,6 +44,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     const result = await hubStub(env).saveSetup(
       { code: str(body.code), ownerEmail: str(body.ownerEmail), clientId: str(body.clientId), clientSecret: str(body.clientSecret) },
       signedIn,
+      (request.headers.get("cf-connecting-ip") ?? "").slice(0, 64),
     );
     if ("ok" in result) forgetWorkerConfig();
     return "ok" in result ? json({ ok: true }) : json({ error: result.error }, result.status);

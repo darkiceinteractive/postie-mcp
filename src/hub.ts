@@ -83,6 +83,9 @@ const fail = (text: string): CallResult => ({ ok: false, text });
 
 const SETUP_WINDOW_MS = 3600_000;
 const SETUP_MAX_FAILURES = 10;
+// Wrong codes are counted per caller address, so a stranger guessing cannot lock the owner out.
+// The total across all addresses is capped as well.
+const SETUP_MAX_FAILURES_TOTAL = 100;
 
 export class Hub extends DurableObject<Env> {
   private tokens = new Map<string, TokenCache>();
@@ -107,7 +110,8 @@ export class Hub extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       )`);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_config (id INTEGER PRIMARY KEY CHECK (id = 1), salt TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL)");
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_failures (at INTEGER NOT NULL)");
+    ctx.storage.sql.exec("DROP TABLE IF EXISTS setup_failures");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_attempts (at INTEGER NOT NULL, ip TEXT NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
   }
 
@@ -132,17 +136,18 @@ export class Hub extends DurableObject<Env> {
   }
 
   // `signedIn` is the Worker's verdict on the request's owner session.
-  async saveSetup(input: SetupInput, signedIn: boolean): Promise<SetupResult> {
+  async saveSetup(input: SetupInput, signedIn: boolean, ip = ""): Promise<SetupResult> {
     const code = this.env.SETUP_CODE;
     if (!code || !setupCodeUsable(this.env) || !missingSecrets(this.env).length) return { error: "setup_unavailable", status: 404 };
     const now = Date.now();
-    this.ctx.storage.sql.exec("DELETE FROM setup_failures WHERE at <= ?", now - SETUP_WINDOW_MS);
-    const failures = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM setup_failures").one().n;
-    if (failures >= SETUP_MAX_FAILURES) return { error: "too_many_attempts", status: 429 };
+    const sql = this.ctx.storage.sql;
+    sql.exec("DELETE FROM setup_attempts WHERE at <= ?", now - SETUP_WINDOW_MS);
+    const counts = sql.exec<{ total: number; mine: number }>("SELECT COUNT(*) AS total, COALESCE(SUM(ip = ?), 0) AS mine FROM setup_attempts", ip).one();
+    if (counts.mine >= SETUP_MAX_FAILURES || counts.total >= SETUP_MAX_FAILURES_TOTAL) return { error: "too_many_attempts", status: 429 };
     // Counted before the first await, so a burst of parallel guesses cannot all pass the check above.
-    const attempt = this.ctx.storage.sql.exec<{ id: number }>("INSERT INTO setup_failures (at) VALUES (?) RETURNING rowid AS id", now).one().id;
+    const attempt = sql.exec<{ id: number }>("INSERT INTO setup_attempts (at, ip) VALUES (?, ?) RETURNING rowid AS id", now, ip).one().id;
     if (!(await sameSecret(input.code, code))) return { error: "bad_code", status: 403 };
-    this.ctx.storage.sql.exec("DELETE FROM setup_failures WHERE rowid = ?", attempt);
+    sql.exec("DELETE FROM setup_attempts WHERE rowid = ?", attempt);
     // Once an owner has signed in, the code alone may not change a working setup. A setup nobody
     // can sign in to (for example after SETUP_CODE changed) is open to the code holder again.
     if (this.claimed() && !missingSecrets(await this.live()).length && !signedIn) return { error: "sign_in_required", status: 401 };

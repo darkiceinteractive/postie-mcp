@@ -549,6 +549,27 @@ describe("Google account linking", () => {
   });
 });
 
+describe("transport", () => {
+  it("sends HSTS with pages and API answers", async () => {
+    for (const path of ["/", "/api/setup"]) {
+      expect((await send(path)).headers.get("strict-transport-security"), path).toBe("max-age=31536000");
+    }
+  });
+
+  it("redirects plain http on a public host to https instead of failing", async () => {
+    const res = await exports.default.fetch(new Request("http://example.com/some/page?x=1", { redirect: "manual" }));
+    expect(res.status).toBe(308);
+    expect(res.headers.get("location")).toBe("https://example.com/some/page?x=1");
+  });
+
+  it("still serves plain http on loopback", async () => {
+    for (const host of ["127.0.0.1:8787", "localhost:8787"]) {
+      const res = await exports.default.fetch(new Request(`http://${host}/api/setup`, { redirect: "manual" }));
+      expect(res.status, host).toBe(200);
+    }
+  });
+});
+
 describe("first-run setup with SETUP_CODE", () => {
   const SECRET_NAMES = ["OWNER_EMAILS", "TOKEN_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SETUP_CODE"] as const;
   const CODE = "fake-setup-code-0001";
@@ -626,6 +647,30 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(blocked.status).toBe(429);
     expect(await blocked.json()).toEqual({ error: "too_many_attempts" });
     expect((await getSetup()).setup).toBe("open");
+  });
+
+  it("counts wrong codes per caller address, so one caller cannot lock out another", async () => {
+    const from = (ip: string) => ({ origin: ORIGIN, "cf-connecting-ip": ip });
+    for (let i = 0; i < 10; i++) {
+      expect((await post({ ...valid, code: `wrong-code-attempt-${i}` }, new Jar(), from("203.0.113.9"))).status, `attempt ${i + 1}`).toBe(403);
+    }
+    expect((await post(valid, new Jar(), from("203.0.113.9"))).status).toBe(429);
+    expect((await post(valid, new Jar(), from("198.51.100.7"))).status).toBe(200);
+  });
+
+  it("caps wrong codes across all caller addresses", async () => {
+    for (let i = 0; i < 100; i++) {
+      expect((await post({ ...valid, code: `wrong-code-attempt-${i}` }, new Jar(), { origin: ORIGIN, "cf-connecting-ip": `203.0.113.${i}` })).status, `attempt ${i + 1}`).toBe(403);
+    }
+    expect((await post(valid, new Jar(), { origin: ORIGIN, "cf-connecting-ip": "198.51.100.7" })).status).toBe(429);
+  });
+
+  it("refuses the published example code and a code with little variety", async () => {
+    for (const weak of ["choose-a-long-passphrase", "Choose-A-Long-Passphrase", "aaaaaaaaaaaaaaaaaaaa", "abababababababab"]) {
+      vars.SETUP_CODE = weak;
+      expect((await getSetup()).setup, weak).toBe("off");
+      expect((await post({ ...valid, code: weak })).status, weak).toBe(404);
+    }
   });
 
   it("holds the limit against a parallel burst of wrong codes", async () => {

@@ -68,6 +68,7 @@ export function withSecurityHeaders(response: Response): Response {
   out.headers.set("x-content-type-options", "nosniff");
   out.headers.set("referrer-policy", "no-referrer");
   out.headers.set("x-frame-options", "DENY");
+  out.headers.set("strict-transport-security", "max-age=31536000");
   return out;
 }
 
