@@ -43,14 +43,30 @@ export class GraphClient {
     const mayRetry = this.retryOn401 && !this.used;
     this.used = true;
     let rejected: AccessToken | undefined;
-    for (let attempt = 0; ; attempt++) {
+    let throttled = false;
+    let refreshed = false;
+    for (;;) {
       const access = await this.tokens.get(rejected);
       rejected = access;
-      const headers: Record<string, string> = { authorization: `Bearer ${access.token}` };
+      // Immutable ids survive a move between folders, so an id from get_thread still works after archive or trash.
+      const prefer = ['IdType="ImmutableId"', ...(opts.textBody ? ['outlook.body-content-type="text"'] : [])];
+      const headers: Record<string, string> = { authorization: `Bearer ${access.token}`, prefer: prefer.join(", ") };
       if (opts.body !== undefined) headers["content-type"] = "application/json";
-      if (opts.textBody) headers.prefer = 'outlook.body-content-type="text"';
       const res = await fetch(url, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
-      if (res.status === 401 && attempt === 0 && mayRetry) continue;
+      if (res.status === 401 && !refreshed && mayRetry) {
+        refreshed = true;
+        continue;
+      }
+      // Graph throttles bursts on one mailbox; wait as told, once, then give up. A throttled (429) request was not
+      // carried out, so any method may repeat; a 503 might have been, so a POST (send, create, move) is not repeated.
+      if ((res.status === 429 || (res.status === 503 && method !== "POST")) && !throttled) {
+        throttled = true;
+        const wait = Math.min(Number(res.headers.get("retry-after")) || 1, 5);
+        await res.body?.cancel();
+        await new Promise((r) => setTimeout(r, wait * 1000));
+        if (!refreshed) rejected = undefined;
+        continue;
+      }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
         throw new GraphError(res.status, data?.error?.message ?? `Microsoft Graph ${res.status}`);

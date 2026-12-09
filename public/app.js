@@ -356,7 +356,14 @@ function microsoftSection(ms) {
   settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/microsoft/start?settings=1" : "/microsoft/start"));
   const change = ms.fromEnv
     ? el("p", { class: "aside muted" }, "The Microsoft app is set by server secrets.")
-    : el("details", { class: "ms-change" }, el("summary", {}, "Change the Microsoft app or its secret"), microsoftSteps(ms), microsoftForm(true));
+    : el(
+        "details",
+        { class: "ms-change" },
+        el("summary", {}, "Change the Microsoft app or its secret"),
+        stepNote("A new secret for the same app keeps every Microsoft account working. A different client ID does not: each Microsoft account must then be added again."),
+        microsoftSteps(ms),
+        microsoftForm(true),
+      );
   return el(
     "section",
     { class: "section", "aria-labelledby": "ms-h" },
@@ -625,7 +632,7 @@ function accountCell(a) {
         "div",
         { class: "status-line" },
         lamp(a.status),
-        a.provider === "microsoft" ? el("span", { class: "default-tag" }, "Microsoft") : "",
+        a.provider === "microsoft" ? el("span", { class: "provider-tag" }, "Microsoft") : "",
         a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
       ),
       msg,
@@ -724,7 +731,7 @@ async function removeAccount(a) {
     for (const m of [open, drafts, checks, rowMsgs]) m.delete(a.sub);
     await load();
     titleEl.focus();
-    if (ms) say(`${a.email} was removed here. Microsoft does not let this server revoke its own access, so also remove the app at account.live.com/consent/Manage (personal account) or myapps.microsoft.com (work or school account).`, "warn");
+    if (ms) say(`${a.email} was removed here. Microsoft does not let this server revoke its own access, so also remove the app at account.microsoft.com/privacy/app-access (personal account) or myapps.microsoft.com (work or school account).`, "warn");
     else if (!revoked) say(`${a.email} was removed here, but Google did not confirm the revoke. Remove access at myaccount.google.com/permissions.`, "warn");
   } catch (e) {
     if (e.message !== "Signed out") say(e.message, "error");

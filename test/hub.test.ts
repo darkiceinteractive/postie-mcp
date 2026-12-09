@@ -62,12 +62,18 @@ describe("tool gating, enforced in the Durable Object", () => {
   it("refuses ids that are not plain Gmail ids before calling Google", async () => {
     await seed("a@example.test");
     const before = fake.calls.length;
-    for (const id of ["..", ".", "a/b", "t1?x=1", ""]) {
+    for (const id of ["..", ".", "../x", "t1?x=1", "a'b", ""]) {
       expect((await call("trash", { account: "a", thread_id: id })).ok, JSON.stringify(id)).toBe(false);
       expect((await call("delete_draft", { account: "a", draft_id: id })).ok, JSON.stringify(id)).toBe(false);
       expect((await call("get_attachment", { account: "a", message_id: id, attachment_id: "att1" })).ok, JSON.stringify(id)).toBe(false);
     }
     expect(fake.calls.length).toBe(before);
+  });
+
+  it("sends an id holding a slash as one encoded path segment", async () => {
+    await seed("a@example.test");
+    await call("trash", { account: "a", thread_id: "a/b+c=" });
+    expect(fake.calls.at(-1)?.path).toBe("threads/a%2Fb%2Bc%3D/trash");
   });
 
   it("honours per-tool switches inside an enabled group", async () => {

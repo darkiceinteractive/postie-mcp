@@ -142,6 +142,21 @@ describe("Microsoft account linking", () => {
     expect(acct.groups.send).toBe(false);
   });
 
+  it("refuses a guest whose only address is a #EXT# user principal name", async () => {
+    const jar = await uiLogin();
+    await configure();
+    msFake.codes["mc9"] = { id: "guest", email: "g@contoso.test", scope: "Mail.ReadWrite", refresh: "msrt-g@contoso.test" };
+    const start = await go(jar, "/microsoft/start");
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    msFake.users["g@contoso.test"] = { id: "guest", mail: null, userPrincipalName: "g_contoso.test#EXT#@tenant.onmicrosoft.test" };
+    const origCodes = msFake.codes["mc9"];
+    // The token endpoint fills users from the code; make it keep the guest UPN.
+    msFake.codes["mc9"] = { ...origCodes, mailNull: true, email: "g_contoso.test#EXT#@tenant.onmicrosoft.test" };
+    const cb = await go(jar, `/microsoft/callback?code=mc9&state=${encodeURIComponent(state)}`);
+    expect(cb.headers.get("location")).toBe("/?link_error=no_identity");
+    expect(await stub().listAccounts()).toHaveLength(0);
+  });
+
   it("asks for MailboxSettings.ReadWrite only when the settings box is ticked, and uses the UPN when mail is empty", async () => {
     const jar = await uiLogin();
     await configure();
@@ -306,6 +321,13 @@ describe("mail tools on a Microsoft account", () => {
     expect(graphCalls().filter((c) => c.path === `messages/${d.draft_id}/send`)).toHaveLength(1);
   });
 
+  it("percent-encodes Outlook ids that hold slashes and plus signs", async () => {
+    await seedMs("pat@contoso.test");
+    await call("delete_draft", { account: "pat", draft_id: "AAMk/x+y=" });
+    expect(graphCalls().at(-1)?.path).toBe("messages/AAMk%2Fx%2By%3D");
+    expect((await call("get_thread", { account: "pat", thread_id: "c'1" })).text).toMatch(/Invalid arguments/);
+  });
+
   it("refuses Send without Mail.Send and the Settings tools without MailboxSettings.ReadWrite", async () => {
     const acct = await seedMs("pat@contoso.test", [MS_SCOPES.user, MS_SCOPES.readWrite, MS_SCOPES.settingsRead]);
     expect(acct.status).toBe("needs_scopes");
@@ -330,6 +352,63 @@ describe("mail tools on a Microsoft account", () => {
       conditions: { fromAddresses: [{ emailAddress: { address: "news@example.test" } }] },
       actions: { assignCategories: ["Clients"], moveToFolder: FOLDER_IDS.archive, markAsRead: true },
     });
+  });
+});
+
+describe("review follow-ups", () => {
+  it("asks for immutable ids on every Graph call and retries once when throttled", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    msFake.throttleOnce.add("messages");
+    const r = await call("search", { account: "pat", query: "quarterly" });
+    expect(r.ok).toBe(true);
+    expect(graphCalls().filter((c) => c.path === "messages")).toHaveLength(2);
+    expect(graphCalls().every((c) => c.prefer?.includes('IdType="ImmutableId"'))).toBe(true);
+    await call("get_thread", { account: "pat", thread_id: "conv1" });
+    expect(graphCalls().find((c) => c.query.$filter === "conversationId eq 'conv1'")!.prefer).toBe('IdType="ImmutableId", outlook.body-content-type="text"');
+  });
+
+  it("checks an attachment's size before downloading it", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.attachmentSize = 5_000_000;
+    const r = await call("get_attachment", { account: "pat", message_id: "om1", attachment_id: "big" });
+    expect(r.text).toMatch(/over the 1000000 byte limit/);
+    expect(graphCalls().filter((c) => c.path === "messages/om1/attachments/big").map((c) => c.query.$select)).toEqual(["id,size"]);
+  });
+
+  it("replies to the last message from someone else, not to the owner's own sent message", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = [
+      ...conversation("pat@contoso.test"),
+      msMessage({ id: "om4", conv: "conv1", from: "Pat <pat@contoso.test>", to: "bob@example.test", subject: "RE: Quarterly numbers", body: "My answer", folder: "sentitems", date: "2026-11-22T09:00:00Z" }),
+    ];
+    expect((await call("reply_draft", { account: "pat", thread_id: "conv1", body: "Following up" })).ok).toBe(true);
+    expect(graphCalls().some((c) => c.path === "messages/om2/createReply")).toBe(true);
+  });
+
+  it("refuses conversations longer than it can change in one go", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = Array.from({ length: 101 }, (_, i) => msMessage({ id: `l${i}`, conv: "long", from: "a@example.test", to: "pat@contoso.test", subject: "s", body: "b" }));
+    expect((await call("archive", { account: "pat", thread_id: "long" })).text).toMatch(/more than 100 messages/);
+    expect(graphCalls().some((c) => c.path.endsWith("/move"))).toBe(false);
+  });
+
+  it("refuses out-of-range dates instead of sending them to Outlook", async () => {
+    await seedMs("pat@contoso.test");
+    expect((await call("search", { account: "pat", query: "after:2026/13/45" })).text).toMatch(/Not a date this search understands: after:2026\/13\/45/);
+    expect((await call("search", { account: "pat", query: "newer_than:99999d" })).text).toMatch(/Not a date/);
+    expect(graphCalls().some((c) => c.path === "messages")).toBe(false);
+  });
+
+  it("does not repeat a POST that answered 503, but does repeat a throttled one", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    msFake.throttleOnce.add("messages/om2/createReply");
+    expect((await call("reply_draft", { account: "pat", thread_id: "conv1", body: "x" })).ok).toBe(true);
+    expect(graphCalls().filter((c) => c.path === "messages/om2/createReply")).toHaveLength(2);
+    msFake.unavailableOnce.add("messages");
+    expect((await call("create_draft", { account: "pat", to: ["a@example.test"], subject: "s", body: "b" })).text).toMatch(/503/);
+    expect(graphCalls().filter((c) => c.method === "POST" && c.path === "messages")).toHaveLength(1);
   });
 });
 

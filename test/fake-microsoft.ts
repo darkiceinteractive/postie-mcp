@@ -70,7 +70,12 @@ export const msFake = {
   unauthorized: new Set<string>(),
   // When true, every refresh hands back a new refresh token, as Entra does.
   rotate: false,
-  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch" }[],
+  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch"; prefer?: string }[],
+  // Paths to answer once with 429 and Retry-After: 0.
+  throttleOnce: new Set<string>(),
+  // Paths to answer once with 503.
+  unavailableOnce: new Set<string>(),
+  attachmentSize: 16,
   tokenForms: [] as Record<string, string>[],
   drafts: 0,
   reset() {
@@ -84,6 +89,9 @@ export const msFake = {
     this.calls = [];
     this.tokenForms = [];
     this.drafts = 0;
+    this.throttleOnce.clear();
+    this.unavailableOnce.clear();
+    this.attachmentSize = 16;
   },
 };
 
@@ -144,8 +152,10 @@ const handlers = [
     const mailbox = mailboxOf(request as unknown as Request);
     const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
     const body = text ? JSON.parse(text) : undefined;
-    msFake.calls.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, mailbox, kind: "graph" });
+    msFake.calls.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, mailbox, kind: "graph", prefer: request.headers.get("prefer") ?? "" });
     if (msFake.unauthorized.has(mailbox)) return err(401, "InvalidAuthenticationToken");
+    if (msFake.unavailableOnce.delete(path)) return err(503, "unavailable");
+    if (msFake.throttleOnce.delete(path)) return HttpResponse.json({ error: { message: "throttled" } }, { status: 429, headers: { "retry-after": "0" } });
     if (path === "") {
       const u = msFake.users[mailbox] ?? { id: `id-${mailbox}`, mail: mailbox, userPrincipalName: mailbox };
       return HttpResponse.json(u);
@@ -188,7 +198,8 @@ const handlers = [
       return HttpResponse.json({ value: [{ id: "msatt1", name: "invoice.pdf", contentType: "application/pdf", size: 1200, isInline: false }, { id: "inl", name: "logo.png", contentType: "image/png", size: 10, isInline: true }] });
     }
     if ((m = /^messages\/([^/]+)\/attachments\/([^/]+)$/.exec(path))) {
-      return HttpResponse.json({ "@odata.type": "#microsoft.graph.fileAttachment", id: m[2], name: "note.txt", size: 16, contentBytes: btoa("hello attachment") });
+      if (url.searchParams.get("$select")) return HttpResponse.json({ id: m[2], size: msFake.attachmentSize });
+      return HttpResponse.json({ "@odata.type": "#microsoft.graph.fileAttachment", id: m[2], name: "note.txt", size: msFake.attachmentSize, contentBytes: btoa("hello attachment") });
     }
     if ((m = /^messages\/([^/]+)$/.exec(path))) {
       const msg = find(m[1]);

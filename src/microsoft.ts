@@ -97,7 +97,9 @@ export async function microsoftIdentity(env: Env, accessToken: string): Promise<
   const res = await fetch(`${graphBase(env)}/v1.0/me?$select=id,mail,userPrincipalName`, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw new MicrosoftAuthError(`Microsoft Graph answered ${res.status} for the signed-in user`, "no_identity");
   const me = (await res.json().catch(() => ({}))) as { id?: string; mail?: string | null; userPrincipalName?: string };
-  const email = (me.mail || me.userPrincipalName || "").trim().toLowerCase();
+  // A guest's UPN looks like name_domain#EXT#@tenant and is no mailbox address.
+  const upn = me.userPrincipalName && !/#ext#/i.test(me.userPrincipalName) ? me.userPrincipalName : "";
+  const email = (me.mail || upn).trim().toLowerCase();
   if (typeof me.id !== "string" || !me.id || !/^[^@\s]+@[^@\s]+$/.test(email)) throw new MicrosoftAuthError("Microsoft did not say which mailbox this is", "no_identity");
   return { sub: `ms:${me.id}`, email };
 }

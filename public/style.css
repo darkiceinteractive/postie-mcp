@@ -131,7 +131,7 @@ main.narrow h1 { margin-bottom: 1.25rem; }
 .lamp.needs_scopes::before { background: transparent; border: 2px solid currentColor; }
 .lamp.reauth_needed { color: var(--signal); }
 .lamp.reauth_needed::before { border-radius: 0; transform: rotate(45deg); }
-.default-tag { font-family: var(--data); font-size: .75rem; border: 1px solid var(--ink); color: var(--ink); padding: 0 .4rem; border-radius: 2px; line-height: 1.5; }
+.default-tag, .provider-tag { font-family: var(--data); font-size: .75rem; border: 1px solid var(--ink); color: var(--ink); padding: 0 .4rem; border-radius: 2px; line-height: 1.5; }
 
 .berth-box { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
 .berth-input {

@@ -12,6 +12,7 @@
 //   setupshort first run with a SETUP_CODE under 12 characters
 // Server-rendered sample pages (same markup as src/session.ts page()): /page/consent, /page/forbidden, /page/error
 // Extra: /google/start adds a stub account and redirects with ?linked=..., /google/start?fail=1 redirects with ?link_error=...
+// The Microsoft app starts saved in "three" and not saved in "zero"; /microsoft/start adds a stub Microsoft account.
 // Reset all state: /__reset
 
 import { createServer } from "node:http";
@@ -28,6 +29,8 @@ const SCENARIOS = ["signedout", "missing", "zero", "three", "twelve", "error", "
 export const STUB_SETUP_CODE = "stub-setup-code-0001";
 export const STUB_TOO_MANY = "stub-too-many-0001";
 export const STUB_SIGN_IN = "stub-sign-in-0001";
+export const STUB_MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
+const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite"] };
 const SETUP_REQUIRED_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose"];
 const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
 
@@ -73,7 +76,7 @@ const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
   const groups = { read: true, organise: true, draft: true, send: false, settings: false, accounts: true, ...(extra.groups || {}) };
-  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, isDefault: !!extra.isDefault, groups, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
+  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }
 
 function fixtures(name) {
@@ -111,7 +114,7 @@ function fixtures(name) {
 
 const stores = new Map();
 const store = (name) => {
-  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), added: 0, checks: new Map() });
+  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), added: 0, checks: new Map(), msClientId: name === "three" ? STUB_MS_CLIENT_ID : "" });
   return stores.get(name);
 };
 
@@ -204,7 +207,16 @@ async function api(req, res, url, name) {
   const st = store(name);
   if (path === "/api/state" && req.method === "GET") {
     if (name === "error") return json(res, { error: "boom" }, 500);
-    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
+    const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
+    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
+  }
+  if (path === "/api/microsoft" && req.method === "POST") {
+    const body = await readBody(req);
+    requests.push({ method: "POST", path, body: { clientId: body.clientId } });
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.clientId || "").trim())) return json(res, { error: "bad_client_id" }, 400);
+    if (String(body.clientSecret || "").trim().length < 10) return json(res, { error: "bad_client_secret" }, 400);
+    st.msClientId = String(body.clientId).trim();
+    return json(res, { ok: true });
   }
   const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check))?$/.exec(path);
   if (!m) return json(res, { error: "not_found" }, 404);
@@ -222,7 +234,7 @@ async function api(req, res, url, name) {
   if (req.method === "DELETE" && !action) {
     st.accounts = st.accounts.filter((x) => x !== a);
     if (a.isDefault && st.accounts[0]) st.accounts[0].isDefault = true;
-    return json(res, { revoked: a.alias !== "stubborn" });
+    return json(res, { revoked: a.provider !== "microsoft" && a.alias !== "stubborn" });
   }
   if (action === "alias") {
     const v = String(body.alias ?? "");
@@ -291,6 +303,14 @@ const server = createServer(async (req, res) => {
       st.added += 1;
       const alias = `added-${st.added}`;
       st.accounts.push(makeAccount(900 + st.added, `${alias}@example.test`, alias, "ok"));
+      return redirect(res, `/?linked=${alias}`);
+    }
+    if (path === "/microsoft/start") {
+      const st = store(name);
+      if (!st.msClientId) return redirect(res, "/?link_error=microsoft_not_set_up");
+      st.added += 1;
+      const alias = `outlook-${st.added}`;
+      st.accounts.push(makeAccount(900 + st.added, `${alias}@contoso.example.test`, alias, "ok", { provider: "microsoft" }));
       return redirect(res, `/?linked=${alias}`);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 404, "Not found");

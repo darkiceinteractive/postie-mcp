@@ -95,14 +95,16 @@ function relative(v: string): number | undefined {
   const m = /^(\d{1,4})([dmy])$/i.exec(v);
   if (!m) return undefined;
   const n = Number(m[1]) * { d: 1, m: 30, y: 365 }[m[2].toLowerCase() as "d" | "m" | "y"];
-  return Date.now() - n * DAY;
+  return n > 36_500 ? undefined : Date.now() - n * DAY;
 }
 
 function absolute(v: string): number | undefined {
   const m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(v);
   if (!m) return undefined;
   const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return Number.isFinite(t) ? t : undefined;
+  const d = new Date(t);
+  // Date.UTC rolls 2026-13-45 over into a later date; refuse it instead.
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]) ? t : undefined;
 }
 
 // Gmail operators that Outlook search does not know become filters; the rest is passed to Outlook search as is.
@@ -121,6 +123,7 @@ export function parseQuery(q: string): Parsed {
     else if (op === "older_than" && relative(val) !== undefined) out.before = relative(val);
     else if ((op === "after" || op === "since") && absolute(val) !== undefined) out.after = absolute(val);
     else if (op === "before" && absolute(val) !== undefined) out.before = absolute(val);
+    else if (["newer_than", "older_than", "after", "since", "before"].includes(op)) throw new ToolError(`Not a date this search understands: ${token}`);
     else if (op === "label" && val) out.label = val;
     else if (op === "has" && val.toLowerCase() === "attachment") out.kql.push("hasAttachments:true");
     else out.kql.push(token);
@@ -129,13 +132,19 @@ export function parseQuery(q: string): Parsed {
 }
 
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
+// Messages without a received time (some drafts) sort first, so "newest" is never one of them by accident.
+const when = (m: GMsg) => {
+  const t = Date.parse(m.receivedDateTime ?? "");
+  return Number.isFinite(t) ? t : 0;
+};
 
 export async function search(ctx: ToolCtx, a: { query: string; max_results: number; include_spam_trash: boolean }) {
   const g = graph(ctx);
   const p = parseQuery(a.query);
   const path = p.folder ? `mailFolders/${p.folder}/messages` : "messages";
-  // Enough rows that grouping messages into conversations still fills max_results most of the time.
-  const top = Math.min(50, a.max_results * 2);
+  // Outlook search cannot be combined with a filter, so filters the server cannot apply run on the page fetched here.
+  const clientFiltered = p.kql.length ? p.unread !== undefined || p.after !== undefined || p.before !== undefined : false;
+  const top = clientFiltered || p.starred || p.label ? 50 : Math.min(50, a.max_results * 2);
   let res: List<GMsg>;
   if (p.kql.length) {
     const text = p.kql.join(" ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -145,7 +154,6 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
     const filter = [`receivedDateTime ge ${iso(p.after ?? Date.UTC(1900, 0, 1))}`];
     if (p.before !== undefined) filter.push(`receivedDateTime lt ${iso(p.before)}`);
     if (p.unread !== undefined) filter.push(`isRead eq ${!p.unread}`);
-    if (p.starred) filter.push("flag/flagStatus eq 'flagged'");
     res = await g.request<List<GMsg>>("GET", path, { query: { $filter: filter.join(" and "), $orderby: "receivedDateTime desc", $top: top, $select: LIST_FIELDS } });
   }
   const folders = await g.folders();
@@ -183,10 +191,25 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
 
 // ---- reading
 
+const CONVERSATION_MAX = 100;
+// Graph serves about 4 requests at a time per mailbox; more than that invites throttling.
+const PARALLEL = 4;
+
+async function inBatches<T>(items: T[], fn: (item: T) => Promise<unknown>) {
+  for (let i = 0; i < items.length; i += PARALLEL) await Promise.all(items.slice(i, i + PARALLEL).map(fn));
+}
+
+async function mapInBatches<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += PARALLEL) out.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(fn))));
+  return out;
+}
+
 async function conversation(g: GraphClient, id: string, select: string, folder?: keyof Folders, textBody = false): Promise<GMsg[]> {
   const path = folder ? `mailFolders/${folder}/messages` : "messages";
-  const res = await g.request<List<GMsg>>("GET", path, { query: { $filter: `conversationId eq '${id}'`, $select: select, $top: 100 }, textBody });
-  return (res.value ?? []).sort((x, y) => Date.parse(x.receivedDateTime ?? "") - Date.parse(y.receivedDateTime ?? ""));
+  const res = await g.request<List<GMsg>>("GET", path, { query: { $filter: `conversationId eq '${id}'`, $select: select, $top: CONVERSATION_MAX }, textBody });
+  if (res["@odata.nextLink"]) throw new ToolError(`This conversation has more than ${CONVERSATION_MAX} messages, which is more than these tools handle.`);
+  return (res.value ?? []).sort((x, y) => when(x) - when(y));
 }
 
 export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_chars: number }) {
@@ -197,8 +220,8 @@ export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_c
   return {
     account: ctx.alias,
     thread_id: a.thread_id,
-    messages: await Promise.all(
-      msgs.map(async (m) => {
+    messages: await mapInBatches(
+      msgs, async (m) => {
         const text = (m.body?.content ?? "").trim();
         const atts = m.hasAttachments
           ? ((await g.request<List<{ id: string; name?: string; contentType?: string; size?: number; isInline?: boolean }>>("GET", `messages/${enc(m.id)}/attachments`, { query: { $select: "id,name,contentType,size,isInline" } })).value ?? [])
@@ -217,15 +240,20 @@ export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_c
           attachments: atts,
           body: untrusted(ctx.alias, m.id, text.length > a.max_body_chars ? `${text.slice(0, a.max_body_chars)}\n[truncated, ${text.length} chars total]` : text),
         };
-      }),
+      },
     ),
   };
 }
 
 export async function getAttachment(ctx: ToolCtx, a: { message_id: string; attachment_id: string; as_text: boolean }) {
-  const att = await graph(ctx).request<{ "@odata.type"?: string; size?: number; contentBytes?: string }>("GET", `messages/${enc(a.message_id)}/attachments/${enc(a.attachment_id)}`);
+  const g = graph(ctx);
+  const path = `messages/${enc(a.message_id)}/attachments/${enc(a.attachment_id)}`;
+  // Size first, so a large attachment is refused before its bytes are downloaded.
+  const meta = await g.request<{ size?: number }>("GET", path, { query: { $select: "id,size" } });
+  if (typeof meta.size !== "number") throw new ToolError("Outlook did not say how large this attachment is, so it was not fetched.");
+  if (meta.size > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is ${meta.size} bytes, over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+  const att = await g.request<{ "@odata.type"?: string; size?: number; contentBytes?: string }>("GET", path);
   if (att["@odata.type"] !== "#microsoft.graph.fileAttachment" || typeof att.contentBytes !== "string") throw new ToolError("Only file attachments can be fetched.");
-  if ((att.size ?? 0) > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is ${att.size} bytes, over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
   const bytes = fromB64(att.contentBytes);
   if (bytes.length > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
   return a.as_text
@@ -252,14 +280,14 @@ export async function listLabels(ctx: ToolCtx) {
 // ---- organising: every message in the conversation is changed, as Gmail does for a thread.
 
 async function moveAll(g: GraphClient, msgs: GMsg[], destinationId: string) {
-  await Promise.all(msgs.map((m) => g.request("POST", `messages/${enc(m.id)}/move`, { body: { destinationId } })));
+  await inBatches(msgs, (m) => g.request("POST", `messages/${enc(m.id)}/move`, { body: { destinationId } }));
 }
 
 async function patchAll(g: GraphClient, msgs: GMsg[], body: (m: GMsg) => object | null) {
-  await Promise.all(msgs.map((m) => {
+  await inBatches(msgs, async (m) => {
     const b = body(m);
-    return b ? g.request("PATCH", `messages/${enc(m.id)}`, { body: b }) : null;
-  }));
+    if (b) await g.request("PATCH", `messages/${enc(m.id)}`, { body: b });
+  });
 }
 
 const done = (ctx: ToolCtx, id: string, added: string[], removed: string[]) => ({ account: ctx.alias, thread_id: id, added, removed });
@@ -384,12 +412,14 @@ export async function createDraft(ctx: ToolCtx, a: DraftIn & { to: string[]; sub
 
 export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; reply_all: boolean }) {
   const g = graph(ctx);
-  const msgs = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime")).filter((m) => !m.isDraft);
-  const last = msgs[msgs.length - 1];
+  const msgs = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime,from")).filter((m) => !m.isDraft);
+  const self = ctx.email.toLowerCase();
+  // Replying to one's own sent message would address the draft to oneself; answer the last message from someone else.
+  const others = msgs.filter((m) => (m.from?.emailAddress?.address ?? "").toLowerCase() !== self);
+  const last = others[others.length - 1] ?? msgs[msgs.length - 1];
   if (!last) throw new ToolError("Thread has no messages to reply to.");
   // createReply honours Reply-To and sets In-Reply-To and References itself.
   const d = await g.request<GMsg>("POST", `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`, { body: { comment: a.body } });
-  const self = ctx.email.toLowerCase();
   const addrs = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter((x) => x && x.toLowerCase() !== self);
   return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: addrs(d.toRecipients), cc: addrs(d.ccRecipients) };
 }

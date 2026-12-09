@@ -496,6 +496,56 @@ describe("account page in headless Chrome", { skip }, () => {
     });
   });
 
+  describe("Microsoft accounts", () => {
+    const fillMs = (values) =>
+      ev(`(() => { const v = ${JSON.stringify(values)}; for (const [k, x] of Object.entries(v)) { const i = document.getElementById('ms-' + k); i.value = x; i.dispatchEvent(new Event('input', { bubbles: true })); } document.querySelector('#ms-clientId').form.querySelector('button[type="submit"]').click(); })()`);
+
+    test("before the app is saved, shows the Entra steps with the redirect URI and the form", async () => {
+      await visit("zero");
+      const r = await ev(`JSON.stringify({
+        heading: document.getElementById('ms-h')?.textContent,
+        codes: [...document.querySelectorAll('section[aria-labelledby="ms-h"] code')].map((c) => c.textContent),
+        add: !!document.querySelector('#app a.button[href="/microsoft/start"]'),
+        fields: !!document.getElementById('ms-clientId') && document.getElementById('ms-clientSecret').type,
+      })`).then(JSON.parse);
+      assert.equal(r.heading, "Add a Microsoft account");
+      assert.ok(r.codes.some((c) => c.endsWith("/microsoft/callback")), r.codes.join(" | "));
+      assert.ok(r.codes.some((c) => c.includes("offline_access") && c.includes("Mail.Send")));
+      assert.ok(r.codes.includes("MailboxSettings.ReadWrite"));
+      assert.equal(r.add, false);
+      assert.equal(r.fields, "password");
+      assert.deepEqual(await problems("zero"), []);
+    });
+
+    test("a wrong client ID is flagged on its field; a good one turns the form into an Add button", async () => {
+      await visit("zero");
+      await fillMs({ clientId: "not-a-guid", clientSecret: "fake-secret-value-0001" });
+      await waitFor("document.getElementById('ms-clientId-error').hidden === false", "client id error");
+      assert.match(await ev("document.getElementById('ms-clientId-error').textContent"), /client\) ID/);
+      assert.equal(await ev("document.getElementById('ms-clientId').getAttribute('aria-invalid')"), "true");
+      await fillMs({ clientId: "11111111-2222-3333-4444-555555555555", clientSecret: "fake-secret-value-0001" });
+      await waitFor("!!document.querySelector('#app a.button[href=\"/microsoft/start\"]')", "Add a Microsoft account button");
+      assert.match(await ev("document.getElementById('notice').textContent"), /Microsoft app saved/);
+      assert.ok(!requests.some((r) => JSON.stringify(r).includes("fake-secret-value-0001")), "stub never records the secret");
+    });
+
+    test("an added Microsoft account shows a Microsoft tag and removing it says how to finish at Microsoft", async () => {
+      await visit("three");
+      await send("Page.navigate", { url: `${base}/microsoft/start` });
+      await waitFor("location.pathname === '/' && !!document.querySelector('.provider-tag')", "Microsoft row");
+      await ev(PAGE_HELPERS);
+      const row = await info();
+      assert.deepEqual(row.map((r) => r.alias), ["personal", "studio", "work", "outlook-1"]);
+      assert.equal(row[3].isDefault, false);
+      assert.equal(await ev("__t.row('outlook-1').querySelector('.provider-tag').textContent"), "Microsoft");
+      dialogAnswer = true;
+      await ev("setTimeout(() => __t.row('outlook-1').querySelector('button.danger').click(), 0)");
+      await waitFor("document.getElementById('notice').hidden === false", "notice");
+      assert.match(dialogs.at(-1), /Remove outlook-1@contoso\.example\.test from this server/);
+      assert.match(await ev("document.getElementById('notice').textContent"), /account\.microsoft\.com\/privacy\/app-access/);
+    });
+  });
+
   describe("link results", () => {
     test("?linked= shows a success notice and is removed from the address", async () => {
       await visit("three", { query: "?linked=added-1" });

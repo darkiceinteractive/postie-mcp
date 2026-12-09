@@ -424,10 +424,15 @@ export class Hub extends DurableObject<Env> {
         if (!cur) throw new ToolError("Account was removed");
         return decryptToken(env.TOKEN_KEY, { ciphertext: cur.refresh_token, iv: cur.iv, keyVersion: cur.key_version }, cur.sub);
       };
+      // A failed save must not throw away the access token just issued; the old refresh token stays usable for a while.
       const onRotate = async (refreshToken: string) => {
-        if (!this.row(r.sub)) return;
-        const sealed = await encryptToken(env.TOKEN_KEY, refreshToken, r.sub);
-        this.ctx.storage.sql.exec("UPDATE accounts SET refresh_token = ?, iv = ?, key_version = ? WHERE sub = ?", sealed.ciphertext, sealed.iv, sealed.keyVersion, r.sub);
+        try {
+          if (!this.row(r.sub)) return;
+          const sealed = await encryptToken(env.TOKEN_KEY, refreshToken, r.sub);
+          this.ctx.storage.sql.exec("UPDATE accounts SET refresh_token = ?, iv = ?, key_version = ? WHERE sub = ?", sealed.ciphertext, sealed.iv, sealed.keyVersion, r.sub);
+        } catch (e) {
+          console.error("could not store a rotated refresh token", e instanceof Error ? e.message : e);
+        }
       };
       const issue =
         r.provider === "microsoft"

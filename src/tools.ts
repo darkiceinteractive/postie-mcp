@@ -80,8 +80,9 @@ const tool = <S extends z.ZodObject<z.ZodRawShape>>(def: Def<S>): ToolDef => def
 
 const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
 // Ids go into the request path, encoded. Dots are refused so "." and ".." cannot change which endpoint is called.
-// Outlook ids are URL-safe base64 with "=" padding. Quotes are refused because a conversation id goes into an OData filter.
-const mailId = (what: string, max = 512) => z.string().regex(new RegExp(`^[A-Za-z0-9_=-]{1,${max}}$`), `Not a valid ${what}`).describe(what);
+// Outlook ids are base64 that keeps "=" padding and may hold "+" and "/"; every id is percent-encoded as one path segment.
+// Quotes are refused because a conversation id goes into an OData filter.
+const mailId = (what: string, max = 512) => z.string().regex(new RegExp(`^[A-Za-z0-9_=+/-]{1,${max}}$`), `Not a valid ${what}`).describe(what);
 const threadId = mailId("Thread id (a Gmail thread id or an Outlook conversation id)");
 const messageId = mailId("Message id");
 const draftId = mailId("Draft id");
