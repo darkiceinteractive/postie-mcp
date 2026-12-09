@@ -1,0 +1,32 @@
+name: Something isn't working
+description: Report a problem with setup, the accounts page or a tool
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Please leave out email addresses, tokens, client secrets and message content.
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+    validations:
+      required: true
+  - type: textarea
+    id: saw
+    attributes:
+      label: What did you see, and what did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How did you set it up?
+      options:
+        - Deploy to Cloudflare button
+        - npx postie-mcp
+        - Docker or workerd
+  - type: input
+    id: version
+    attributes:
+      label: Postie version
+      placeholder: The version in package.json, or the npm version you ran

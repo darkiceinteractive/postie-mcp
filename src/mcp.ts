@@ -46,7 +46,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     const handler = createMcpHandler(
       async () => {
         const server = new McpServer(
-          { name: "postie", title: "Postie", version: "0.1.1", websiteUrl: `${baseUrl}/` },
+          { name: "postie", title: "Postie", version: "0.1.1", websiteUrl: `${baseUrl}/`, icons: [{ src: `${baseUrl}/icons/postie.svg`, mimeType: "image/svg+xml" }] },
           {
             instructions: `Postie gives access to every mail account the user has linked, Gmail and Microsoft, through this one connector. Call list_accounts to see them, and use account "all" to search every account at once. Accounts are added, removed and given permissions on the accounts page at ${baseUrl}/ and not in this chat. When the user wants to add another account, change what is allowed for an account, or fix one that needs signing in again, give them that link.`,
           },

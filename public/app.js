@@ -400,6 +400,7 @@ function setLayout(kind) {
   document.body.classList.toggle("setup", kind === "setup");
   main.classList.toggle("narrow", kind === "solo");
   main.classList.toggle("setup", kind === "setup");
+  main.classList.toggle("wide", kind === "app");
 }
 
 function renderSignedOut(setup) {
@@ -748,7 +749,7 @@ function board(state, cols) {
   ];
   const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));
   const bodies = state.accounts.map((a, i) => berthBody(state, a, i, cols));
-  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Add one below and it will appear here.")))));
+  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Add a Google or Microsoft account on this page and it will appear here.")))));
   return role("table", el("table", { class: "board" }, el("caption", {}, "Linked accounts and what the assistant may do with each"), thead, state.accounts.length ? bodies : role("rowgroup", empty)));
 }
 
@@ -774,14 +775,21 @@ function renderSignedIn(setup, state) {
   const cols = state.groups.filter((g) => g.id !== "accounts");
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
-  parts.push(
-    el("p", { class: "lede" }, "Each row is one mail account. Say its short name to pick it in your AI client, and switch on only what the assistant may do there."),
-    el("div", { class: "board-wrap" }, board(state, cols)),
-    legend(cols),
-    addSection(n),
-    microsoftSection(state.microsoft),
-    connectSection(state.mcpUrl),
+  const msReady = !!state.microsoft?.configured;
+  const mainCol = el(
+    "div",
+    { class: "dash-main" },
+    el(
+      "section",
+      { class: "panel", "aria-labelledby": "board-h" },
+      el("div", { class: "panel-head" }, el("h2", { id: "board-h" }, "Mailboxes"), el("p", { class: "lede" }, "Each row is one mail account. Say its short name to pick it in your AI client, and switch on only what the assistant may do there.")),
+      el("div", { class: "board-wrap" }, board(state, cols)),
+      legend(cols),
+    ),
+    msReady ? null : microsoftSection(state.microsoft),
   );
+  const side = el("div", { class: "dash-side" }, addSection(n), msReady ? microsoftSection(state.microsoft) : null, connectSection(state.mcpUrl));
+  parts.push(el("div", { class: "dash" }, mainCol, side));
   if (!setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
   app.replaceChildren(...parts);
 }

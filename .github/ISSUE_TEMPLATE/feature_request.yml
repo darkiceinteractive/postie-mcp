@@ -1,0 +1,33 @@
+name: Ask for a feature
+description: Something you'd like Postie to do
+labels: ["feature request"]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to get done?
+      description: Describe the job, not only the feature. There may be a simpler way to get there.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Postie to do?
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Which mail service is it for?
+      multiple: true
+      options:
+        - Gmail or Google Workspace
+        - Microsoft 365 or Outlook.com
+        - iCloud
+        - Yahoo
+        - IMAP or POP
+        - Other
+        - Not specific to one
+  - type: input
+    id: client
+    attributes:
+      label: Which AI client do you use?
+      placeholder: claude.ai, Claude Desktop, Claude Code, Codex, other

@@ -1,5 +1,7 @@
 # Postie
 
+<p align="center"><img src="docs/images/postie-octopus.svg" alt="The Postie octopus holding Gmail and Microsoft mail, with iCloud, Yahoo, IMAP and POP to come" width="720"></p>
+
 Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, or one command.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie)
@@ -9,6 +11,43 @@ npx postie-mcp
 ```
 
 Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com or Microsoft 365 accounts as you like and choose what Claude may do in each one.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
+  <img alt="The Postie accounts page, with three linked mailboxes, a switch for each permission, and panels to add Google and Microsoft accounts" src="docs/images/accounts-light.png">
+</picture>
+
+## How it works
+
+```mermaid
+flowchart LR
+  C["Claude<br/>(claude.ai, Desktop, Code)"] -- "one connector<br/>/mcp" --> P["Postie<br/>your Cloudflare Worker"]
+  P -- "Gmail API" --> G["Gmail and<br/>Google Workspace"]
+  P -- "Microsoft Graph" --> M["Outlook.com and<br/>Microsoft 365"]
+  Y["You, on the<br/>accounts page"] --> P
+```
+
+1. You deploy Postie to your own Cloudflare account. It gets an address ending in `.workers.dev`.
+2. On its accounts page you sign in with your Google owner address, then add each mailbox. Each one signs in with Google or Microsoft, and Postie keeps an encrypted refresh token for it.
+3. You give each mailbox a short name, like `personal` or `work`, and switch on what Claude may do there.
+4. You add Postie to Claude once, as a custom connector. Every mailbox you add later shows up in the same connector, so there is nothing to change in Claude.
+5. When you ask Claude about your mail, it calls Postie's tools with the short name of the account, or `all`. Postie checks the switches for that account, calls Gmail or Microsoft Graph, and passes the result back.
+
+### Using several accounts in a chat
+
+You talk to Claude as normal and name the account when it matters. For example:
+
+- "What came in today across all my inboxes?" searches every account and says which one each message is from.
+- "Find the invoice from Acme in work" searches only the account called `work`.
+- "Draft a reply to that from personal" writes the draft in the `personal` account.
+- "Which accounts do I have linked?" lists them, with a link to the accounts page.
+
+To add another mailbox, open your server address in a browser (Claude gives you the link if you ask to add an account), choose **Add a Google account** or **Add a Microsoft account**, and sign in. It's available in Claude straight away.
+
+<p>
+  <img alt="The first-run setup page, with numbered Google console steps and Copy buttons" src="docs/images/setup-light.png" width="62%">
+  <img alt="The accounts page on a phone" src="docs/images/accounts-mobile.png" width="30%">
+</p>
 
 ## What you get
 
@@ -122,9 +161,31 @@ There is a `Dockerfile` that runs the same server on your own machine with `work
 
 I looked before building this and didn't find a tool that handled personal and work Gmail accounts together, with a page to manage them, that also works in claude.ai. If there's something more mature, [tell me](https://github.com/darkiceinteractive/postie/issues) and I'll point people to it.
 
-## Planned
+## Help
 
-Telling Claude when new mail arrives, Calendar, and more mail providers. Pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+**Google says the app isn't verified.** That's expected, as it's your own Google app. Choose Advanced, then continue.
+
+**An account shows "Sign in again" after about a week.** The Google app is still in Testing. In the Google console, open Audience and choose Publish app, then add the account again.
+
+**An account shows "Needs permissions".** Some boxes were left unticked on the Google or Microsoft consent screen. Add the account again and allow every permission.
+
+**Microsoft says the redirect URI doesn't match, straight after you registered the app.** Microsoft can take a minute or two to pick up a new app. Wait and try again. If it still fails, check the redirect URI ends in `/microsoft/callback`.
+
+**A work account is refused.** The organisation's administrator has to allow your Google or Entra app for their users.
+
+**Claude doesn't offer a tool, like sending.** A tool only appears when it's switched on for at least one account. Turn it on in the accounts page, then start a new chat so Claude picks up the change.
+
+**Claude can't see a mailbox you just added.** Ask Claude to list your accounts. If it's missing, check the account shows as Working on the accounts page and press Check.
+
+**I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
+
+Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie/issues/new?template=bug_report.yml) with what you did and what you saw. Leave out email addresses, tokens and secrets.
+
+## Ask for a feature
+
+If there's something you'd like Postie to do, [ask for it here](https://github.com/darkiceinteractive/postie/issues/new?template=feature_request.yml). Say what you're trying to get done, not only the feature, as there may be a simpler way to get there. Add a thumbs-up reaction to an existing request rather than adding a new one, as that's how I'll decide what comes next.
+
+On the list already: telling Claude when new mail arrives, Calendar, and more mail providers. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Development
 

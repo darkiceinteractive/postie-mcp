@@ -76,7 +76,7 @@ export function page(title: string, body: string, status = 200): Response {
   const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
   return withSecurityHeaders(
     new Response(
-      `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/style.css"><main class="narrow"><h1>${esc(title)}</h1>${body}</main></html>`,
+      `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/icons/postie.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><main class="narrow"><h1>${esc(title)}</h1>${body}</main></html>`,
       { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } },
     ),
   );

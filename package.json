@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
+    "build:css": "tailwindcss -i ui/app.css -o public/style.css --minify",
     "test": "vitest run",
     "test:cli": "node --test \"cli/test/*.test.mjs\"",
     "test:ui": "node --test \"test/ui/*.test.mjs\"",
@@ -25,8 +26,10 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",
+    "@tailwindcss/cli": "4.3.5",
     "esbuild": "0.28.2",
     "msw": "3.0.8",
+    "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "workerd": "1.20261127.1"

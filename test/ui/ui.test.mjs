@@ -480,7 +480,8 @@ describe("account page in headless Chrome", { skip }, () => {
       try {
         await visit("setup");
         const bg = await ev("getComputedStyle(document.getElementById('setup-code')).backgroundColor");
-        assert.equal(bg, "rgb(20, 35, 43)");
+        const [r, g, b] = bg.match(/[\d.]+/g).map(Number);
+        assert.ok(0.2126 * r + 0.7152 * g + 0.0722 * b < 60, `expected a dark field background, got ${bg}`);
       } finally {
         await send("Emulation.setEmulatedMedia", { features: [] });
       }
