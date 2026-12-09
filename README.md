@@ -1,6 +1,6 @@
 # Postie
 
-<p align="center"><img src="docs/images/postie-octopus.svg" alt="The Postie octopus holding Gmail and Microsoft mail, with iCloud, Yahoo, IMAP and POP to come" width="720"></p>
+<p align="center"><img src="docs/images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from Gmail, Microsoft, iCloud, Yahoo, IMAP and POP pigeonholes into one inbox" width="800"></p>
 
 Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, or one command.
 
