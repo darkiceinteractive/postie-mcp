@@ -393,6 +393,32 @@ describe("review follow-ups", () => {
     expect(graphCalls().some((c) => c.path.endsWith("/move"))).toBe(false);
   });
 
+  it("finds trashed mail when asked, though a mailbox-wide Outlook search skips Deleted Items", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = [
+      ...conversation("pat@contoso.test"),
+      msMessage({ id: "om4", conv: "conv4", from: "bob@example.test", to: "pat@contoso.test", subject: "Quarterly old", body: "Binned", folder: "deleteditems" }),
+    ];
+    expect((await call("search", { account: "pat", query: "quarterly" })).json.threads.map((t: any) => t.thread_id)).toEqual(["conv1"]);
+    const all = await call("search", { account: "pat", query: "quarterly", include_spam_trash: true });
+    expect(all.json.threads.map((t: any) => t.thread_id)).toEqual(["conv1", "conv2", "conv4"]);
+  });
+
+  it("refuses to star a conversation that holds only a draft instead of claiming it did", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = [msMessage({ id: "d1", conv: "convd", from: "pat@contoso.test", to: "bob@example.test", subject: "Draft", body: "x", folder: "drafts", isDraft: true })];
+    const r = await call("star", { account: "pat", thread_id: "convd", starred: true });
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/cannot star a draft/);
+    expect(graphCalls().some((c) => c.method === "PATCH")).toBe(false);
+  });
+
+  it("reports an account without a mailbox on Check instead of calling it working", async () => {
+    const acct = await seedMs("nobox@contoso.test");
+    msFake.noMailbox.add("nobox@contoso.test");
+    expect(await stub().checkAccount(acct.sub)).toMatchObject({ error: "This Microsoft account has no mailbox" });
+  });
+
   it("refuses out-of-range dates instead of sending them to Outlook", async () => {
     await seedMs("pat@contoso.test");
     expect((await call("search", { account: "pat", query: "after:2026/13/45" })).text).toMatch(/Not a date this search understands: after:2026\/13\/45/);
@@ -435,10 +461,10 @@ describe("Microsoft tokens", () => {
     expect((await stub().listAccounts())[0].status).toBe("reauth_needed");
   });
 
-  it("checks a Microsoft account against /me and removes it without a revoke call", async () => {
+  it("checks a Microsoft account against its inbox and removes it without a revoke call", async () => {
     const acct = await seedMs("pat@contoso.test");
     expect(await stub().checkAccount(acct.sub)).toEqual({ status: "ok" });
-    expect(graphCalls().some((c) => c.path === "" && c.query.$select === "id")).toBe(true);
+    expect(graphCalls().some((c) => c.path === "mailFolders/inbox" && c.query.$select === "id")).toBe(true);
     expect(await stub().removeAccount(acct.sub)).toEqual({ revoked: false });
     expect(fake.revoked).toEqual([]);
     expect(await stub().listAccounts()).toHaveLength(0);

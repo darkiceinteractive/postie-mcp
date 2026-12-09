@@ -544,7 +544,7 @@ export class Hub extends DurableObject<Env> {
   private async runCheck(sub: string): Promise<CheckResult> {
     const r = this.row(sub)!;
     try {
-      if (r.provider === "microsoft") await this.graphFor(r, await this.live()).request("GET", "", { query: { $select: "id" } });
+      if (r.provider === "microsoft") await this.graphFor(r, await this.live()).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
       else await this.clientFor(r, await this.live()).request("GET", "profile");
     } catch (e) {
       if (e instanceof ReauthRequired) {
@@ -553,6 +553,7 @@ export class Hub extends DurableObject<Env> {
       }
       const error =
         e instanceof GmailError ? `Gmail answered ${e.status}`
+        : e instanceof GraphError && e.status === 404 ? "This Microsoft account has no mailbox"
         : e instanceof GraphError ? `Microsoft Graph answered ${e.status}`
         : e instanceof ToolError ? e.message
         : r.provider === "microsoft" ? "Could not reach Microsoft" : "Could not reach Google";

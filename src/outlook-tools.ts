@@ -148,7 +148,15 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
   let res: List<GMsg>;
   if (p.kql.length) {
     const text = p.kql.join(" ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-    res = await g.request<List<GMsg>>("GET", path, { query: { $search: `"${text}"`, $top: top, $select: LIST_FIELDS } });
+    const query = { $search: `"${text}"`, $top: top, $select: LIST_FIELDS };
+    res = await g.request<List<GMsg>>("GET", path, { query });
+    // A mailbox-wide search skips Deleted Items, so those folders are searched on their own when asked for.
+    if (!p.folder && (a.include_spam_trash || p.anywhere)) {
+      const extra = await Promise.all(["junkemail", "deleteditems"].map((f) => g.request<List<GMsg>>("GET", `mailFolders/${f}/messages`, { query })));
+      const seen = new Set((res.value ?? []).map((m) => m.id));
+      const more = extra.flatMap((r) => r.value ?? []).filter((m) => !seen.has(m.id) && seen.add(m.id));
+      res = { value: [...(res.value ?? []), ...more] };
+    }
   } else {
     // Outlook requires a property used in $orderby to come first in $filter.
     const filter = [`receivedDateTime ge ${iso(p.after ?? Date.UTC(1900, 0, 1))}`];
@@ -310,6 +318,7 @@ export async function star(ctx: ToolCtx, a: { thread_id: string; starred: boolea
   const g = graph(ctx);
   const msgs = (await conversation(g, a.thread_id, "id,flag,isDraft,receivedDateTime")).filter((m) => !m.isDraft);
   if (a.starred) {
+    if (!msgs.length) throw new ToolError("Outlook cannot star a draft. Star it once it is sent or received.");
     const newest = msgs[msgs.length - 1];
     if (newest && newest.flag?.flagStatus !== "flagged") await patchAll(g, [newest], () => ({ flag: { flagStatus: "flagged" } }));
     return done(ctx, a.thread_id, ["STARRED"], []);

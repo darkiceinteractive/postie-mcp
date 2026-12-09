@@ -68,6 +68,8 @@ export const msFake = {
   categories: ["Clients"],
   invalidGrant: new Set<string>(),
   unauthorized: new Set<string>(),
+  // Accounts that sign in but have no Exchange mailbox, as a user without a mail licence.
+  noMailbox: new Set<string>(),
   // When true, every refresh hands back a new refresh token, as Entra does.
   rotate: false,
   calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch"; prefer?: string }[],
@@ -85,6 +87,7 @@ export const msFake = {
     this.categories = ["Clients"];
     this.invalidGrant.clear();
     this.unauthorized.clear();
+    this.noMailbox.clear();
     this.rotate = false;
     this.calls = [];
     this.tokenForms = [];
@@ -112,6 +115,8 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   if (search) {
     const text = search.replace(/^"|"$/g, "").toLowerCase();
     if (!text.includes(":")) out = out.filter((m) => `${m.subject} ${m.body.content}`.toLowerCase().includes(text));
+    // Real Graph left Deleted Items out of a mailbox-wide $search (seen 9 Dec 2026).
+    if (!folder) out = out.filter((m) => m.parentFolderId !== FOLDER_IDS.deleteditems);
   }
   if (url.searchParams.get("$orderby")) out.sort((a, b) => b.receivedDateTime.localeCompare(a.receivedDateTime));
   const top = Number(url.searchParams.get("$top") ?? 10);
@@ -160,6 +165,8 @@ const handlers = [
       const u = msFake.users[mailbox] ?? { id: `id-${mailbox}`, mail: mailbox, userPrincipalName: mailbox };
       return HttpResponse.json(u);
     }
+    if (msFake.noMailbox.has(mailbox)) return err(404, "The mailbox is either inactive, soft-deleted, or is hosted on-premise.");
+    if (path === "mailFolders/inbox" && request.method === "GET") return HttpResponse.json({ id: FOLDER_IDS.inbox });
     const box = (msFake.mailboxes[mailbox] ??= []);
     const find = (id: string) => box.find((m) => m.id === decodeURIComponent(id));
     let m: RegExpExecArray | null;
