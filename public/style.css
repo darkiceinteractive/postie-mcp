@@ -131,6 +131,9 @@ main.narrow h1 { margin-bottom: 1.25rem; }
 .lamp.needs_scopes::before { background: transparent; border: 2px solid currentColor; }
 .lamp.reauth_needed { color: var(--signal); }
 .lamp.reauth_needed::before { border-radius: 0; transform: rotate(45deg); }
+.brand-icon { width: 1em; height: 1em; flex: none; }
+.button .brand-icon { margin-right: .5rem; background: #fff; border-radius: 2px; padding: 2px; box-sizing: content-box; }
+.provider-tag { display: inline-flex; align-items: center; gap: .3rem; }
 .default-tag, .provider-tag { font-family: var(--data); font-size: .75rem; border: 1px solid var(--ink); color: var(--ink); padding: 0 .4rem; border-radius: 2px; line-height: 1.5; }
 
 .berth-box { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }

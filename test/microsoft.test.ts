@@ -413,6 +413,13 @@ describe("review follow-ups", () => {
     expect(graphCalls().some((c) => c.method === "PATCH")).toBe(false);
   });
 
+  it("lists accounts with the link to the page where they are managed", async () => {
+    await seedMs("pat@contoso.test");
+    const r = await call("list_accounts", {});
+    expect(r.json.manage_url).toBe(`${BASE}/`);
+    expect(r.json.accounts[0]).toMatchObject({ alias: "pat", provider: "microsoft" });
+  });
+
   it("reports an account without a mailbox on Check instead of calling it working", async () => {
     const acct = await seedMs("nobox@contoso.test");
     msFake.noMailbox.add("nobox@contoso.test");

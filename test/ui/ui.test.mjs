@@ -538,6 +538,7 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.deepEqual(row.map((r) => r.alias), ["personal", "studio", "work", "outlook-1"]);
       assert.equal(row[3].isDefault, false);
       assert.equal(await ev("__t.row('outlook-1').querySelector('.provider-tag').textContent"), "Microsoft");
+      assert.equal(await ev("__t.row('outlook-1').querySelector('.provider-tag img').getAttribute('src')"), "/icons/microsoft.svg");
       dialogAnswer = true;
       await ev("setTimeout(() => __t.row('outlook-1').querySelector('button.danger').click(), 0)");
       await waitFor("document.getElementById('notice').hidden === false", "notice");

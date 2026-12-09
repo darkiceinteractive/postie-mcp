@@ -183,9 +183,9 @@ export const TOOLS: ToolDef[] = [
     scope: null,
     noAccount: true,
     readOnly: true,
-    description: "List the linked Gmail and Microsoft accounts with alias, address, provider, default flag and status. Use the alias as `account` in other tools.",
+    description: "List the linked Gmail and Microsoft accounts with alias, address, provider, default flag and status, and the link to the page where accounts are managed. Use the alias as `account` in other tools.",
     input: z.object({}),
-    handler: async (ctx) => ({ accounts: ctx.accounts }),
+    handler: async (ctx) => ({ accounts: ctx.accounts, manage_url: `${ctx.baseUrl}/` }),
   }),
   tool({
     name: "search",
@@ -551,7 +551,7 @@ export const TOOLS: ToolDef[] = [
     noAccount: true,
     description: "Return the link where the owner adds another Google or Microsoft account. Accounts cannot be added from chat.",
     input: z.object({}),
-    handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add account." }),
+    handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add a Google account or Add a Microsoft account." }),
   }),
 ];
 

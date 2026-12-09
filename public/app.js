@@ -59,6 +59,7 @@ function el(tag, props, ...kids) {
 }
 
 const vh = (text) => el("span", { class: "vh" }, text);
+const brand = (name) => el("img", { class: "brand-icon", src: `/icons/${name}.svg`, alt: "", width: 16, height: 16 });
 
 // Text nodes and <wbr> only: lets long addresses wrap at separators before falling back to mid-word.
 const breakable = (text) => String(text).split(/([@.\-+_])/).flatMap((p) => (/^[@.\-+_]$/.test(p) ? [p, document.createElement("wbr")] : [p]));
@@ -226,7 +227,7 @@ function setupChecklist(setup, hasAccounts, withHeading = true) {
 
 function addSection(count) {
   const settings = el("input", { type: "checkbox", id: "want-settings" });
-  const link = el("a", { class: "button", href: "/google/start" }, count ? "Add a Google account" : "Add an account");
+  const link = el("a", { class: "button", href: "/google/start" }, brand("google"), count ? "Add a Google account" : "Add an account");
   settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/google/start?settings=1" : "/google/start"));
   return el(
     "section",
@@ -352,7 +353,7 @@ function microsoftSection(ms) {
     );
   }
   const settings = el("input", { type: "checkbox", id: "want-ms-settings" });
-  const link = el("a", { class: "button", href: "/microsoft/start" }, "Add a Microsoft account");
+  const link = el("a", { class: "button", href: "/microsoft/start" }, brand("microsoft"), "Add a Microsoft account");
   settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/microsoft/start?settings=1" : "/microsoft/start"));
   const change = ms.fromEnv
     ? el("p", { class: "aside muted" }, "The Microsoft app is set by server secrets.")
@@ -412,7 +413,7 @@ function renderSignedOut(setup) {
     { class: "signin" },
     missing ? el("h2", {}, "Then sign in") : "",
     el("p", { class: "muted" }, "Sign in with the Google account that owns this server to manage linked mailboxes."),
-    el("a", { class: "button", href: "/login" }, "Sign in with Google"),
+    el("a", { class: "button", href: "/login" }, brand("google"), "Sign in with Google"),
     missing
       ? ""
       : el("ul", { class: "points" }, ["Link personal and work accounts in one place.", "Give each a short name you can say.", "Choose what the assistant may do, account by account."].map((t) => el("li", {}, t))),
@@ -632,7 +633,7 @@ function accountCell(a) {
         "div",
         { class: "status-line" },
         lamp(a.status),
-        a.provider === "microsoft" ? el("span", { class: "provider-tag" }, "Microsoft") : "",
+        el("span", { class: "provider-tag" }, brand(a.provider === "microsoft" ? "microsoft" : "google"), a.provider === "microsoft" ? "Microsoft" : "Google"),
         a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
       ),
       msg,
