@@ -1,0 +1,14 @@
+{
+  "name": "postie",
+  "description": "Skills for the Postie mail connector",
+  "owner": { "name": "Dark Ice Interactive", "url": "https://github.com/darkiceinteractive" },
+  "plugins": [
+    {
+      "name": "postie-skills",
+      "source": "./plugins/postie-skills",
+      "description": "Triage, replies in your voice, follow-ups, clean-up, receipts and a morning digest across every mailbox linked in Postie.",
+      "category": "productivity",
+      "tags": ["email", "gmail", "outlook", "mcp"]
+    }
+  ]
+}

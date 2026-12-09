@@ -10,6 +10,7 @@
     "dev": "wrangler dev",
     "typecheck": "tsc --noEmit",
     "build:css": "tailwindcss -i ui/app.css -o public/style.css --minify",
+    "build:skills": "sh scripts/pack-skills.sh",
     "test": "vitest run",
     "test:cli": "node --test \"cli/test/*.test.mjs\"",
     "test:ui": "node --test \"test/ui/*.test.mjs\"",

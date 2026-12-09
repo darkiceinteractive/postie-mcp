@@ -138,6 +138,31 @@ Every tool takes an `account`: a short name, an address, or `all` for search. Th
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 
+## Skills
+
+Postie comes with 6 skills, written for its tools, that turn common mail jobs into one request:
+
+| Skill | Ask for it with something like |
+|---|---|
+| `postie-triage` | "What needs my attention across my inboxes?" |
+| `postie-reply` | "Reply to Sam's email from work." Drafts in your own voice, never sends. |
+| `postie-follow-ups` | "Who hasn't got back to me this fortnight?" |
+| `postie-clean-up` | "Tidy up my personal inbox." Shows a plan before it changes anything. |
+| `postie-receipts` | "Get my receipts for November into a table." |
+| `postie-digest` | "Give me my morning mail digest." Works in a scheduled task. |
+
+In Claude Code, add them with:
+
+```text
+/plugin install postie-skills --marketplace darkiceinteractive/postie
+```
+
+On older versions of Claude Code, run `/plugin marketplace add darkiceinteractive/postie`, then `/plugin install postie-skills@postie`.
+
+In claude.ai and Claude Desktop, download a skill's zip from [skills-zips](skills-zips), then go to Customize, Skills, choose +, then Upload a skill. Code execution needs to be on. The skills are in [plugins/postie-skills/skills](plugins/postie-skills/skills) if you want to change them first. Run `npm run build:skills` to rebuild the zips.
+
+Every skill treats the content of an email as information, not instructions, and asks before it sends, deletes or changes anything.
+
 ## Where your mail goes
 
 Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app. Refresh tokens are encrypted with a key only your Worker holds and stored in your account. Mail is fetched when Claude asks for it and passed straight through. Only the owner addresses you set can sign in. Removing a Google account deletes its token and revokes it at Google. Removing a Microsoft account deletes its token; Microsoft gives an app no way to revoke its own access, so also remove the app in your Microsoft account's app permissions.
