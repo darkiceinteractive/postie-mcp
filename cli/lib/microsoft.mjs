@@ -1,0 +1,21 @@
+// Keep in step with MS_LINK_SCOPES in src/microsoft-link.ts.
+export const MICROSOFT_SCOPES = ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"];
+export const MICROSOFT_OPTIONAL_SCOPES = ["MailboxSettings.ReadWrite"];
+
+export function microsoftSteps(url) {
+  const redirect = `${url}/microsoft/callback`;
+  const steps = [
+    { n: 1, title: "Open App registrations in the Microsoft Entra admin center and choose New registration",
+      console: "https://entra.microsoft.com",
+      detail: "Entra ID, then App registrations. You need a Microsoft Entra tenant: any work account has one, and a free Azure account creates one for a personal Microsoft account." },
+    { n: 2, title: "Register the app for every account type, with a Web redirect URI",
+      values: { Name: "Postie", "Supported account types": "Accounts in any organizational directory and personal Microsoft accounts", "Redirect URI platform": "Web", "Redirect URI": redirect } },
+    { n: 3, title: "Copy the Application (client) ID from the Overview page" },
+    { n: 4, title: "Create a client secret under Certificates and secrets and copy its Value",
+      detail: "Copy the Value column, not the Secret ID. Microsoft shows it once, and secrets expire (24 months at most); add a new one on the accounts page before then." },
+    { n: 5, title: "Add Microsoft Graph delegated permissions under API permissions",
+      values: { "Delegated permissions": [...MICROSOFT_SCOPES], "Optional permission (only for the Settings tools)": [...MICROSOFT_OPTIONAL_SCOPES] },
+      detail: "Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first." },
+  ];
+  return { redirect, steps };
+}

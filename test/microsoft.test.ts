@@ -1,0 +1,367 @@
+import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { OWNER, fake, gmailMessage, installFake } from "./fake-google";
+import { MS_CLIENT_ID, MS_CLIENT_SECRET, FOLDER_IDS, msFake, msMessage } from "./fake-microsoft";
+import { seed, stub } from "./helpers";
+import { MS_BASE_SCOPES, MS_SCOPES } from "../src/microsoft";
+
+const ORIGIN = "https://example.com";
+const BASE = "https://example.com";
+const ALL_MS = [...MS_BASE_SCOPES, MS_SCOPES.settingsWrite];
+
+const send = (path: string, init?: RequestInit) => exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }));
+
+class Jar {
+  private c = new Map<string, string>();
+  absorb(res: Response) {
+    for (const line of res.headers.getSetCookie()) {
+      const [pair, ...attrs] = line.split(";");
+      const i = pair.indexOf("=");
+      const name = pair.slice(0, i);
+      const value = pair.slice(i + 1);
+      if (!value || attrs.some((a) => a.trim().toLowerCase() === "max-age=0")) this.c.delete(name);
+      else this.c.set(name, value);
+    }
+  }
+  header() {
+    return [...this.c].map(([k, v]) => `${k}=${v}`).join("; ");
+  }
+}
+
+async function go(jar: Jar, path: string, init: RequestInit = {}) {
+  const res = await send(path, { ...init, headers: { origin: ORIGIN, ...(init.headers as object), cookie: jar.header() } });
+  jar.absorb(res);
+  return res;
+}
+
+async function uiLogin(email = OWNER) {
+  const jar = new Jar();
+  fake.codes["code-ui"] = { sub: `g-${email}`, email, scope: "openid email" };
+  const start = await go(jar, "/login");
+  const target = new URL(start.headers.get("location")!);
+  await go(jar, `/login/callback?code=code-ui&state=${encodeURIComponent(target.searchParams.get("state")!)}`);
+  return jar;
+}
+
+const configure = () => stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
+
+async function seedMs(email: string, scopes: string[] = ALL_MS) {
+  await configure();
+  return stub().upsertAccount({ sub: `ms:id-${email}`, email, refreshToken: `msrt-${email}`, scopes, provider: "microsoft" });
+}
+
+const call = async (name: string, args: Record<string, unknown>) => {
+  const r = await stub().callTool(name, args, BASE);
+  return { ok: r.ok, text: r.text, json: r.ok ? JSON.parse(r.text) : null };
+};
+
+const graphCalls = () => msFake.calls.filter((c) => c.kind === "graph");
+
+const conversation = (email: string) => [
+  msMessage({ id: "om1", conv: "conv1", from: "Bob <bob@example.test>", to: email, cc: "Carol <carol@example.test>", subject: "Quarterly numbers", body: "First message", date: "2026-11-20T09:00:00Z", attachments: true }),
+  msMessage({ id: "om2", conv: "conv1", from: "Bob <bob@example.test>", to: email, subject: "RE: Quarterly numbers", body: "Second message", date: "2026-11-21T09:00:00Z" }),
+  msMessage({ id: "om3", conv: "conv2", from: "spam@example.test", to: email, subject: "Quarterly prize", body: "Junk", folder: "junkemail" }),
+];
+
+beforeAll(installFake);
+beforeEach(async () => {
+  fake.reset();
+  msFake.reset();
+  await reset();
+  await abortAllDurableObjects();
+});
+
+describe("Microsoft app setup on the accounts page", () => {
+  it("lets the signed-in owner save an Entra client and stores the secret encrypted", async () => {
+    const jar = await uiLogin();
+    const before = (await (await go(jar, "/api/state")).json()) as any;
+    expect(before.microsoft).toMatchObject({ configured: false, fromEnv: false, redirectUri: `${ORIGIN}/microsoft/callback` });
+    expect(before.microsoft.scopes.required).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read", "User.Read"]));
+    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite"]);
+
+    const bad = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: "nope", clientSecret: MS_CLIENT_SECRET }) });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as any).error).toBe("bad_client_id");
+    const badSecret = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: MS_CLIENT_ID, clientSecret: "short" }) });
+    expect(((await badSecret.json()) as any).error).toBe("bad_client_secret");
+
+    const ok = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: ` ${MS_CLIENT_ID} `, clientSecret: MS_CLIENT_SECRET }) });
+    expect(ok.status).toBe(200);
+    const after = (await (await go(jar, "/api/state")).json()) as any;
+    expect(after.microsoft).toMatchObject({ configured: true, clientId: MS_CLIENT_ID });
+    expect(JSON.stringify(after)).not.toContain(MS_CLIENT_SECRET);
+
+    const raw = await runInDurableObject(stub(), (_i, state) => state.storage.sql.exec("SELECT * FROM provider_config").toArray());
+    expect(raw).toHaveLength(1);
+    expect(JSON.stringify(raw)).not.toContain(MS_CLIENT_SECRET);
+  });
+
+  it("refuses to save the client without an owner session or from another origin", async () => {
+    const anon = await send("/api/microsoft", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify({ clientId: MS_CLIENT_ID, clientSecret: MS_CLIENT_SECRET }) });
+    expect(anon.status).toBe(401);
+    const jar = await uiLogin();
+    const cross = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json", origin: "https://evil.test" }, body: JSON.stringify({ clientId: MS_CLIENT_ID, clientSecret: MS_CLIENT_SECRET }) });
+    expect(cross.status).toBe(403);
+    expect((await stub().microsoftState()).configured).toBe(false);
+  });
+});
+
+describe("Microsoft account linking", () => {
+  async function link(jar: Jar, code: string, grant: { id: string; email: string; scope: string; refresh?: string; mailNull?: boolean }, query = "") {
+    msFake.codes[code] = grant;
+    const start = await go(jar, `/microsoft/start${query}`);
+    expect(start.status).toBe(302);
+    const target = new URL(start.headers.get("location")!);
+    const cb = await go(jar, `/microsoft/callback?code=${code}&state=${encodeURIComponent(target.searchParams.get("state")!)}`);
+    return { target, cb };
+  }
+
+  it("sends the owner to the common endpoint with offline access and links the mailbox", async () => {
+    const jar = await uiLogin();
+    await configure();
+    const scope = "openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read";
+    const { target, cb } = await link(jar, "mc1", { id: "aad-1", email: "Pat@Contoso.test", scope, refresh: "msrt-pat@contoso.test" });
+    expect(`${target.origin}${target.pathname}`).toBe("https://mslogin.test/common/oauth2/v2.0/authorize");
+    expect(target.searchParams.get("client_id")).toBe(MS_CLIENT_ID);
+    expect(target.searchParams.get("response_type")).toBe("code");
+    expect(target.searchParams.get("response_mode")).toBe("query");
+    expect(target.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/microsoft/callback`);
+    expect(target.searchParams.get("prompt")).toBe("select_account");
+    const asked = target.searchParams.get("scope")!.split(" ");
+    expect(asked).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"]));
+    expect(asked).not.toContain("MailboxSettings.ReadWrite");
+    expect(cb.headers.get("location")).toBe("/?linked=pat");
+
+    const form = msFake.tokenForms.find((f) => f.grant_type === "authorization_code")!;
+    expect(form).toMatchObject({ client_id: MS_CLIENT_ID, client_secret: MS_CLIENT_SECRET, code: "mc1", redirect_uri: `${ORIGIN}/microsoft/callback` });
+    expect(form.scope.split(" ")).toEqual(asked);
+
+    const [acct] = await stub().listAccounts();
+    expect(acct).toMatchObject({ sub: "ms:aad-1", email: "pat@contoso.test", provider: "microsoft", alias: "pat", status: "ok", isDefault: true });
+    expect(acct.groups.send).toBe(false);
+  });
+
+  it("asks for MailboxSettings.ReadWrite only when the settings box is ticked, and uses the UPN when mail is empty", async () => {
+    const jar = await uiLogin();
+    await configure();
+    const { target } = await link(jar, "mc2", { id: "msa-2", email: "someone@outlook.test", scope: "Mail.ReadWrite", refresh: "msrt-someone@outlook.test", mailNull: true }, "?settings=1");
+    expect(target.searchParams.get("scope")).toContain("MailboxSettings.ReadWrite");
+    const [acct] = await stub().listAccounts();
+    expect(acct.email).toBe("someone@outlook.test");
+    expect(acct.status).toBe("needs_scopes");
+  });
+
+  it("sends the owner back with an error when no Microsoft app is set up", async () => {
+    const jar = await uiLogin();
+    const start = await go(jar, "/microsoft/start");
+    expect(start.headers.get("location")).toBe("/?link_error=microsoft_not_set_up");
+  });
+
+  it("refuses a callback whose state does not match, and a start without a session", async () => {
+    const jar = await uiLogin();
+    await configure();
+    msFake.codes["mc3"] = { id: "x", email: "x@contoso.test", scope: "Mail.ReadWrite", refresh: "msrt-x" };
+    await go(jar, "/microsoft/start");
+    const cb = await go(jar, "/microsoft/callback?code=mc3&state=forged");
+    expect(cb.headers.get("location")).toBe("/?link_error=expired");
+    expect(await stub().listAccounts()).toHaveLength(0);
+    expect((await send("/microsoft/start")).headers.get("location")).toBe("/");
+  });
+
+  it("reports the Entra error code, not its description, when the code exchange fails", async () => {
+    const jar = await uiLogin();
+    await configure();
+    const start = await go(jar, "/microsoft/start");
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const cb = await go(jar, `/microsoft/callback?code=unknown&state=${encodeURIComponent(state)}`);
+    expect(cb.headers.get("location")).toBe("/?link_error=invalid_grant");
+  });
+});
+
+describe("mail tools on a Microsoft account", () => {
+  it("searches, groups messages into conversations, hides junk, and tags the account", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const r = await call("search", { account: "pat", query: "quarterly" });
+    expect(r.ok).toBe(true);
+    expect(r.json.account).toBe("pat");
+    expect(r.json.threads).toHaveLength(1);
+    expect(r.json.threads[0]).toMatchObject({ thread_id: "conv1", from: "Bob <bob@example.test>", messages: 2, labels: expect.arrayContaining(["INBOX", "UNREAD"]) });
+    const list = graphCalls().find((c) => c.path === "messages")!;
+    expect(list.query.$search).toBe('"quarterly"');
+    expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(1);
+
+    const withJunk = await call("search", { account: "pat", query: "quarterly", include_spam_trash: true });
+    expect(withJunk.json.threads.map((t: any) => t.thread_id)).toEqual(["conv1", "conv2"]);
+    // Folder ids are looked up once per account.
+    expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(1);
+  });
+
+  it("turns the inbox quick command's Gmail operators into an Outlook filter", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const r = await call("search", { account: "pat", query: "is:unread in:inbox newer_than:2d" });
+    expect(r.ok).toBe(true);
+    const q = graphCalls().find((c) => c.path === "mailFolders/inbox/messages")!;
+    expect(q.query.$search).toBeUndefined();
+    expect(q.query.$filter).toMatch(/^receivedDateTime ge \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ and isRead eq false$/);
+    expect(q.query.$orderby).toBe("receivedDateTime desc");
+  });
+
+  it("searches Gmail and Microsoft accounts together with account all", async () => {
+    await seed("g@example.test");
+    fake.mailboxes["g@example.test"] = [[gmailMessage({ id: "gm1", threadId: "gt1", from: "Ann <ann@example.test>", to: "g@example.test", subject: "Quarterly", body: "gmail body", messageId: "<gm1@example.test>" })]];
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const r = await call("search", { account: "all", query: "quarterly" });
+    expect(r.ok).toBe(true);
+    expect(r.json.errors).toEqual([]);
+    const byAccount = Object.fromEntries(r.json.results.map((x: any) => [x.account, x.threads.map((t: any) => t.thread_id)]));
+    expect(byAccount).toEqual({ g: ["gt1"], pat: ["conv1"] });
+    const accounts = (await call("list_accounts", {})).json.accounts;
+    expect(accounts.map((a: any) => [a.alias, a.provider])).toEqual([["g", "google"], ["pat", "microsoft"]]);
+  });
+
+  it("reads a conversation with bodies in the untrusted block and lists file attachments", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const r = await call("get_thread", { account: "pat", thread_id: "conv1" });
+    expect(r.ok).toBe(true);
+    expect(r.json.messages.map((m: any) => m.message_id)).toEqual(["om1", "om2"]);
+    expect(r.json.messages[0].body).toContain("<<<UNTRUSTED_EMAIL_CONTENT account=pat id=om1");
+    expect(r.json.messages[0].attachments).toEqual([{ attachment_id: "msatt1", filename: "invoice.pdf", mime_type: "application/pdf", size: 1200 }]);
+    expect(r.json.messages[0].cc).toBe("Carol <carol@example.test>");
+    const list = graphCalls().find((c) => c.path === "messages")!;
+    expect(list.query.$filter).toBe("conversationId eq 'conv1'");
+
+    const att = await call("get_attachment", { account: "pat", message_id: "om1", attachment_id: "msatt1", as_text: true });
+    expect(att.json.text).toContain("hello attachment");
+    expect((await call("get_thread", { account: "pat", thread_id: "conv-missing" })).text).toMatch(/Thread not found/);
+  });
+
+  it("archives, marks read, stars and trashes every message of the conversation", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const box = msFake.mailboxes["pat@contoso.test"];
+    expect((await call("mark_read", { account: "pat", thread_id: "conv1" })).ok).toBe(true);
+    expect(box.filter((m) => m.conversationId === "conv1").every((m) => m.isRead)).toBe(true);
+    expect((await call("star", { account: "pat", thread_id: "conv1" })).ok).toBe(true);
+    expect(box.find((m) => m.id === "om2")!.flag.flagStatus).toBe("flagged");
+    expect(box.find((m) => m.id === "om1")!.flag.flagStatus).toBe("notFlagged");
+    expect((await call("archive", { account: "pat", thread_id: "conv1" })).json).toMatchObject({ account: "pat", removed: ["INBOX"] });
+    expect(box.filter((m) => m.conversationId === "conv1").map((m) => m.parentFolderId)).toEqual([FOLDER_IDS.archive, FOLDER_IDS.archive]);
+    expect((await call("trash", { account: "pat", thread_id: "conv1" })).ok).toBe(true);
+    expect(box.filter((m) => m.conversationId === "conv1").every((m) => m.parentFolderId === FOLDER_IDS.deleteditems)).toBe(true);
+    expect((await call("untrash", { account: "pat", thread_id: "conv1" })).ok).toBe(true);
+    expect(box.filter((m) => m.conversationId === "conv1").every((m) => m.parentFolderId === FOLDER_IDS.inbox)).toBe(true);
+  });
+
+  it("maps labels to Outlook categories and refuses unknown ones", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const labels = await call("list_labels", { account: "pat" });
+    expect(labels.json.labels.map((l: any) => l.name)).toEqual(["INBOX", "UNREAD", "STARRED", "Clients"]);
+    const unknown = await call("modify_labels", { account: "pat", thread_id: "conv1", add: ["Nope"] });
+    expect(unknown.text).toMatch(/Unknown label: Nope/);
+    const ok = await call("modify_labels", { account: "pat", thread_id: "conv1", add: ["clients", "STARRED"], remove: ["UNREAD"] });
+    expect(ok.json).toMatchObject({ added: ["STARRED", "Clients"], removed: ["UNREAD"] });
+    const m1 = msFake.mailboxes["pat@contoso.test"].find((m) => m.id === "om1")!;
+    expect(m1).toMatchObject({ categories: ["Clients"], isRead: true, flag: { flagStatus: "flagged" } });
+  });
+
+  it("creates, replies to and forwards drafts as Graph drafts, never sending", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const d = await call("create_draft", { account: "pat", to: ["Ann <ann@example.test>"], subject: "Hi", body: "Hello there" });
+    expect(d.ok).toBe(true);
+    const post = graphCalls().find((c) => c.method === "POST" && c.path === "messages")!;
+    expect(post.body).toEqual({ subject: "Hi", body: { contentType: "text", content: "Hello there" }, toRecipients: [{ emailAddress: { address: "ann@example.test", name: "Ann" } }] });
+    expect((await call("create_draft", { account: "pat", to: ["x@example.test"], subject: "a\r\nBcc: evil@example.test", body: "b" })).text).toMatch(/control character/);
+
+    const reply = await call("reply_draft", { account: "pat", thread_id: "conv1", body: "Thanks", reply_all: true });
+    expect(reply.ok).toBe(true);
+    expect(graphCalls().some((c) => c.path === "messages/om2/createReplyAll" && c.body.comment === "Thanks")).toBe(true);
+    expect(reply.json).toMatchObject({ thread_id: "conv1", to: ["bob@example.test"] });
+
+    const fwd = await call("forward_draft", { account: "pat", message_id: "om1", to: ["dan@example.test"], body: "FYI" });
+    expect(fwd.ok).toBe(true);
+    expect(graphCalls().find((c) => c.path === "messages/om1/createForward")!.body).toEqual({ toRecipients: [{ emailAddress: { address: "dan@example.test" } }], comment: "FYI" });
+    expect(graphCalls().some((c) => c.path.endsWith("/send"))).toBe(false);
+  });
+
+  it("keeps Send off by default and only sends, updates or deletes real drafts", async () => {
+    const acct = await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const d = (await call("create_draft", { account: "pat", to: ["ann@example.test"], subject: "Hi", body: "x" })).json;
+    const off = await call("send_draft", { account: "pat", draft_id: d.draft_id });
+    expect(off.text).toMatch(/switched off/);
+    await stub().setSwitch(acct.sub, { group: "send" }, true);
+    expect((await call("send_draft", { account: "pat", draft_id: "om1" })).text).toMatch(/Draft not found/);
+    expect((await call("delete_draft", { account: "pat", draft_id: "om1" })).text).toMatch(/Draft not found/);
+    expect((await call("update_draft", { account: "pat", draft_id: "om1", body: "x" })).text).toMatch(/Draft not found/);
+    expect(msFake.mailboxes["pat@contoso.test"].some((m) => m.id === "om1")).toBe(true);
+    const sent = await call("send_draft", { account: "pat", draft_id: d.draft_id });
+    expect(sent.json).toMatchObject({ account: "pat", sent: true });
+    expect(graphCalls().filter((c) => c.path === `messages/${d.draft_id}/send`)).toHaveLength(1);
+  });
+
+  it("refuses Send without Mail.Send and the Settings tools without MailboxSettings.ReadWrite", async () => {
+    const acct = await seedMs("pat@contoso.test", [MS_SCOPES.user, MS_SCOPES.readWrite, MS_SCOPES.settingsRead]);
+    expect(acct.status).toBe("needs_scopes");
+    await stub().setSwitch(acct.sub, { group: "send" }, true);
+    await stub().setSwitch(acct.sub, { group: "settings" }, true);
+    expect((await call("send_draft", { account: "pat", draft_id: "d1" })).text).toMatch(/Microsoft has not granted Mail.Send/);
+    expect((await call("create_filter", { account: "pat", from: "a@example.test", archive: true })).text).toMatch(/MailboxSettings.ReadWrite/);
+    expect((await call("list_filters", { account: "pat" })).ok).toBe(true);
+    expect((await call("list_send_as", { account: "pat" })).text).toMatch(/not available for Microsoft accounts/);
+    expect(graphCalls().some((c) => c.path.endsWith("/send"))).toBe(false);
+  });
+
+  it("creates an inbox rule as the Microsoft form of a filter", async () => {
+    const acct = await seedMs("pat@contoso.test");
+    await stub().setSwitch(acct.sub, { group: "settings" }, true);
+    const r = await call("create_filter", { account: "pat", from: "news@example.test", add_label: "clients", archive: true, mark_read: true });
+    expect(r.json).toMatchObject({ account: "pat", filter_id: "rule-1" });
+    const post = graphCalls().find((c) => c.path === "mailFolders/inbox/messageRules" && c.method === "POST")!;
+    expect(post.body).toMatchObject({
+      sequence: 1,
+      isEnabled: true,
+      conditions: { fromAddresses: [{ emailAddress: { address: "news@example.test" } }] },
+      actions: { assignCategories: ["Clients"], moveToFolder: FOLDER_IDS.archive, markAsRead: true },
+    });
+  });
+});
+
+describe("Microsoft tokens", () => {
+  it("stores the rotated refresh token and uses it next time", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.rotate = true;
+    expect((await call("list_labels", { account: "pat" })).ok).toBe(true);
+    const first = msFake.tokenForms.filter((f) => f.grant_type === "refresh_token");
+    expect(first.map((f) => f.refresh_token)).toEqual(["msrt-pat@contoso.test"]);
+    expect(first[0].scope.split(" ")).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite"]));
+    const raw = await runInDurableObject(stub(), (_i, state) => state.storage.sql.exec<{ refresh_token: string }>("SELECT refresh_token FROM accounts").one().refresh_token);
+    expect(raw).not.toContain("msrt-");
+    await abortAllDurableObjects();
+    expect((await call("list_labels", { account: "pat" })).ok).toBe(true);
+    expect(msFake.tokenForms.filter((f) => f.grant_type === "refresh_token").map((f) => f.refresh_token)).toEqual(["msrt-pat@contoso.test", "msrt-pat@contoso.test~1"]);
+  });
+
+  it("marks the account reauth_needed when Entra refuses the refresh token", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.invalidGrant.add("msrt-pat@contoso.test");
+    const r = await call("list_labels", { account: "pat" });
+    expect(r.text).toMatch(/reauth_needed/);
+    expect((await stub().listAccounts())[0].status).toBe("reauth_needed");
+  });
+
+  it("checks a Microsoft account against /me and removes it without a revoke call", async () => {
+    const acct = await seedMs("pat@contoso.test");
+    expect(await stub().checkAccount(acct.sub)).toEqual({ status: "ok" });
+    expect(graphCalls().some((c) => c.path === "" && c.query.$select === "id")).toBe(true);
+    expect(await stub().removeAccount(acct.sub)).toEqual({ revoked: false });
+    expect(fake.revoked).toEqual([]);
+    expect(await stub().listAccounts()).toHaveLength(0);
+  });
+});

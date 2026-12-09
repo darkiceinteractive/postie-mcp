@@ -4,6 +4,7 @@ import { handleAuthorize, handleLoginCallback, handleUiLogin, logout } from "./a
 import type { Env } from "./env";
 import { publicOrigin } from "./env";
 import { handleGoogleCallback, handleGoogleStart } from "./google-link";
+import { handleMicrosoftCallback, handleMicrosoftStart } from "./microsoft-link";
 import { mcpApiHandler } from "./mcp";
 import { originAllowed, withSecurityHeaders } from "./session";
 import { resolveEnv } from "./setup";
@@ -23,6 +24,8 @@ const defaultHandler: ExportedHandler<Env> = {
     }
     if (pathname === "/google/start" && request.method === "GET") return handleGoogleStart(request, env);
     if (pathname === "/google/callback" && request.method === "GET") return handleGoogleCallback(request, env);
+    if (pathname === "/microsoft/start" && request.method === "GET") return handleMicrosoftStart(request, env);
+    if (pathname === "/microsoft/callback" && request.method === "GET") return handleMicrosoftCallback(request, env);
     if (pathname.startsWith("/api/")) return handleApi(request, env);
     if (request.method === "GET" || request.method === "HEAD") {
       const asset = await env.ASSETS.fetch(request);

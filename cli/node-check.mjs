@@ -3,7 +3,7 @@
 // The bundled wrangler needs this Node version.
 export const MIN_NODE = "22.12.0";
 
-export const JSON_COMMANDS = ["check", "deploy", "google-steps", "secrets", "verify", "doctor", "connect"];
+export const JSON_COMMANDS = ["check", "deploy", "google-steps", "microsoft-steps", "secrets", "verify", "doctor", "connect"];
 
 export function nodeVersionOk(version, min) {
   var need = min || MIN_NODE;

@@ -1,11 +1,12 @@
 import type { Env } from "./env";
-import { GoogleAuthError, refreshAccessToken } from "./google";
+import { GoogleAuthError, refreshAccessToken, type TokenResponse } from "./google";
+import { DEAD_GRANT, MicrosoftAuthError } from "./microsoft";
 
 export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
 
 export class ReauthRequired extends Error {
   constructor() {
-    super("Google refused the stored refresh token (invalid_grant); the account must be linked again");
+    super("The provider refused the stored refresh token; the account must be linked again");
   }
 }
 
@@ -32,6 +33,12 @@ export class TokenCache {
   constructor(
     private env: Env,
     private refreshToken: () => Promise<string>,
+    private opts: {
+      // Defaults to Google's token endpoint.
+      issue?: (refreshToken: string) => Promise<TokenResponse>;
+      // Called when the provider hands back a new refresh token (Microsoft rotates them).
+      onRotate?: (refreshToken: string) => Promise<void>;
+    } = {},
   ) {}
 
   // Concurrent callers share one in-flight refresh so parallel requests cost one token call.
@@ -52,13 +59,16 @@ export class TokenCache {
 
   private async refresh(gen: number): Promise<AccessToken> {
     try {
-      const res = await refreshAccessToken(this.env, await this.refreshToken());
+      const current = await this.refreshToken();
+      const res = await (this.opts.issue ?? ((rt: string) => refreshAccessToken(this.env, rt)))(current);
+      if (res.refresh_token && res.refresh_token !== current && this.opts.onRotate) await this.opts.onRotate(res.refresh_token);
       const issued = { token: res.access_token, scope: res.scope ?? "", gen, expires: Date.now() + res.expires_in * 1000 };
       if (!this.cached || this.cached.gen < gen) this.cached = issued;
       return issued;
     } catch (e) {
       if (this.cached && this.cached.gen < gen) this.cached = null;
       if (e instanceof GoogleAuthError && e.code === "invalid_grant") throw new ReauthRequired();
+      if (e instanceof MicrosoftAuthError && DEAD_GRANT.has(e.code)) throw new ReauthRequired();
       throw e;
     }
   }

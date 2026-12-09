@@ -46,6 +46,7 @@
         <li><a href="#start">Start the command</a></li>
         <li><a href="#google">The Google console</a></li>
         <li><a href="#finish">Finish</a></li>
+        <li><a href="#microsoft">Microsoft mailboxes</a></li>
         <li><a href="#later">Check it, then update later</a></li>
       </ul>
     </nav>
@@ -236,6 +237,55 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
                 <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">The command also prints how to connect. Steps for Claude Code, claude.ai, Claude Desktop and Codex are in <a href="using.html#connect">Using it</a>.</p>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="part" id="microsoft">
+        <h2>Add Microsoft mailboxes (optional)</h2>
+        <p class="lede">Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your Gmail accounts in the same connector. You register one app in Microsoft Entra, once. You still sign in to the server with your Google owner address.</p>
+        <ol class="steps">
+          <li>
+            <div class="body">
+              <h3>Register the app</h3>
+              <p class="where">Microsoft Entra admin center, Entra ID, then App registrations, then New registration.</p>
+              <p>Enter any plain name, and set:</p>
+              <ul class="vals">
+                <li><span class="k">Supported account types</span><code class="v">Accounts in any organizational directory and personal Microsoft accounts</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Redirect URI (Web)</span><code class="v">&lt;your address&gt;/microsoft/callback</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">You need a Microsoft Entra tenant. Any work account has one, and a free Azure account creates one for a personal Microsoft account.</p>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Copy the ID and make a secret</h3>
+              <p>Copy the Application (client) ID from the Overview page. Then open Certificates and secrets, choose New client secret, and copy its Value.</p>
+              <div class="attn">
+                <p><span class="lead">Copy the Value, not the Secret ID.</span> Microsoft shows it once. Secrets expire (24 months at most), so add a new one on the accounts page before then.</p>
+              </div>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Add the permissions</h3>
+              <p class="where">API permissions, Add a permission, Microsoft Graph, Delegated permissions.</p>
+              <ul class="vals">
+                <li><span class="k">Permissions</span><code class="v">openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Settings tools</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+              <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Paste them on the accounts page and add mailboxes</h3>
+              <p>Sign in to your server, fill in Add a Microsoft account with the client ID and secret value, then choose Add a Microsoft account for each mailbox. The page shows these same steps with your exact redirect URI. <code>npx postie-mcp microsoft-steps --url &lt;your address&gt;</code> prints them too.</p>
+              <details>
+                <summary>How the tools map to Outlook</summary>
+                <p>Threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. <code>list_send_as</code> is Gmail only. Send stays off until you switch it on.</p>
+              </details>
             </div>
           </li>
         </ol>

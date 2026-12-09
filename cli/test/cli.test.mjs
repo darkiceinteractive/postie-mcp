@@ -78,7 +78,7 @@ test("the Node check logic answers for old versions and JSON commands without to
   assert.equal(jsonCommandOf(["--name", "setup", "check"]), "check");
   assert.equal(jsonCommandOf(["--name=x", "deploy", "--bogus"]), "deploy");
   for (const argv of [[], ["setup"], ["nope"], ["--help"], ["--name", "x"]]) assert.equal(jsonCommandOf(argv), null, argv.join(" "));
-  assert.deepEqual(JSON_COMMANDS.slice().sort(), ["check", "connect", "deploy", "doctor", "google-steps", "secrets", "verify"]);
+  assert.deepEqual(JSON_COMMANDS.slice().sort(), ["check", "connect", "deploy", "doctor", "google-steps", "microsoft-steps", "secrets", "verify"]);
 });
 
 test("bin.mjs checks the Node version before importing lib/, and avoids syntax an old Node cannot parse", () => {

@@ -2,6 +2,7 @@ import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./
 import type { Group } from "./tools";
 import { GROUPS, TOOLS } from "./tools";
 import { originAllowed, readSession, withSecurityHeaders } from "./session";
+import { MS_LINK_SCOPES } from "./microsoft-link";
 import { SETUP_SCOPES, forgetWorkerConfig, registrableDomain, setupCodeUsable, setupState } from "./setup";
 
 const json = (data: unknown, status = 200) =>
@@ -55,13 +56,21 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   const hub = hubStub(env);
 
   if (path === "/api/state" && request.method === "GET") {
+    const origin = publicOrigin(env, request);
     return json({
       owner: session.email,
+      microsoft: { ...(await hub.microsoftState()), redirectUri: `${origin}/microsoft/callback`, scopes: MS_LINK_SCOPES },
       accounts: await hub.listAccounts(),
       groups: Object.entries(GROUPS).map(([id, g]) => ({ id, ...g })),
       tools: TOOLS.map((t) => ({ name: t.name, group: t.group, scope: t.scope, description: t.description })),
-      mcpUrl: `${publicOrigin(env, request)}/mcp`,
+      mcpUrl: `${origin}/mcp`,
     });
+  }
+
+  if (path === "/api/microsoft" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const result = await hub.saveMicrosoftClient(typeof body.clientId === "string" ? body.clientId : "", typeof body.clientSecret === "string" ? body.clientSecret : "");
+    return "ok" in result ? json({ ok: true }) : json({ error: result.error }, 400);
   }
 
   const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check))?$/.exec(path);

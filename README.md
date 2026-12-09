@@ -1,6 +1,6 @@
 # Postie
 
-Use every Gmail account you have in Claude, personal and work, through one connector. Set up with one click, or one command.
+Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, or one command.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie)
 
@@ -8,7 +8,7 @@ Use every Gmail account you have in Claude, personal and work, through one conne
 npx postie-mcp
 ```
 
-Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and Google. You connect it once, then link as many Gmail or Google Workspace accounts as you like and choose what Claude may do in each one.
+Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com or Microsoft 365 accounts as you like and choose what Claude may do in each one.
 
 ## What you get
 
@@ -16,7 +16,7 @@ Claude's Gmail connector takes one Google account, and it can't be added twice. 
 - A page to add and remove accounts, give each a short name, pick a default and check each one is working.
 - Switches per account for what Claude can do: Read, Organise, Draft, Send, Settings. Send is off until you turn it on.
 - Search one account by name, or all of them at once. Results say which account each came from.
-- Your own server, your own Google app, your own tokens. Nothing goes through anyone else.
+- Your own server, your own Google app (and Microsoft app, if you add Microsoft mailboxes), your own tokens. Nothing goes through anyone else.
 
 ## What you need
 
@@ -62,6 +62,18 @@ Paste this into Claude Code or another coding agent:
 Set up Postie for me. Run `npx postie-mcp check` and follow each next_action it prints (the subcommands check, deploy, google-steps, secrets, verify and connect all print JSON). Stop for anything I must do by hand, such as the Cloudflare login, Google console clicks and sign-ins, and tell me exactly what to click. Ask me before you deploy. Never print the Google client secret.
 ```
 
+## Add Microsoft mailboxes
+
+Optional. Outlook.com, Hotmail and Microsoft 365 work or school mailboxes go in the same connector as your Gmail accounts. You still sign in to the server with your Google owner address.
+
+1. In the Microsoft Entra admin center, register an app for "Accounts in any organizational directory and personal Microsoft accounts", with a Web redirect URI of `https://<your-address>/microsoft/callback`.
+2. Make a client secret and add the Microsoft Graph delegated permissions `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read` (plus `MailboxSettings.ReadWrite` for the Settings tools).
+3. Sign in to your server and paste the client ID and secret value under **Add a Microsoft account**. Then add each mailbox.
+
+The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp microsoft-steps --url https://<your-address>` prints them. To keep the app as server secrets instead, set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
+
+On Microsoft accounts, threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. `list_send_as` is Gmail only.
+
 ## Connect Claude
 
 Your connector address is your server address plus `/mcp`.
@@ -89,7 +101,7 @@ Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `fin
 
 ## Where your mail goes
 
-Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app. Refresh tokens are encrypted with a key only your Worker holds and stored in your account. Mail is fetched when Claude asks for it and passed straight through. Only the owner addresses you set can sign in. Removing an account deletes its token and revokes it at Google.
+Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app. Refresh tokens are encrypted with a key only your Worker holds and stored in your account. Mail is fetched when Claude asks for it and passed straight through. Only the owner addresses you set can sign in. Removing a Google account deletes its token and revokes it at Google. Removing a Microsoft account deletes its token; Microsoft gives an app no way to revoke its own access, so also remove the app in your Microsoft account's app permissions.
 
 See [SECURITY.md](SECURITY.md) for how to report a problem.
 
@@ -99,6 +111,8 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 - The Google app must be published to "In production". Left in Testing, Google expires every sign-in after 7 days.
 - On the free Workers plan a search across all accounts returns fewer results per account as you add accounts, because a request may make 50 outgoing calls. Searching one account by name is unaffected. On the paid plan, set the `SUBREQUEST_BUDGET` variable higher.
 - A Workspace administrator can block unverified apps. If a work account is refused, the administrator has to allow the app.
+- A Microsoft 365 organisation may require its administrator to approve your Entra app before its mailboxes can be added. Entra client secrets expire (24 months at most); add a new one on the account page before then.
+- Search on a Microsoft account uses Outlook search. Gmail's `is:`, `in:`, `label:`, `newer_than:`, `older_than:`, `after:` and `before:` are applied as filters; other Gmail operators may match differently.
 
 ## Other ways to run it
 
@@ -110,7 +124,7 @@ I looked before building this and didn't find a tool that handled personal and w
 
 ## Planned
 
-Telling Claude when new mail arrives, Calendar, and other mail providers. Pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Telling Claude when new mail arrives, Calendar, and more mail providers. Pull requests are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Development
 
@@ -122,7 +136,7 @@ npm install
 npm run check
 ```
 
-`npm run check` runs the type check, the server tests against a fake Google, and the installer tests. Nothing in the tests touches a real mailbox.
+`npm run check` runs the type check, the server tests against a fake Google and a fake Microsoft Graph, and the installer tests. Nothing in the tests touches a real mailbox.
 
 ## Licence
 

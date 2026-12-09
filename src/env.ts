@@ -15,6 +15,10 @@ export interface Env {
   GMAIL_API_BASE?: string;
   GOOGLE_OAUTH_BASE?: string;
   GOOGLE_AUTH_URL?: string;
+  MICROSOFT_CLIENT_ID?: string;
+  MICROSOFT_CLIENT_SECRET?: string;
+  MICROSOFT_LOGIN_BASE?: string;
+  GRAPH_API_BASE?: string;
   SUBREQUEST_BUDGET?: string | number;
 }
 

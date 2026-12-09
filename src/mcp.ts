@@ -30,7 +30,7 @@ function registerPrompts(server: McpServer, baseUrl: string) {
   server.registerPrompt(
     "add-account",
     { title: "Add a mail account", description: "Get the link to add another account." },
-    () => say(`I want to link another Google account. Give me this link and tell me to choose Add account there: ${baseUrl}/`),
+    () => say(`I want to link another Google or Microsoft account. Give me this link and tell me to choose Add a Google account or Add a Microsoft account there: ${baseUrl}/`),
   );
 }
 

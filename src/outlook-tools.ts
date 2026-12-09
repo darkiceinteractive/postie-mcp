@@ -1,0 +1,452 @@
+// Microsoft Graph versions of the mail tools. Each is wired to its row in src/tools.ts as `outlook`.
+// Gmail threads map to Outlook conversations: a thread_id here is a conversationId, and a draft_id is the draft's message id.
+import { fromB64, toB64 } from "./crypto";
+import type { Folders, GraphClient } from "./graph";
+import { MAX_ATTACHMENT_BYTES, ToolError, untrusted } from "./tool-common";
+import type { ToolCtx } from "./tools";
+
+type Address = { emailAddress?: { name?: string; address?: string } };
+type GMsg = {
+  id: string;
+  conversationId?: string;
+  subject?: string;
+  from?: Address;
+  toRecipients?: Address[];
+  ccRecipients?: Address[];
+  bccRecipients?: Address[];
+  receivedDateTime?: string;
+  internetMessageId?: string;
+  body?: { contentType?: string; content?: string };
+  bodyPreview?: string;
+  isRead?: boolean;
+  isDraft?: boolean;
+  flag?: { flagStatus?: string };
+  categories?: string[];
+  parentFolderId?: string;
+  hasAttachments?: boolean;
+};
+type List<T> = { value?: T[]; "@odata.nextLink"?: string };
+
+const enc = encodeURIComponent;
+const LIST_FIELDS = "id,conversationId,subject,from,receivedDateTime,bodyPreview,isRead,isDraft,flag,categories,parentFolderId";
+const THREAD_FIELDS = `${LIST_FIELDS},toRecipients,ccRecipients,internetMessageId,body,hasAttachments`;
+
+const graph = (ctx: ToolCtx): GraphClient => {
+  if (!ctx.graph) throw new ToolError("This tool needs a Microsoft account");
+  return ctx.graph;
+};
+
+export const fmtAddress = (a: Address | undefined): string => {
+  const name = a?.emailAddress?.name?.trim() ?? "";
+  const address = a?.emailAddress?.address?.trim() ?? "";
+  return name && name.toLowerCase() !== address.toLowerCase() ? `${name} <${address}>` : address;
+};
+const fmtList = (list: Address[] | undefined) => (list ?? []).map(fmtAddress).filter(Boolean).join(", ");
+
+// Same rules as src/mime.ts: no control characters, one plain address, optional display name.
+export function recipient(raw: string): Address {
+  if (/[\x00-\x1f\x7f]/.test(raw)) throw new ToolError("address contains a control character");
+  const value = raw.trim();
+  const m = /^(.*?)\s*<([^<>]+)>$/.exec(value);
+  const address = (m ? m[2] : value).trim();
+  const name = m ? m[1].trim().replace(/^"|"$/g, "") : "";
+  if (!/^[^@\s,<>"[\]]+@[^@\s,<>"[\]]+$/.test(address)) throw new ToolError(`invalid address: ${value}`);
+  return { emailAddress: name ? { address, name } : { address } };
+}
+const recipients = (list: string[] | undefined) => (list ?? []).map(recipient);
+
+function plain(name: string, value: string): string {
+  if (/[\x00-\x1f\x7f]/.test(value)) throw new ToolError(`${name} contains a control character`);
+  return value;
+}
+
+function labelsOf(m: GMsg, folders: Folders): string[] {
+  const out: string[] = [];
+  const folder = m.parentFolderId;
+  if (folder) {
+    if (folder === folders.inbox) out.push("INBOX");
+    else if (folder === folders.junkemail) out.push("SPAM");
+    else if (folder === folders.deleteditems) out.push("TRASH");
+    else if (folder === folders.sentitems) out.push("SENT");
+  }
+  if (m.isDraft) out.push("DRAFT");
+  if (m.isRead === false) out.push("UNREAD");
+  if (m.flag?.flagStatus === "flagged") out.push("STARRED");
+  return [...out, ...(m.categories ?? [])];
+}
+
+// ---- search
+
+interface Parsed {
+  kql: string[];
+  unread?: boolean;
+  starred?: boolean;
+  folder?: keyof Folders;
+  anywhere?: boolean;
+  after?: number;
+  before?: number;
+  label?: string;
+}
+
+const IN_FOLDER: Record<string, keyof Folders> = { inbox: "inbox", spam: "junkemail", trash: "deleteditems", sent: "sentitems", drafts: "drafts", archive: "archive" };
+const DAY = 86_400_000;
+
+function relative(v: string): number | undefined {
+  const m = /^(\d{1,4})([dmy])$/i.exec(v);
+  if (!m) return undefined;
+  const n = Number(m[1]) * { d: 1, m: 30, y: 365 }[m[2].toLowerCase() as "d" | "m" | "y"];
+  return Date.now() - n * DAY;
+}
+
+function absolute(v: string): number | undefined {
+  const m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(v);
+  if (!m) return undefined;
+  const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isFinite(t) ? t : undefined;
+}
+
+// Gmail operators that Outlook search does not know become filters; the rest is passed to Outlook search as is.
+export function parseQuery(q: string): Parsed {
+  const out: Parsed = { kql: [] };
+  for (const token of q.match(/\S+:"[^"]*"|"[^"]*"|\S+/g) ?? []) {
+    const i = token.indexOf(":");
+    const op = i > 0 ? token.slice(0, i).toLowerCase() : "";
+    const val = i > 0 ? token.slice(i + 1).replace(/^"|"$/g, "") : "";
+    if (op === "is" && val.toLowerCase() === "unread") out.unread = true;
+    else if (op === "is" && val.toLowerCase() === "read") out.unread = false;
+    else if (op === "is" && val.toLowerCase() === "starred") out.starred = true;
+    else if (op === "in" && val.toLowerCase() === "anywhere") out.anywhere = true;
+    else if (op === "in" && IN_FOLDER[val.toLowerCase()]) out.folder = IN_FOLDER[val.toLowerCase()];
+    else if (op === "newer_than" && relative(val) !== undefined) out.after = relative(val);
+    else if (op === "older_than" && relative(val) !== undefined) out.before = relative(val);
+    else if ((op === "after" || op === "since") && absolute(val) !== undefined) out.after = absolute(val);
+    else if (op === "before" && absolute(val) !== undefined) out.before = absolute(val);
+    else if (op === "label" && val) out.label = val;
+    else if (op === "has" && val.toLowerCase() === "attachment") out.kql.push("hasAttachments:true");
+    else out.kql.push(token);
+  }
+  return out;
+}
+
+const iso = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+export async function search(ctx: ToolCtx, a: { query: string; max_results: number; include_spam_trash: boolean }) {
+  const g = graph(ctx);
+  const p = parseQuery(a.query);
+  const path = p.folder ? `mailFolders/${p.folder}/messages` : "messages";
+  // Enough rows that grouping messages into conversations still fills max_results most of the time.
+  const top = Math.min(50, a.max_results * 2);
+  let res: List<GMsg>;
+  if (p.kql.length) {
+    const text = p.kql.join(" ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    res = await g.request<List<GMsg>>("GET", path, { query: { $search: `"${text}"`, $top: top, $select: LIST_FIELDS } });
+  } else {
+    // Outlook requires a property used in $orderby to come first in $filter.
+    const filter = [`receivedDateTime ge ${iso(p.after ?? Date.UTC(1900, 0, 1))}`];
+    if (p.before !== undefined) filter.push(`receivedDateTime lt ${iso(p.before)}`);
+    if (p.unread !== undefined) filter.push(`isRead eq ${!p.unread}`);
+    if (p.starred) filter.push("flag/flagStatus eq 'flagged'");
+    res = await g.request<List<GMsg>>("GET", path, { query: { $filter: filter.join(" and "), $orderby: "receivedDateTime desc", $top: top, $select: LIST_FIELDS } });
+  }
+  const folders = await g.folders();
+  const hidden = a.include_spam_trash || p.anywhere || p.folder ? new Set<string>() : new Set([folders.junkemail, folders.deleteditems].filter(Boolean));
+  const hits = (res.value ?? []).filter((m) => {
+    if (m.parentFolderId && hidden.has(m.parentFolderId)) return false;
+    if (p.unread !== undefined && m.isRead === p.unread) return false;
+    if (p.starred && m.flag?.flagStatus !== "flagged") return false;
+    const at = m.receivedDateTime ? Date.parse(m.receivedDateTime) : NaN;
+    if (p.after !== undefined && !(at >= p.after)) return false;
+    if (p.before !== undefined && !(at < p.before)) return false;
+    if (p.label && !(m.categories ?? []).some((c) => c.toLowerCase() === p.label!.toLowerCase())) return false;
+    return true;
+  });
+  const byConversation = new Map<string, GMsg[]>();
+  for (const m of hits) {
+    const key = m.conversationId || m.id;
+    byConversation.set(key, [...(byConversation.get(key) ?? []), m]);
+  }
+  const threads = [...byConversation].slice(0, a.max_results).map(([id, msgs]) => {
+    const newest = msgs[0];
+    return {
+      thread_id: id,
+      subject: newest.subject ?? "",
+      from: fmtAddress(newest.from),
+      date: newest.receivedDateTime ?? "",
+      messages: msgs.length,
+      labels: labelsOf(newest, folders),
+      snippet: newest.bodyPreview ?? "",
+    };
+  });
+  const more = byConversation.size > a.max_results || !!res["@odata.nextLink"];
+  return { account: ctx.alias, threads, ...(more ? { more: true } : {}) };
+}
+
+// ---- reading
+
+async function conversation(g: GraphClient, id: string, select: string, folder?: keyof Folders, textBody = false): Promise<GMsg[]> {
+  const path = folder ? `mailFolders/${folder}/messages` : "messages";
+  const res = await g.request<List<GMsg>>("GET", path, { query: { $filter: `conversationId eq '${id}'`, $select: select, $top: 100 }, textBody });
+  return (res.value ?? []).sort((x, y) => Date.parse(x.receivedDateTime ?? "") - Date.parse(y.receivedDateTime ?? ""));
+}
+
+export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_chars: number }) {
+  const g = graph(ctx);
+  const msgs = await conversation(g, a.thread_id, THREAD_FIELDS, undefined, true);
+  if (!msgs.length) throw new ToolError("Thread not found.");
+  const folders = await g.folders();
+  return {
+    account: ctx.alias,
+    thread_id: a.thread_id,
+    messages: await Promise.all(
+      msgs.map(async (m) => {
+        const text = (m.body?.content ?? "").trim();
+        const atts = m.hasAttachments
+          ? ((await g.request<List<{ id: string; name?: string; contentType?: string; size?: number; isInline?: boolean }>>("GET", `messages/${enc(m.id)}/attachments`, { query: { $select: "id,name,contentType,size,isInline" } })).value ?? [])
+              .filter((x) => !x.isInline)
+              .map((x) => ({ attachment_id: x.id, filename: x.name ?? "", mime_type: x.contentType ?? "", size: x.size ?? 0 }))
+          : [];
+        return {
+          message_id: m.id,
+          rfc_message_id: m.internetMessageId ?? "",
+          from: fmtAddress(m.from),
+          to: fmtList(m.toRecipients),
+          cc: fmtList(m.ccRecipients),
+          subject: m.subject ?? "",
+          date: m.receivedDateTime ?? "",
+          labels: labelsOf(m, folders),
+          attachments: atts,
+          body: untrusted(ctx.alias, m.id, text.length > a.max_body_chars ? `${text.slice(0, a.max_body_chars)}\n[truncated, ${text.length} chars total]` : text),
+        };
+      }),
+    ),
+  };
+}
+
+export async function getAttachment(ctx: ToolCtx, a: { message_id: string; attachment_id: string; as_text: boolean }) {
+  const att = await graph(ctx).request<{ "@odata.type"?: string; size?: number; contentBytes?: string }>("GET", `messages/${enc(a.message_id)}/attachments/${enc(a.attachment_id)}`);
+  if (att["@odata.type"] !== "#microsoft.graph.fileAttachment" || typeof att.contentBytes !== "string") throw new ToolError("Only file attachments can be fetched.");
+  if ((att.size ?? 0) > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is ${att.size} bytes, over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+  const bytes = fromB64(att.contentBytes);
+  if (bytes.length > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+  return a.as_text
+    ? { account: ctx.alias, size: bytes.length, text: untrusted(ctx.alias, a.attachment_id, new TextDecoder().decode(bytes)) }
+    : { account: ctx.alias, size: bytes.length, encoding: "base64", data: toB64(bytes) };
+}
+
+// Outlook categories stand in for Gmail labels; INBOX, UNREAD and STARRED map to the folder, read state and flag.
+const SYSTEM = ["INBOX", "UNREAD", "STARRED"];
+
+async function categories(g: GraphClient): Promise<string[]> {
+  const res = await g.request<List<{ displayName: string }>>("GET", "outlook/masterCategories");
+  return (res.value ?? []).map((c) => c.displayName);
+}
+
+export async function listLabels(ctx: ToolCtx) {
+  const names = await categories(graph(ctx));
+  return {
+    account: ctx.alias,
+    labels: [...SYSTEM.map((n) => ({ id: n, name: n, type: "system" })), ...names.map((n) => ({ id: n, name: n, type: "user" }))],
+  };
+}
+
+// ---- organising: every message in the conversation is changed, as Gmail does for a thread.
+
+async function moveAll(g: GraphClient, msgs: GMsg[], destinationId: string) {
+  await Promise.all(msgs.map((m) => g.request("POST", `messages/${enc(m.id)}/move`, { body: { destinationId } })));
+}
+
+async function patchAll(g: GraphClient, msgs: GMsg[], body: (m: GMsg) => object | null) {
+  await Promise.all(msgs.map((m) => {
+    const b = body(m);
+    return b ? g.request("PATCH", `messages/${enc(m.id)}`, { body: b }) : null;
+  }));
+}
+
+const done = (ctx: ToolCtx, id: string, added: string[], removed: string[]) => ({ account: ctx.alias, thread_id: id, added, removed });
+
+export async function archive(ctx: ToolCtx, a: { thread_id: string }) {
+  const g = graph(ctx);
+  await moveAll(g, await conversation(g, a.thread_id, "id", "inbox"), "archive");
+  return done(ctx, a.thread_id, [], ["INBOX"]);
+}
+
+export async function markRead(ctx: ToolCtx, a: { thread_id: string; read: boolean }) {
+  const g = graph(ctx);
+  const msgs = await conversation(g, a.thread_id, "id,isRead,receivedDateTime");
+  await patchAll(g, msgs, (m) => (m.isRead === a.read ? null : { isRead: a.read }));
+  return a.read ? done(ctx, a.thread_id, [], ["UNREAD"]) : done(ctx, a.thread_id, ["UNREAD"], []);
+}
+
+// Starring flags only the newest message, so Outlook's task list gets one entry; unstarring clears every flag.
+export async function star(ctx: ToolCtx, a: { thread_id: string; starred: boolean }) {
+  const g = graph(ctx);
+  const msgs = (await conversation(g, a.thread_id, "id,flag,isDraft,receivedDateTime")).filter((m) => !m.isDraft);
+  if (a.starred) {
+    const newest = msgs[msgs.length - 1];
+    if (newest && newest.flag?.flagStatus !== "flagged") await patchAll(g, [newest], () => ({ flag: { flagStatus: "flagged" } }));
+    return done(ctx, a.thread_id, ["STARRED"], []);
+  }
+  await patchAll(g, msgs, (m) => (m.flag?.flagStatus === "flagged" ? { flag: { flagStatus: "notFlagged" } } : null));
+  return done(ctx, a.thread_id, [], ["STARRED"]);
+}
+
+async function knownCategories(g: GraphClient, names: string[]): Promise<string[]> {
+  const custom = names.filter((n) => !SYSTEM.includes(n.toUpperCase()));
+  if (!custom.length) return [];
+  const known = await categories(g);
+  return custom.map((n) => {
+    const hit = known.find((k) => k.toLowerCase() === n.toLowerCase());
+    if (!hit) throw new ToolError(`Unknown label: ${n}. Use create_label first.`);
+    return hit;
+  });
+}
+
+export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: string[]; remove: string[] }) {
+  const g = graph(ctx);
+  const has = (list: string[], n: string) => list.some((x) => x.toUpperCase() === n);
+  for (const n of [...a.add, ...a.remove]) {
+    if (["SPAM", "TRASH", "SENT", "DRAFT"].includes(n.toUpperCase())) throw new ToolError(`${n} cannot be set as a label on a Microsoft account; use trash or untrash.`);
+  }
+  const add = await knownCategories(g, a.add);
+  const remove = await knownCategories(g, a.remove);
+  const msgs = await conversation(g, a.thread_id, "id,isRead,flag,categories,isDraft,receivedDateTime");
+  const lower = (s: string) => s.toLowerCase();
+  await patchAll(g, msgs, (m) => {
+    const body: Record<string, unknown> = {};
+    if (add.length || remove.length) {
+      const cur = m.categories ?? [];
+      const next = [...cur.filter((c) => !remove.map(lower).includes(lower(c))), ...add.filter((c) => !cur.map(lower).includes(lower(c)))];
+      if (next.length !== cur.length || next.some((c, i) => c !== cur[i])) body.categories = next;
+    }
+    if (has(a.add, "UNREAD") && m.isRead) body.isRead = false;
+    if (has(a.remove, "UNREAD") && m.isRead === false) body.isRead = true;
+    if (has(a.add, "STARRED") && !m.isDraft && m.flag?.flagStatus !== "flagged") body.flag = { flagStatus: "flagged" };
+    if (has(a.remove, "STARRED") && m.flag?.flagStatus === "flagged") body.flag = { flagStatus: "notFlagged" };
+    return Object.keys(body).length ? body : null;
+  });
+  if (has(a.remove, "INBOX")) await moveAll(g, await conversation(g, a.thread_id, "id", "inbox"), "archive");
+  if (has(a.add, "INBOX")) await moveAll(g, await conversation(g, a.thread_id, "id", "archive"), "inbox");
+  const sys = (list: string[]) => list.filter((n) => SYSTEM.includes(n.toUpperCase())).map((n) => n.toUpperCase());
+  return done(ctx, a.thread_id, [...sys(a.add), ...add], [...sys(a.remove), ...remove]);
+}
+
+export async function createLabel(ctx: ToolCtx, a: { name: string }) {
+  const c = await graph(ctx).request<{ id: string; displayName: string }>("POST", "outlook/masterCategories", { body: { displayName: plain("name", a.name), color: "preset0" } });
+  return { account: ctx.alias, id: c.displayName, name: c.displayName };
+}
+
+export async function trash(ctx: ToolCtx, a: { thread_id: string }) {
+  const g = graph(ctx);
+  const folders = await g.folders();
+  const msgs = (await conversation(g, a.thread_id, "id,parentFolderId,receivedDateTime")).filter((m) => m.parentFolderId !== folders.deleteditems);
+  await moveAll(g, msgs, "deleteditems");
+  return { account: ctx.alias, thread_id: a.thread_id, trashed: true };
+}
+
+export async function untrash(ctx: ToolCtx, a: { thread_id: string }) {
+  const g = graph(ctx);
+  await moveAll(g, await conversation(g, a.thread_id, "id", "deleteditems"), "inbox");
+  return { account: ctx.alias, thread_id: a.thread_id, trashed: false };
+}
+
+// ---- drafts
+
+type DraftIn = { to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; body?: string; from?: string };
+
+function draftBody(a: DraftIn): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (a.subject !== undefined) out.subject = plain("Subject", a.subject);
+  if (a.body !== undefined) out.body = { contentType: "text", content: a.body };
+  if (a.to !== undefined) out.toRecipients = recipients(a.to);
+  if (a.cc !== undefined) out.ccRecipients = recipients(a.cc);
+  if (a.bcc !== undefined) out.bccRecipients = recipients(a.bcc);
+  if (a.from) out.from = recipient(a.from);
+  return out;
+}
+
+async function draftOnly(g: GraphClient, id: string): Promise<GMsg> {
+  let m: GMsg;
+  try {
+    m = await g.request<GMsg>("GET", `messages/${enc(id)}`, { query: { $select: "id,isDraft,conversationId" } });
+  } catch (e) {
+    if ((e as { status?: number }).status === 404) throw new ToolError("Draft not found.");
+    throw e;
+  }
+  // Message ids and draft ids share one namespace in Outlook; refuse anything that is not a draft.
+  if (!m.isDraft) throw new ToolError("Draft not found.");
+  return m;
+}
+
+export async function createDraft(ctx: ToolCtx, a: DraftIn & { to: string[]; subject: string; body: string }) {
+  const d = await graph(ctx).request<GMsg>("POST", "messages", { body: draftBody(a) });
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId };
+}
+
+export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; reply_all: boolean }) {
+  const g = graph(ctx);
+  const msgs = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime")).filter((m) => !m.isDraft);
+  const last = msgs[msgs.length - 1];
+  if (!last) throw new ToolError("Thread has no messages to reply to.");
+  // createReply honours Reply-To and sets In-Reply-To and References itself.
+  const d = await g.request<GMsg>("POST", `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`, { body: { comment: a.body } });
+  const self = ctx.email.toLowerCase();
+  const addrs = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter((x) => x && x.toLowerCase() !== self);
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: addrs(d.toRecipients), cc: addrs(d.ccRecipients) };
+}
+
+export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: string[]; body: string }) {
+  const d = await graph(ctx).request<GMsg>("POST", `messages/${enc(a.message_id)}/createForward`, {
+    body: { toRecipients: recipients(a.to), ...(a.body ? { comment: a.body } : {}) },
+  });
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId };
+}
+
+export async function updateDraft(ctx: ToolCtx, a: DraftIn & { draft_id: string; body: string }) {
+  const g = graph(ctx);
+  const cur = await draftOnly(g, a.draft_id);
+  const d = await g.request<GMsg>("PATCH", `messages/${enc(a.draft_id)}`, { body: draftBody({ ...a, from: undefined }) });
+  return { account: ctx.alias, draft_id: d.id ?? a.draft_id, thread_id: d.conversationId ?? cur.conversationId };
+}
+
+export async function deleteDraft(ctx: ToolCtx, a: { draft_id: string }) {
+  const g = graph(ctx);
+  await draftOnly(g, a.draft_id);
+  await g.request("DELETE", `messages/${enc(a.draft_id)}`);
+  return { account: ctx.alias, draft_id: a.draft_id, deleted: true };
+}
+
+export async function sendDraft(ctx: ToolCtx, a: { draft_id: string }) {
+  const g = graph(ctx);
+  const cur = await draftOnly(g, a.draft_id);
+  await g.request("POST", `messages/${enc(a.draft_id)}/send`);
+  return { account: ctx.alias, message_id: a.draft_id, thread_id: cur.conversationId, sent: true };
+}
+
+// ---- settings: Outlook inbox rules stand in for Gmail filters.
+
+export async function listFilters(ctx: ToolCtx) {
+  const res = await graph(ctx).request<List<unknown>>("GET", "mailFolders/inbox/messageRules");
+  return { account: ctx.alias, rules: res.value ?? [] };
+}
+
+export async function createFilter(ctx: ToolCtx, a: { from?: string; to?: string; subject?: string; query?: string; add_label?: string; archive: boolean; mark_read: boolean }) {
+  const g = graph(ctx);
+  const conditions: Record<string, unknown> = {};
+  if (a.from) conditions.fromAddresses = [recipient(a.from)];
+  if (a.to) conditions.sentToAddresses = [recipient(a.to)];
+  if (a.subject) conditions.subjectContains = [plain("subject", a.subject)];
+  if (a.query) conditions.bodyOrSubjectContains = [plain("query", a.query)];
+  if (!Object.keys(conditions).length) throw new ToolError("Give at least one of from, to, subject, query.");
+  const actions: Record<string, unknown> = {};
+  if (a.add_label) actions.assignCategories = await knownCategories(g, [a.add_label]);
+  if (a.archive) {
+    const folders = await g.folders();
+    if (!folders.archive) throw new ToolError("This mailbox has no Archive folder for the rule to move mail to.");
+    actions.moveToFolder = folders.archive;
+  }
+  if (a.mark_read) actions.markAsRead = true;
+  if (!Object.keys(actions).length) throw new ToolError("Give at least one of add_label, archive, mark_read.");
+  const name = ["from", "to", "subject", "query"].filter((k) => a[k as "from"]).map((k) => `${k} ${a[k as "from"]}`).join(", ").slice(0, 200);
+  const r = await g.request<{ id: string }>("POST", "mailFolders/inbox/messageRules", { body: { displayName: name, sequence: 1, isEnabled: true, conditions, actions } });
+  return { account: ctx.alias, filter_id: r.id };
+}

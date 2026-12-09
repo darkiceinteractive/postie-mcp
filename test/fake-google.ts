@@ -160,6 +160,11 @@ const handlers = [
   }),
 ];
 
+// Other fakes (test/fake-microsoft.ts) add their handlers here; they are matched after the Google ones.
+export function useHandlers(...more: typeof handlers) {
+  for (const h of more) if (!handlers.includes(h)) handlers.push(h);
+}
+
 let installed = false;
 export function installFake() {
   if (installed) return;

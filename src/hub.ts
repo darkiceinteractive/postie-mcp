@@ -3,6 +3,19 @@ import { decryptToken, encryptToken, toB64 } from "./crypto";
 import { missingSecrets, subrequestBudget, type Env } from "./env";
 import { GmailClient, GmailError, ReauthRequired, TokenCache } from "./gmail";
 import { revokeToken } from "./google";
+import { type Folders, GraphClient, GraphError } from "./graph";
+import {
+  MS_BASE_SCOPES,
+  MS_SCOPES,
+  MS_SIGN_IN_SCOPES,
+  MicrosoftAuthError,
+  exchangeMicrosoftCode,
+  hasMsScope,
+  microsoftIdentity,
+  normaliseScopes,
+  refreshMicrosoftToken,
+  type MicrosoftClient,
+} from "./microsoft";
 import { MimeError } from "./mime";
 import {
   decryptConfig,
@@ -26,6 +39,7 @@ import {
   ToolError,
   type AccountSummary,
   type Group,
+  type Provider,
   type ToolCtx,
   type ToolDef,
 } from "./tools";
@@ -35,6 +49,7 @@ export type Status = "ok" | "needs_scopes" | "reauth_needed";
 export interface AccountView {
   sub: string;
   email: string;
+  provider: Provider;
   alias: string;
   isDefault: boolean;
   status: Status;
@@ -56,6 +71,7 @@ export interface CallResult {
 type Row = {
   sub: string;
   email: string;
+  provider: Provider;
   alias: string;
   is_default: number;
   refresh_token: string;
@@ -76,6 +92,30 @@ export function hasScope(granted: string[], required: string): boolean {
   return required === SCOPES.read && granted.includes(SCOPES.modify);
 }
 
+// Graph permission for a tool: its own msScope, else the one that matches its Gmail scope.
+const MS_FOR_GOOGLE: Record<string, string> = {
+  [SCOPES.read]: MS_SCOPES.read,
+  [SCOPES.modify]: MS_SCOPES.readWrite,
+  [SCOPES.compose]: MS_SCOPES.readWrite,
+  [SCOPES.settings]: MS_SCOPES.settingsWrite,
+};
+export const msScopeFor = (def: ToolDef): string | null => def.msScope ?? (def.scope ? MS_FOR_GOOGLE[def.scope] ?? def.scope : null);
+
+const baseScopesOk = (provider: Provider, scopes: string[]) =>
+  provider === "microsoft" ? MS_BASE_SCOPES.every((s) => hasMsScope(scopes, s)) : BASE_SCOPES.every((s) => hasScope(scopes, s));
+
+export interface MicrosoftState {
+  configured: boolean;
+  // Set from MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET, so the page cannot change it.
+  fromEnv: boolean;
+  clientId: string;
+}
+
+const MS_CLIENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MS_CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
+// Additional data bound into the sealed client secret, so it cannot be swapped with a refresh token.
+const MS_SECRET_AAD = "provider-config:microsoft";
+
 const defaultGroups = (): Record<Group, boolean> =>
   Object.fromEntries(Object.entries(GROUPS).map(([g, v]) => [g, v.defaultOn])) as Record<Group, boolean>;
 
@@ -89,6 +129,7 @@ const SETUP_MAX_FAILURES_TOTAL = 100;
 
 export class Hub extends DurableObject<Env> {
   private tokens = new Map<string, TokenCache>();
+  private folders = new Map<string, { value?: Folders }>();
   private checks = new Map<string, Promise<CheckResult>>();
   private config: ConfigCache | null = null;
 
@@ -113,6 +154,9 @@ export class Hub extends DurableObject<Env> {
     ctx.storage.sql.exec("DROP TABLE IF EXISTS setup_failures");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_attempts (at INTEGER NOT NULL, ip TEXT NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS provider_config (provider TEXT PRIMARY KEY, client_id TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL)");
+    const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
+    if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
   }
 
   setupRow(): StoredRow | null {
@@ -166,8 +210,11 @@ export class Hub extends DurableObject<Env> {
     }
     const sealed = await encryptConfig(code, { ...checked.cfg, ...(tokenKey ? { tokenKey } : {}) });
     this.ctx.storage.sql.exec("INSERT OR REPLACE INTO setup_config (id, salt, iv, ciphertext) VALUES (1, ?, ?, ?)", sealed.salt, sealed.iv, sealed.ciphertext);
-    // Stored refresh tokens were sealed with a key that is gone.
-    if (rekeyed) this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed'");
+    // Stored refresh tokens and the Microsoft client secret were sealed with a key that is gone.
+    if (rekeyed) {
+      this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed'");
+      this.ctx.storage.sql.exec("DELETE FROM provider_config");
+    }
     this.config = null;
     this.tokens.clear();
     return { ok: true };
@@ -185,6 +232,7 @@ export class Hub extends DurableObject<Env> {
     return {
       sub: r.sub,
       email: r.email,
+      provider: r.provider,
       alias: r.alias,
       isDefault: r.is_default === 1,
       status: r.status,
@@ -200,18 +248,82 @@ export class Hub extends DurableObject<Env> {
 
   private gate(a: AccountView, def: ToolDef): string | null {
     if (a.status === "reauth_needed") return "the account must be linked again (reauth_needed)";
+    if (a.provider === "microsoft" && !def.outlook) return `${def.name} is not available for Microsoft accounts`;
     if (!this.toolOn(a, def)) return `${def.name} is switched off for this account`;
+    if (a.provider === "microsoft") {
+      const need = msScopeFor(def);
+      if (need && !hasMsScope(a.scopes, need)) return `Microsoft has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+      return null;
+    }
     if (def.scope && !hasScope(a.scopes, def.scope)) return `Google has not granted ${def.scope} for this account (needs_scopes); link it again and allow it`;
     return null;
+  }
+
+  // The Microsoft app's client id and secret: env wins, else the values the owner saved on the page.
+  private async microsoftClient(env: Env): Promise<MicrosoftClient | null> {
+    if (env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET) return { clientId: env.MICROSOFT_CLIENT_ID, clientSecret: env.MICROSOFT_CLIENT_SECRET };
+    const row = this.ctx.storage.sql.exec<{ client_id: string; secret: string; iv: string; key_version: number }>("SELECT * FROM provider_config WHERE provider = 'microsoft'").toArray()[0];
+    if (!row) return null;
+    try {
+      return { clientId: row.client_id, clientSecret: await decryptToken(env.TOKEN_KEY, { ciphertext: row.secret, iv: row.iv, keyVersion: row.key_version }, MS_SECRET_AAD) };
+    } catch {
+      return null;
+    }
+  }
+
+  async microsoftState(): Promise<MicrosoftState> {
+    const env = await this.live();
+    const fromEnv = !!(env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET);
+    const client = await this.microsoftClient(env);
+    return { configured: !!client, fromEnv, clientId: client?.clientId ?? "" };
+  }
+
+  async saveMicrosoftClient(clientId: string, clientSecret: string): Promise<{ ok: true } | { error: string }> {
+    const env = await this.live();
+    if (env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET) return { error: "set_in_env" };
+    const id = clientId.trim();
+    const secret = clientSecret.trim();
+    if (!MS_CLIENT_ID_RE.test(id)) return { error: "bad_client_id" };
+    if (!MS_CLIENT_SECRET_RE.test(secret)) return { error: "bad_client_secret" };
+    const sealed = await encryptToken(env.TOKEN_KEY, secret, MS_SECRET_AAD);
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO provider_config (provider, client_id, secret, iv, key_version) VALUES ('microsoft', ?, ?, ?, ?)", id, sealed.ciphertext, sealed.iv, sealed.keyVersion);
+    // Cached access tokens were issued to the old client; refresh with the new one.
+    for (const r of this.rows()) if (r.provider === "microsoft") this.tokens.delete(r.sub);
+    return { ok: true };
+  }
+
+  // The code is exchanged here so the client secret never leaves the Durable Object.
+  async linkMicrosoft(code: string, redirectUri: string, scopes: string[]): Promise<{ account: AccountView } | { error: string }> {
+    const env = await this.live();
+    const client = await this.microsoftClient(env);
+    if (!client) return { error: "microsoft_not_set_up" };
+    try {
+      const tokens = await exchangeMicrosoftCode(env, client, code, redirectUri, scopes);
+      const identity = await microsoftIdentity(env, tokens.access_token);
+      const account = await this.upsertAccount({
+        sub: identity.sub,
+        email: identity.email,
+        refreshToken: tokens.refresh_token,
+        scopes: normaliseScopes(tokens.scope),
+        provider: "microsoft",
+      });
+      this.folders.delete(identity.sub);
+      return { account };
+    } catch (e) {
+      if (e instanceof MicrosoftAuthError) return { error: e.code };
+      console.error("microsoft link failure", e instanceof Error ? e.message : e);
+      return { error: "failed" };
+    }
   }
 
   listAccounts(): AccountView[] {
     return this.rows().map((r) => this.view(r));
   }
 
-  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[] }): Promise<AccountView> {
+  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider }): Promise<AccountView> {
     const existing = this.row(input.sub);
-    const scopesOk = BASE_SCOPES.every((s) => hasScope(input.scopes, s));
+    const provider: Provider = input.provider ?? "google";
+    const scopesOk = baseScopesOk(provider, input.scopes);
     // Without a new refresh token the stored one is unchanged, so a dead one stays dead.
     const status: Status = existing?.status === "reauth_needed" && !input.refreshToken ? "reauth_needed" : scopesOk ? "ok" : "needs_scopes";
     const scopes = input.scopes.join(" ");
@@ -224,13 +336,13 @@ export class Hub extends DurableObject<Env> {
         ...[input.email, scopes, status, ...(sealed ? [sealed.ciphertext, sealed.iv, sealed.keyVersion] : []), input.sub],
       );
     } else {
-      if (!input.refreshToken) throw new Error("Google returned no refresh token");
+      if (!input.refreshToken) throw new Error(`${provider === "microsoft" ? "Microsoft" : "Google"} returned no refresh token`);
       const sealed = await encryptToken(TOKEN_KEY, input.refreshToken, input.sub);
       const first = this.rows().length === 0;
       this.ctx.storage.sql.exec(
-        "INSERT INTO accounts (sub,email,alias,is_default,refresh_token,iv,key_version,scopes,status,group_switches,tool_switches,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO accounts (sub,email,alias,is_default,refresh_token,iv,key_version,scopes,status,group_switches,tool_switches,created_at,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         input.sub, input.email, this.freeAlias(input.email), first ? 1 : 0, sealed.ciphertext, sealed.iv, sealed.keyVersion,
-        scopes, status, JSON.stringify(defaultGroups()), "{}", Date.now(),
+        scopes, status, JSON.stringify(defaultGroups()), "{}", Date.now(), provider,
       );
     }
     return this.view(this.row(input.sub)!);
@@ -278,13 +390,17 @@ export class Hub extends DurableObject<Env> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
     let revoked = false;
-    try {
-      const env = await this.live();
-      revoked = await revokeToken(env, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
-    } catch {
-      revoked = false;
+    // Microsoft has no endpoint for an app to revoke one refresh token; the owner removes the app's access in their account.
+    if (r.provider !== "microsoft") {
+      try {
+        const env = await this.live();
+        revoked = await revokeToken(env, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
+      } catch {
+        revoked = false;
+      }
     }
     this.tokens.delete(sub);
+    this.folders.delete(sub);
     this.ctx.storage.sql.exec("DELETE FROM accounts WHERE sub = ?", sub);
     if (r.is_default) this.ctx.storage.sql.exec("UPDATE accounts SET is_default = 1 WHERE sub = (SELECT sub FROM accounts ORDER BY alias LIMIT 1)");
     return { revoked };
@@ -300,21 +416,47 @@ export class Hub extends DurableObject<Env> {
     this.tokens.delete(sub);
   }
 
-  private clientFor(r: Row, env: Env, retryOn401 = true): GmailClient {
+  private tokenCache(r: Row, env: Env): TokenCache {
     let cache = this.tokens.get(r.sub);
     if (!cache) {
-      cache = new TokenCache(env, () => {
+      const stored = () => {
         const cur = this.row(r.sub);
         if (!cur) throw new ToolError("Account was removed");
         return decryptToken(env.TOKEN_KEY, { ciphertext: cur.refresh_token, iv: cur.iv, keyVersion: cur.key_version }, cur.sub);
-      });
+      };
+      const onRotate = async (refreshToken: string) => {
+        if (!this.row(r.sub)) return;
+        const sealed = await encryptToken(env.TOKEN_KEY, refreshToken, r.sub);
+        this.ctx.storage.sql.exec("UPDATE accounts SET refresh_token = ?, iv = ?, key_version = ? WHERE sub = ?", sealed.ciphertext, sealed.iv, sealed.keyVersion, r.sub);
+      };
+      const issue =
+        r.provider === "microsoft"
+          ? async (refreshToken: string) => {
+              const client = await this.microsoftClient(env);
+              if (!client) throw new ToolError("The Microsoft app is not set up on this server");
+              const cur = this.row(r.sub);
+              const granted = normaliseScopes(cur?.scopes).filter((s) => !MS_SIGN_IN_SCOPES.includes(s.toLowerCase()) && s.toLowerCase() !== "profile");
+              return refreshMicrosoftToken(env, client, refreshToken, granted.length ? granted : MS_BASE_SCOPES);
+            }
+          : undefined;
+      cache = new TokenCache(env, stored, { issue, onRotate });
       this.tokens.set(r.sub, cache);
     }
-    return new GmailClient(env, cache, retryOn401);
+    return cache;
+  }
+
+  private clientFor(r: Row, env: Env, retryOn401 = true): GmailClient {
+    return new GmailClient(env, this.tokenCache(r, env), retryOn401);
+  }
+
+  private graphFor(r: Row, env: Env, retryOn401 = true): GraphClient {
+    let folders = this.folders.get(r.sub);
+    if (!folders) this.folders.set(r.sub, (folders = {}));
+    return new GraphClient(env, this.tokenCache(r, env), folders, retryOn401);
   }
 
   private summaries(): AccountSummary[] {
-    return this.listAccounts().map((a) => ({ alias: a.alias, email: a.email, isDefault: a.isDefault, status: a.status }));
+    return this.listAccounts().map((a) => ({ alias: a.alias, email: a.email, provider: a.provider, isDefault: a.isDefault, status: a.status }));
   }
 
   private resolve(ref: string): Row | undefined {
@@ -327,9 +469,20 @@ export class Hub extends DurableObject<Env> {
   private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
     const reason = this.gate(this.view(r), def);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
-    const ctx: ToolCtx = { gmail: this.clientFor(r, await this.live(), retryOn401),alias: r.alias, email: r.email, accounts: this.summaries(), baseUrl };
+    const env = await this.live();
+    const ms = r.provider === "microsoft";
+    const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
+    const ctx: ToolCtx = {
+      gmail: ms ? none : this.clientFor(r, env, retryOn401),
+      graph: ms ? this.graphFor(r, env, retryOn401) : undefined,
+      provider: r.provider,
+      alias: r.alias,
+      email: r.email,
+      accounts: this.summaries(),
+      baseUrl,
+    };
     try {
-      return await def.handler(ctx, args);
+      return await (ms ? def.outlook! : def.handler)(ctx, args);
     } catch (e) {
       if (e instanceof ReauthRequired) {
         this.markReauth(r.sub);
@@ -350,7 +503,7 @@ export class Hub extends DurableObject<Env> {
         const accounts = this.listAccounts();
         if (accounts.length > 0 && !accounts.some((a) => this.toolOn(a, def))) return fail(`${name} is switched off`);
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
-        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, alias: "", email: "", accounts: this.summaries(), baseUrl }, input)) };
+        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl }, input)) };
       }
       if (input.account?.toLowerCase() === "all") {
         if (!def.allowAll) return fail(`${name} does not accept account "all"`);
@@ -367,6 +520,8 @@ export class Hub extends DurableObject<Env> {
   private describe(e: unknown): string {
     if (e instanceof ToolError || e instanceof MimeError) return e.message;
     if (e instanceof GmailError) return `Gmail API error ${e.status}: ${e.message}`;
+    if (e instanceof GraphError) return `Microsoft Graph error ${e.status}: ${e.message}`;
+    if (e instanceof MicrosoftAuthError) return e.message;
     console.error("tool failure", e instanceof Error ? e.message : e);
     return "Unexpected error";
   }
@@ -384,18 +539,23 @@ export class Hub extends DurableObject<Env> {
   private async runCheck(sub: string): Promise<CheckResult> {
     const r = this.row(sub)!;
     try {
-      await this.clientFor(r, await this.live()).request("GET", "profile");
+      if (r.provider === "microsoft") await this.graphFor(r, await this.live()).request("GET", "", { query: { $select: "id" } });
+      else await this.clientFor(r, await this.live()).request("GET", "profile");
     } catch (e) {
       if (e instanceof ReauthRequired) {
         this.markReauth(sub);
         return { status: "reauth_needed" };
       }
-      const error = e instanceof GmailError ? `Gmail answered ${e.status}` : "Could not reach Google";
+      const error =
+        e instanceof GmailError ? `Gmail answered ${e.status}`
+        : e instanceof GraphError ? `Microsoft Graph answered ${e.status}`
+        : e instanceof ToolError ? e.message
+        : r.provider === "microsoft" ? "Could not reach Microsoft" : "Could not reach Google";
       return { status: this.row(sub)?.status ?? r.status, error };
     }
     const cur = this.row(sub) ?? r;
     if (cur.status === "reauth_needed") {
-      const status: Status = BASE_SCOPES.every((s) => hasScope(cur.scopes.split(" "), s)) ? "ok" : "needs_scopes";
+      const status: Status = baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
       this.ctx.storage.sql.exec("UPDATE accounts SET status = ? WHERE sub = ?", status, sub);
       return { status };
     }

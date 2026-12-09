@@ -14,6 +14,8 @@ export default defineConfig({
           GMAIL_API_BASE: "https://gmail.test",
           GOOGLE_OAUTH_BASE: "https://oauth.test",
           GOOGLE_AUTH_URL: "https://accounts.test/auth",
+          MICROSOFT_LOGIN_BASE: "https://mslogin.test",
+          GRAPH_API_BASE: "https://graph.test",
         },
       },
     }),

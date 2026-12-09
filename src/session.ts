@@ -25,7 +25,7 @@ export function setCookie(name: string, value: string, maxAge: number): string {
 
 export const clearCookie = (name: string) => setCookie(name, "", 0);
 
-export type CookiePurpose = "session" | "ui-login" | "link";
+export type CookiePurpose = "session" | "ui-login" | "link" | "mslink";
 
 // The purpose is signed into the payload so one cookie type cannot be replayed as another.
 export async function sealCookie(env: Env, purpose: CookiePurpose, payload: object): Promise<string> {

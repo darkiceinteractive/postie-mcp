@@ -23,7 +23,7 @@ const GROUP_HINT = {
   organise: "Archive, mark read, star, label, trash",
   draft: "Write, reply and forward as drafts",
   send: "Send a draft you have reviewed",
-  settings: "Filters and send-as addresses",
+  settings: "Filters or inbox rules, send-as addresses",
   accounts: "Hand out the link to this page",
 };
 
@@ -32,7 +32,7 @@ const LEGEND = {
   organise: "archive, label, trash",
   draft: "write, reply, forward as drafts",
   send: "send a reviewed draft",
-  settings: "filters, send-as",
+  settings: "filters or inbox rules, send-as",
 };
 
 const COMMANDS = [
@@ -226,18 +226,147 @@ function setupChecklist(setup, hasAccounts, withHeading = true) {
 
 function addSection(count) {
   const settings = el("input", { type: "checkbox", id: "want-settings" });
-  const link = el("a", { class: "button", href: "/google/start" }, count ? "Add another account" : "Add an account");
+  const link = el("a", { class: "button", href: "/google/start" }, count ? "Add a Google account" : "Add an account");
   settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/google/start?settings=1" : "/google/start"));
   return el(
     "section",
     { class: "section", "aria-labelledby": "add-h" },
-    el("div", {}, el("h2", { id: "add-h" }, "Add an account"), el("p", { class: "aside" }, "Personal Gmail and Google Workspace accounts both work.")),
+    el("div", {}, el("h2", { id: "add-h" }, "Add a Google account"), el("p", { class: "aside" }, "Personal Gmail and Google Workspace accounts both work.")),
     el(
       "div",
       { class: "add-form" },
       link,
       el("label", { class: "opt", for: "want-settings" }, settings, el("span", {}, "Also ask Google for filter and send-as access", el("small", {}, "Needed for the Settings switch. You can leave it off and add it later."))),
       el("p", { class: "warn-note" }, "Google will warn that the app is unverified: choose Advanced, then continue."),
+    ),
+  );
+}
+
+const MS_ERRORS = {
+  bad_client_id: ["clientId", "This does not look like an application (client) ID. Copy it again from the app's Overview page."],
+  bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy the Value column, not the Secret ID."],
+  set_in_env: [null, "The Microsoft app is set by server secrets, so it cannot be changed here."],
+};
+
+function microsoftForm(replacing) {
+  const fields = [
+    { name: "clientId", label: "Application (client) ID", hint: "On the app's Overview page.", type: "text" },
+    { name: "clientSecret", label: "Client secret value", hint: "The Value column, shown once when you create the secret.", type: "password" },
+  ];
+  const inputs = {};
+  const errors = {};
+  const rows = fields.map((f) => {
+    const id = `ms-${f.name}`;
+    const input = el("input", { id, name: f.name, type: f.type, autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: true, "aria-describedby": `${id}-hint ${id}-error` });
+    const error = el("p", { class: "field-error", id: `${id}-error`, hidden: true });
+    inputs[f.name] = input;
+    errors[f.name] = error;
+    input.addEventListener("input", () => {
+      input.removeAttribute("aria-invalid");
+      error.hidden = true;
+    });
+    return el("div", { class: "form-field" }, el("label", { for: id }, f.label), el("p", { class: "hint", id: `${id}-hint` }, f.hint), input, error);
+  });
+  const formError = el("p", { class: "form-error", hidden: true });
+  const submit = el("button", { type: "submit" }, replacing ? "Save new details" : "Save");
+  const form = el("form", { class: "setup-form", novalidate: true, "aria-label": "Microsoft app details" }, rows, formError, el("div", {}, submit));
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    formError.hidden = true;
+    for (const name of Object.keys(inputs)) {
+      inputs[name].removeAttribute("aria-invalid");
+      errors[name].hidden = true;
+    }
+    const body = { clientId: inputs.clientId.value, clientSecret: inputs.clientSecret.value };
+    const empty = fields.filter((f) => !body[f.name].trim());
+    if (empty.length) {
+      for (const f of empty) {
+        inputs[f.name].setAttribute("aria-invalid", "true");
+        errors[f.name].textContent = "Fill in this field.";
+        errors[f.name].hidden = false;
+      }
+      inputs[empty[0].name].focus();
+      return announce("Fill in every field.");
+    }
+    submit.disabled = true;
+    try {
+      await call("POST", "/api/microsoft", body);
+      await load();
+      say("Microsoft app saved. You can now add Microsoft accounts.");
+    } catch (err) {
+      if (err.message === "Signed out") return;
+      const [field, text] = MS_ERRORS[err.message] || [null, "Could not save. Reload the page and try again."];
+      if (field) {
+        inputs[field].setAttribute("aria-invalid", "true");
+        errors[field].textContent = text;
+        errors[field].hidden = false;
+        inputs[field].focus();
+      } else {
+        formError.textContent = text;
+        formError.hidden = false;
+      }
+      announce(text);
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return form;
+}
+
+function microsoftSteps(ms) {
+  return el(
+    "ol",
+    { class: "steps" },
+    setupStep(
+      "Sign in to the Microsoft Entra admin center, open Entra ID, then App registrations, and choose New registration.",
+      copyField("https://entra.microsoft.com", "Entra admin center"),
+      stepNote("You need a Microsoft Entra tenant. Any work account has one, and a free Azure account creates one for a personal Microsoft account."),
+    ),
+    setupStep(
+      "Enter any plain name. Under Supported account types choose Accounts in any organizational directory and personal Microsoft accounts. Under Redirect URI pick Web and paste this address, then Register.",
+      copyField(ms.redirectUri, "Redirect URI"),
+    ),
+    setupStep("Copy the Application (client) ID from the Overview page into the form below."),
+    setupStep(
+      "Open Certificates and secrets, choose New client secret, and copy its Value into the form below.",
+      stepNote("Microsoft shows the value only once, and secrets expire (24 months at most). Come back here with a new one before it does."),
+    ),
+    setupStep(
+      "Open API permissions, choose Add a permission, Microsoft Graph, Delegated permissions, and add these.",
+      copyField(ms.scopes.required.join(" "), "Permissions"),
+      ms.scopes.optional.length ? copyField(ms.scopes.optional.join(" "), "Optional permission, for the Settings tools") : "",
+      stepNote("Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first."),
+    ),
+  );
+}
+
+function microsoftSection(ms) {
+  if (!ms) return "";
+  const head = el("div", {}, el("h2", { id: "ms-h" }, "Add a Microsoft account"), el("p", { class: "aside" }, "Outlook.com, Hotmail, and Microsoft 365 work or school mailboxes."));
+  if (!ms.configured) {
+    return el(
+      "section",
+      { class: "section", "aria-labelledby": "ms-h" },
+      head,
+      el("div", {}, el("p", { class: "lede" }, "First register an app in Microsoft Entra, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Microsoft Entra steps" }, microsoftSteps(ms)), microsoftForm(false)),
+    );
+  }
+  const settings = el("input", { type: "checkbox", id: "want-ms-settings" });
+  const link = el("a", { class: "button", href: "/microsoft/start" }, "Add a Microsoft account");
+  settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/microsoft/start?settings=1" : "/microsoft/start"));
+  const change = ms.fromEnv
+    ? el("p", { class: "aside muted" }, "The Microsoft app is set by server secrets.")
+    : el("details", { class: "ms-change" }, el("summary", {}, "Change the Microsoft app or its secret"), microsoftSteps(ms), microsoftForm(true));
+  return el(
+    "section",
+    { class: "section", "aria-labelledby": "ms-h" },
+    head,
+    el(
+      "div",
+      { class: "add-form" },
+      link,
+      el("label", { class: "opt", for: "want-ms-settings" }, settings, el("span", {}, "Also ask Microsoft for inbox rule access", el("small", {}, "Needed for the Settings switch. You can leave it off and add it later."))),
+      change,
     ),
   );
 }
@@ -496,6 +625,7 @@ function accountCell(a) {
         "div",
         { class: "status-line" },
         lamp(a.status),
+        a.provider === "microsoft" ? el("span", { class: "default-tag" }, "Microsoft") : "",
         a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
       ),
       msg,
@@ -549,10 +679,12 @@ function berthBody(state, a, i, cols) {
   const main = role("row", el("tr", { class: "main" }, berthCell(a, i), accountCell(a), cols.map((g) => switchCell(state, a, i, g)), actions));
   const rows = [main];
   if (a.status !== "ok") {
+    const ms = a.provider === "microsoft";
+    const again = el("a", { href: ms ? "/microsoft/start" : "/google/start" }, "Add it again");
     const sentence =
       a.status === "reauth_needed"
-        ? ["Google stopped accepting this account's access. ", el("a", { href: "/google/start" }, "Add it again"), " to restore it."]
-        : ["Some permissions were not granted. ", el("a", { href: "/google/start" }, "Add it again"), " and allow every permission."];
+        ? [`${ms ? "Microsoft" : "Google"} stopped accepting this account's access. `, again, " to restore it."]
+        : ["Some permissions were not granted. ", again, " and allow every permission."];
     rows.push(role("row", el("tr", { class: "note" }, role("cell", el("td", { colspan: span }, el("p", { class: "note-text" }, sentence))))));
   }
   rows.push(tools);
@@ -584,14 +716,16 @@ async function runCheck(a, btn) {
 }
 
 async function removeAccount(a) {
-  if (!confirm(`Remove ${a.email} and revoke its access at Google?`)) return;
+  const ms = a.provider === "microsoft";
+  if (!confirm(ms ? `Remove ${a.email} from this server?` : `Remove ${a.email} and revoke its access at Google?`)) return;
   say("");
   try {
     const revoked = (await call("DELETE", acct(a.sub))).revoked !== false;
     for (const m of [open, drafts, checks, rowMsgs]) m.delete(a.sub);
     await load();
     titleEl.focus();
-    if (!revoked) say(`${a.email} was removed here, but Google did not confirm the revoke. Remove access at myaccount.google.com/permissions.`, "warn");
+    if (ms) say(`${a.email} was removed here. Microsoft does not let this server revoke its own access, so also remove the app at account.live.com/consent/Manage (personal account) or myapps.microsoft.com (work or school account).`, "warn");
+    else if (!revoked) say(`${a.email} was removed here, but Google did not confirm the revoke. Remove access at myaccount.google.com/permissions.`, "warn");
   } catch (e) {
     if (e.message !== "Signed out") say(e.message, "error");
   }
@@ -633,10 +767,11 @@ function renderSignedIn(setup, state) {
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
   parts.push(
-    el("p", { class: "lede" }, "Each row is one Google account. Say its short name to pick it in your AI client, and switch on only what the assistant may do there."),
+    el("p", { class: "lede" }, "Each row is one mail account. Say its short name to pick it in your AI client, and switch on only what the assistant may do there."),
     el("div", { class: "board-wrap" }, board(state, cols)),
     legend(cols),
     addSection(n),
+    microsoftSection(state.microsoft),
     connectSection(state.mcpUrl),
   );
   if (!setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));

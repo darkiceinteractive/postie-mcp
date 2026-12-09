@@ -121,6 +121,17 @@ test("google-steps: exact values for the URL", async () => {
   for (const s of ["In production", "External", "https://x.me.workers.dev/privacy", "Web application", "Branding"]) assert.ok(text.includes(s), s);
 });
 
+test("microsoft-steps: exact values for the URL", async () => {
+  const r = await call(["microsoft-steps", "--url", "https://x.me.workers.dev/"]);
+  assert.equal(r.code, 0);
+  assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/microsoft/callback");
+  for (const s of ["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"]) assert.ok(r.json.scopes.includes(s), s);
+  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite"]);
+  const text = JSON.stringify(r.json);
+  for (const s of ["personal Microsoft accounts", "Web", "Certificates and secrets", "Value", "MICROSOFT_CLIENT_ID"]) assert.ok(text.includes(s), s);
+  assert.equal((await call(["microsoft-steps", "--url", "http://example.com"])).code, 1);
+});
+
 test("google-steps: bad URL is exit 1 with next_action", async () => {
   const r = await call(["google-steps", "--url", "http://example.com"]);
   assert.equal(r.code, 1);
@@ -274,7 +285,7 @@ test("usage errors exit 2: a JSON command prints exactly one JSON object on stdo
 });
 
 test("--help on a JSON command is one JSON object with the help text; top-level --help and --version stay plain text", async () => {
-  for (const command of ["check", "deploy", "google-steps", "secrets", "verify", "doctor", "connect"]) {
+  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "secrets", "verify", "doctor", "connect"]) {
     const r = await call([command, "--help"]);
     assert.equal(r.code, 0, command);
     assert.deepEqual([r.json.command, r.json.ok], [command, true]);
