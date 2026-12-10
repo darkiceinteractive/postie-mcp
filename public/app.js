@@ -621,6 +621,17 @@ function berthCell(a, i) {
   return role("cell", el("td", { class: "berth-cell" }, el("div", { class: "berth-box" }, el("label", { class: "lbl-m", for: id }, "Short name", vh(` for ${a.email}`)), input, save)));
 }
 
+// The account's picture where the provider has one, over its initials, which show until it loads or if there is none.
+function avatar(a) {
+  const local = a.email.split("@")[0].replace(/[^a-z0-9]+/gi, " ").trim().split(" ");
+  const initials = ((local[0] || "?")[0] + (local[1] ? local[1][0] : "")).toUpperCase();
+  const box = el("span", { class: "avatar", "aria-hidden": "true" }, initials);
+  const img = el("img", { src: acct(a.sub, "/photo"), alt: "", width: 36, height: 36, loading: "lazy", decoding: "async" });
+  img.addEventListener("error", () => img.remove());
+  box.append(img);
+  return box;
+}
+
 function accountCell(a) {
   const msg = el("span", { class: "row-msg", "data-msg": a.sub });
   fillMsg(msg, a.sub);
@@ -629,15 +640,24 @@ function accountCell(a) {
     el(
       "th",
       { class: "acct", scope: "row" },
-      el("span", { class: "address" }, breakable(a.email)),
       el(
         "div",
-        { class: "status-line" },
-        lamp(a.status),
-        el("span", { class: "provider-tag" }, brand(a.provider === "microsoft" ? "microsoft" : "google"), a.provider === "microsoft" ? "Microsoft" : "Google"),
-        a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
+        { class: "acct-id" },
+        avatar(a),
+        el(
+          "div",
+          { class: "acct-text" },
+          el("span", { class: "address" }, breakable(a.email)),
+          el(
+            "div",
+            { class: "status-line" },
+            lamp(a.status),
+            el("span", { class: "provider-tag" }, brand(a.provider === "microsoft" ? "microsoft" : "google"), a.provider === "microsoft" ? "Microsoft" : "Google"),
+            a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
+          ),
+          msg,
+        ),
       ),
-      msg,
     ),
   );
 }

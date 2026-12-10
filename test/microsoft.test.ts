@@ -426,6 +426,24 @@ describe("review follow-ups", () => {
     expect(await stub().checkAccount(acct.sub)).toMatchObject({ error: "This Microsoft account has no mailbox" });
   });
 
+  it("serves an account's photo, falling back to the unsized one, and keeps it", async () => {
+    const sized = await seedMs("pat@contoso.test");
+    const plain = await seedMs("sam@outlook.test");
+    const none = await seedMs("kim@contoso.test");
+    msFake.photos["pat@contoso.test"] = "sized";
+    msFake.photos["sam@outlook.test"] = "plain";
+    const a = await stub().accountPhoto(sized.sub);
+    expect(a?.type).toBe("image/jpeg");
+    expect(new Uint8Array(a!.bytes)[4]).toBe("photos/96x96/$value".length);
+    const b = await stub().accountPhoto(plain.sub);
+    expect(new Uint8Array(b!.bytes)[4]).toBe("photo/$value".length);
+    expect(await stub().accountPhoto(none.sub)).toBeNull();
+    const before = msFake.calls.length;
+    await stub().accountPhoto(sized.sub);
+    await stub().accountPhoto(none.sub);
+    expect(msFake.calls.length).toBe(before);
+  });
+
   it("refuses out-of-range dates instead of sending them to Outlook", async () => {
     await seedMs("pat@contoso.test");
     expect((await call("search", { account: "pat", query: "after:2026/13/45" })).text).toMatch(/Not a date this search understands: after:2026\/13\/45/);

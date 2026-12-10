@@ -36,7 +36,7 @@ export class GraphClient {
   ) {}
 
   // `path` is relative to /me unless it starts with "/" (then relative to /v1.0); "" is /me itself.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean } = {}): Promise<T> {
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean } = {}): Promise<T> {
     const url = new URL(`${graphBase(this.env)}/v1.0${path.startsWith("/") ? path : path ? `/me/${path}` : "/me"}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
     // As in GmailClient: only a client's first call may retry, so follow-up calls cannot each add a refresh.
@@ -71,6 +71,7 @@ export class GraphClient {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
         throw new GraphError(res.status, data?.error?.message ?? `Microsoft Graph ${res.status}`);
       }
+      if (opts.binary) return { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() } as T;
       if (res.status === 202 || res.status === 204) return {} as T;
       return (await res.json().catch(() => ({}))) as T;
     }

@@ -19,7 +19,7 @@ export async function handleGoogleStart(request: Request, env: Env): Promise<Res
   if (!ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
   const nonce = randomToken();
   const cookie = await sealCookie(env, "link", { nonce, email: session.email, exp: Date.now() + 10 * 60_000 });
-  const scopes = ["openid", "email", ...BASE_SCOPES, ...(new URL(request.url).searchParams.get("settings") === "1" ? [SCOPES.settings] : [])];
+  const scopes = ["openid", "email", "profile", ...BASE_SCOPES, ...(new URL(request.url).searchParams.get("settings") === "1" ? [SCOPES.settings] : [])];
   const hint = new URL(request.url).searchParams.get("hint")?.trim() ?? "";
   return redirect(
     authUrl(env, {
@@ -53,6 +53,7 @@ export async function handleGoogleCallback(request: Request, env: Env): Promise<
       email: identity.email,
       refreshToken: tokens.refresh_token,
       scopes: (tokens.scope ?? "").split(" ").filter(Boolean),
+      photoUrl: identity.picture,
     });
     return back(`linked=${encodeURIComponent(account.alias)}`);
   } catch (e) {

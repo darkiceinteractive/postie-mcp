@@ -218,11 +218,17 @@ async function api(req, res, url, name) {
     st.msClientId = String(body.clientId).trim();
     return json(res, { ok: true });
   }
-  const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check))?$/.exec(path);
+  const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check|photo))?$/.exec(path);
   if (!m) return json(res, { error: "not_found" }, 404);
   const sub = decodeURIComponent(m[1]);
   const a = st.accounts.find((x) => x.sub === sub);
   if (!a) return json(res, { error: "not_found" }, 404);
+  // Mirrors GET /api/accounts/:sub/photo: the first account has a picture, the rest answer 204 (none).
+  if (req.method === "GET" && m[2] === "photo") {
+    if (st.accounts.indexOf(a) !== 0) return send(res, 204, "");
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#7c3aed"/><circle cx="48" cy="38" r="18" fill="#ede9fe"/><rect x="18" y="62" width="60" height="40" rx="20" fill="#ede9fe"/></svg>';
+    return send(res, 200, svg, { "content-type": "image/svg+xml" });
+  }
   let body = {};
   if (req.method === "POST") {
     const chunks = [];

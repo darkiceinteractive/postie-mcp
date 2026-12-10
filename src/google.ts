@@ -65,6 +65,7 @@ export async function revokeToken(env: Env, token: string): Promise<boolean> {
 export interface Identity {
   sub: string;
   email: string;
+  picture?: string;
 }
 
 // The id_token arrives straight from Google's token endpoint over TLS, so claims are checked, not the signature (OIDC Core 3.1.3.7).
@@ -84,5 +85,6 @@ export function identityFromIdToken(env: Env, idToken: string | undefined): Iden
   if (typeof claims.exp !== "number" || claims.exp * 1000 < Date.now()) throw new GoogleAuthError("id_token expired", "bad_identity");
   if (claims.email_verified !== true) throw new GoogleAuthError("email not verified", "unverified_email");
   if (typeof claims.sub !== "string" || typeof claims.email !== "string") throw new GoogleAuthError("missing identity", "no_identity");
-  return { sub: claims.sub, email: claims.email.toLowerCase() };
+  const picture = typeof claims.picture === "string" && /^https:\/\/[a-z0-9-]+\.googleusercontent\.com\//.test(claims.picture) ? claims.picture : undefined;
+  return { sub: claims.sub, email: claims.email.toLowerCase(), ...(picture ? { picture } : {}) };
 }

@@ -82,6 +82,7 @@ type Row = {
   group_switches: string;
   tool_switches: string;
   created_at: number;
+  photo_url: string | null;
 };
 
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
@@ -157,6 +158,8 @@ export class Hub extends DurableObject<Env> {
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS provider_config (provider TEXT PRIMARY KEY, client_id TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL)");
     const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
+    if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS photos (sub TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB, fetched_at INTEGER NOT NULL)");
   }
 
   setupRow(): StoredRow | null {
@@ -320,7 +323,7 @@ export class Hub extends DurableObject<Env> {
     return this.rows().map((r) => this.view(r));
   }
 
-  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider }): Promise<AccountView> {
+  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string }): Promise<AccountView> {
     const existing = this.row(input.sub);
     const provider: Provider = input.provider ?? "google";
     const scopesOk = baseScopesOk(provider, input.scopes);
@@ -329,6 +332,7 @@ export class Hub extends DurableObject<Env> {
     const scopes = input.scopes.join(" ");
     const { TOKEN_KEY } = await this.live();
     this.tokens.delete(input.sub);
+    this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", input.sub);
     if (existing) {
       const sealed = input.refreshToken ? await encryptToken(TOKEN_KEY, input.refreshToken, input.sub) : null;
       this.ctx.storage.sql.exec(
@@ -345,6 +349,7 @@ export class Hub extends DurableObject<Env> {
         scopes, status, JSON.stringify(defaultGroups()), "{}", Date.now(), provider,
       );
     }
+    if (input.photoUrl) this.ctx.storage.sql.exec("UPDATE accounts SET photo_url = ? WHERE sub = ?", input.photoUrl, input.sub);
     return this.view(this.row(input.sub)!);
   }
 
@@ -402,6 +407,7 @@ export class Hub extends DurableObject<Env> {
     this.tokens.delete(sub);
     this.folders.delete(sub);
     this.ctx.storage.sql.exec("DELETE FROM accounts WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", sub);
     if (r.is_default) this.ctx.storage.sql.exec("UPDATE accounts SET is_default = 1 WHERE sub = (SELECT sub FROM accounts ORDER BY alias LIMIT 1)");
     return { revoked };
   }
@@ -532,6 +538,37 @@ export class Hub extends DurableObject<Env> {
   }
 
   // Reports only whether Google still accepts the stored grant; never returns mailbox data.
+  // The account's own picture, fetched once and kept: a week when there is one, a day when there is none.
+  async accountPhoto(sub: string): Promise<{ type: string; bytes: ArrayBuffer } | null> {
+    const r = this.row(sub);
+    if (!r) return null;
+    const cached = this.ctx.storage.sql.exec<{ type: string; data: ArrayBuffer | null; fetched_at: number }>("SELECT type, data, fetched_at FROM photos WHERE sub = ?", sub).toArray()[0];
+    if (cached && Date.now() - cached.fetched_at < (cached.data ? 7 : 1) * 86_400_000) return cached.data ? { type: cached.type, bytes: cached.data } : null;
+    let photo: { type: string; bytes: ArrayBuffer } | null = null;
+    try {
+      if (r.provider === "microsoft") {
+        const g = this.graphFor(r, await this.live(), false);
+        // Personal accounts may not offer sized photos, so fall back to the stored one.
+        photo = await g
+          .request<{ type: string; bytes: ArrayBuffer }>("GET", "photos/96x96/$value", { binary: true })
+          .catch((e) => (e instanceof GraphError && e.status !== 401 ? g.request<{ type: string; bytes: ArrayBuffer }>("GET", "photo/$value", { binary: true }) : Promise.reject(e)));
+      } else if (r.photo_url) {
+        const res = await fetch(r.photo_url.replace(/=s\d+(-c)?$/, "") + "=s96-c");
+        if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
+        else await res.body?.cancel();
+      }
+    } catch (e) {
+      if (e instanceof ReauthRequired) return null;
+      photo = null;
+    }
+    if (photo && (!/^image\/(jpeg|png|gif|webp)$/.test(photo.type) || photo.bytes.byteLength > 256_000)) photo = null;
+    this.ctx.storage.sql.exec(
+      "INSERT INTO photos (sub, type, data, fetched_at) VALUES (?,?,?,?) ON CONFLICT(sub) DO UPDATE SET type = excluded.type, data = excluded.data, fetched_at = excluded.fetched_at",
+      sub, photo?.type ?? "", photo?.bytes ?? null, Date.now(),
+    );
+    return photo;
+  }
+
   async checkAccount(sub: string): Promise<CheckResult | null> {
     if (!this.row(sub)) return null;
     const running = this.checks.get(sub);

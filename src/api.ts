@@ -73,7 +73,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     return "ok" in result ? json({ ok: true }) : json({ error: result.error }, 400);
   }
 
-  const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check))?$/.exec(path);
+  const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check|photo))?$/.exec(path);
   if (!m) return json({ error: "not_found" }, 404);
   let sub: string;
   try {
@@ -83,6 +83,12 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   }
   const action = m[2];
   const body = request.method === "POST" ? ((await request.json().catch(() => ({}))) as Record<string, unknown>) : {};
+
+  if (request.method === "GET" && action === "photo") {
+    const photo = await hub.accountPhoto(sub);
+    if (!photo) return withSecurityHeaders(new Response(null, { status: 204, headers: { "cache-control": "private, max-age=3600" } }));
+    return withSecurityHeaders(new Response(photo.bytes, { headers: { "content-type": photo.type, "cache-control": "private, max-age=86400" } }));
+  }
 
   try {
     if (request.method === "DELETE" && !action) return json(await hub.removeAccount(sub));

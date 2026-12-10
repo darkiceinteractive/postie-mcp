@@ -70,6 +70,8 @@ export const msFake = {
   unauthorized: new Set<string>(),
   // Accounts that sign in but have no Exchange mailbox, as a user without a mail licence.
   noMailbox: new Set<string>(),
+  // Profile photos: "sized" answers photos/96x96, "plain" only photo/$value, as personal accounts do.
+  photos: {} as Record<string, "sized" | "plain">,
   // When true, every refresh hands back a new refresh token, as Entra does.
   rotate: false,
   calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch"; prefer?: string }[],
@@ -88,6 +90,7 @@ export const msFake = {
     this.invalidGrant.clear();
     this.unauthorized.clear();
     this.noMailbox.clear();
+    this.photos = {};
     this.rotate = false;
     this.calls = [];
     this.tokenForms = [];
@@ -164,6 +167,11 @@ const handlers = [
     if (path === "") {
       const u = msFake.users[mailbox] ?? { id: `id-${mailbox}`, mail: mailbox, userPrincipalName: mailbox };
       return HttpResponse.json(u);
+    }
+    if (path === "photos/96x96/$value" || path === "photo/$value") {
+      const kind = msFake.photos[mailbox];
+      if (!kind || (kind === "plain" && path !== "photo/$value")) return err(404, "ImageNotFound");
+      return new HttpResponse(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, path.length]), { headers: { "content-type": "image/jpeg" } });
     }
     if (msFake.noMailbox.has(mailbox)) return err(404, "The mailbox is either inactive, soft-deleted, or is hosted on-premise.");
     if (path === "mailFolders/inbox" && request.method === "GET") return HttpResponse.json({ id: FOLDER_IDS.inbox });
