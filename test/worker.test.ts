@@ -218,6 +218,34 @@ describe("MCP endpoint and sign-in", () => {
     }
   });
 
+  it("advertises the events extension and answers events/list and events/poll", async () => {
+    await seed("a@example.test");
+    const token = await bearer();
+    const init = await rpc(token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(init.body.result.capabilities.extensions).toEqual({ "io.modelcontextprotocol/events": {} });
+    const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "t", version: "1" }, "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/events": {} } } };
+    const discover = await send("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-method": "server/discover", "mcp-protocol-version": "2026-07-28" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "server/discover", params: { _meta: meta } }),
+    });
+    const dtext = await discover.text();
+    const dbody = JSON.parse(dtext.includes("data:") ? dtext.split("\n").find((l) => l.startsWith("data:"))!.slice(5) : dtext);
+    expect(dbody.result.supportedVersions).toContain("2026-07-28");
+    expect(dbody.result.capabilities.extensions).toEqual({ "io.modelcontextprotocol/events": {} });
+    const list = await rpc(token, "events/list");
+    expect((list.body.result.events as { name: string }[]).map((e) => e.name)).toEqual(["email.received", "email.sent"]);
+    const poll = await rpc(token, "events/poll", { name: "email.received", arguments: {}, cursor: null });
+    expect(poll.body.result).toMatchObject({ resultType: "complete", events: [], hasMore: false, nextPollMs: 60000 });
+    expect(typeof poll.body.result.cursor).toBe("string");
+    const bad = await send("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-name": "email.sent" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "events/poll", params: { name: "email.received", cursor: null } }),
+    });
+    expect(bad.status).toBe(400);
+  });
+
   it("refuses send_draft through MCP tools/call while the Send switch is off", async () => {
     await seed("a@example.test");
     const token = await bearer();

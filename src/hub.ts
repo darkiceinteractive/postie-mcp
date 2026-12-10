@@ -1,6 +1,36 @@
 import { DurableObject } from "cloudflare:workers";
-import { decryptToken, encryptToken, toB64 } from "./crypto";
-import { missingSecrets, subrequestBudget, type Env } from "./env";
+import { decryptToken, encryptToken, fromB64, randomToken, toB64 } from "./crypto";
+import { missingSecrets, ownerEmails, subrequestBudget, type Env } from "./env";
+import {
+  DROP_AFTER_FAILING_MS,
+  ERR,
+  EventError,
+  MAX_ATTEMPTS,
+  MAX_REPLAY_MS,
+  MAX_SUBSCRIPTIONS,
+  OVERLAP_MS,
+  POLL_MS,
+  MAX_SEEN,
+  ROTATION_GRACE_MS,
+  canonical,
+  decodeCursor,
+  deliver,
+  encodeCursor,
+  grantTtl,
+  matches,
+  parseArgs,
+  parseCallbackUrl,
+  parseName,
+  parseSecret,
+  subscriptionId,
+  timingSafeEqual,
+  webhookId,
+  type AccountPos,
+  type Cursor,
+  type EventArgs,
+  type EventName,
+  type MailEvent,
+} from "./events";
 import { GmailClient, GmailError, ReauthRequired, TokenCache } from "./gmail";
 import { revokeToken } from "./google";
 import { type Folders, GraphClient, GraphError } from "./graph";
@@ -160,6 +190,10 @@ export class Hub extends DurableObject<Env> {
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
     if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS photos (sub TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB, fetched_at INTEGER NOT NULL)");
+    ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS event_subs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL, prev_secret TEXT, prev_iv TEXT, prev_key_version INTEGER, prev_until INTEGER, refresh_before INTEGER, cursor TEXT NOT NULL, next_cursor TEXT, pending TEXT NOT NULL, active INTEGER NOT NULL, last_delivery_at INTEGER, last_error TEXT, failed_since INTEGER, created_at INTEGER NOT NULL)",
+    );
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_verified (principal TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (principal, url))");
   }
 
   setupRow(): StoredRow | null {
@@ -639,4 +673,420 @@ export class Hub extends DurableObject<Env> {
       note: `Results are limited to ${limit} per account to stay within request limits. Search one account by name for more.`,
     };
   }
+
+  // --- MCP Events (see events.ts) ---
+
+  // Accounts an event subscription covers: the ones whose search tool is allowed. With `strict`
+  // off, a named account that is switched off or needs signing in again gives no accounts (the
+  // subscription waits for it) rather than an error.
+  private eventAccounts(args: EventArgs, strict = true): Row[] {
+    const search = TOOL_BY_NAME.get("search")!;
+    const all = this.rows().filter((r) => r.status !== "reauth_needed" && this.gate(this.view(r), search) === null);
+    if (args.account.toLowerCase() === "all") return all;
+    const r = this.resolve(args.account);
+    if (!r) throw new EventError(ERR.InvalidParams, `No account matches "${args.account}"`);
+    const ok = all.filter((x) => x.sub === r.sub);
+    if (!ok.length && strict) throw new EventError(ERR.Forbidden, `Reading mail is off or needs signing in again for ${r.alias}`);
+    return ok;
+  }
+
+  // Brings a cursor up to date with the account list and the replay limits. Costs no provider calls.
+  // Accounts that still exist but are left out for now keep their position, so their mail is
+  // caught up when they come back.
+  private normaliseCursor(name: EventName, rows: Row[], cursor: Cursor | null, maxAgeMs?: number): { cursor: Cursor; truncated: boolean } {
+    const now = Date.now();
+    const out: Cursor = { v: 1, n: name, a: {} };
+    let truncated = false;
+    const floor = typeof maxAgeMs === "number" && maxAgeMs >= 0 ? now - maxAgeMs : -Infinity;
+    const eligible = new Set(rows.map((r) => r.sub));
+    for (const r of this.rows()) {
+      const p = cursor?.a[r.sub];
+      if (!eligible.has(r.sub)) {
+        out.a[r.sub] = p ?? { w: now, s: [], f: now - 2000 };
+        continue;
+      }
+      // The floor sits a little before now, as the provider's clock and this one can differ by a second or two.
+      if (!p) out.a[r.sub] = { w: now, s: [], f: now - 2000 };
+      else if (p.w < now - MAX_REPLAY_MS || p.w < floor) {
+        const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
+        out.a[r.sub] = { w, s: [], f: w };
+        truncated = true;
+      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}) };
+    }
+    return { cursor: out, truncated };
+  }
+
+  // New mail for one account since its position, oldest first, at most `cap` new messages.
+  // `gap` means more mail sat in the window than could be listed, so some was skipped.
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean }> {
+    const env = await this.live();
+    const since = pos.w - OVERLAP_MS;
+    const seen = new Set(pos.s);
+    const items: Item[] = [];
+    let more = false;
+    let gap = false;
+    budget.left -= 1; // token refresh, when one is needed
+    if (r.provider === "microsoft") {
+      const g = this.graphFor(r, env);
+      const folder = name === "email.sent" ? "sentitems" : "inbox";
+      // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
+      // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
+      type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
+      const listed: GMsg[] = [];
+      for (let page = 0; page < 4; page++) {
+        budget.left -= 1;
+        const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
+        });
+        const value = list.value ?? [];
+        listed.push(...value);
+        if (value.length < 100) break;
+        if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
+        if (page === 3) gap = true;
+      }
+      const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
+      let fresh = 0;
+      for (const m of listed) {
+        const t = Date.parse(m.receivedDateTime ?? "");
+        if (!Number.isFinite(t)) continue;
+        // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
+        if (!seen.has(m.id) && ++fresh > cap) {
+          more = true;
+          continue;
+        }
+        items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
+      }
+    } else {
+      const gm = this.clientFor(r, env);
+      const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
+      // Gmail lists newest first, so read up to 4 pages of the window to find the oldest unseen mail.
+      // Past 400 messages in the window the oldest are skipped, and the result says so (truncated).
+      const ids: { id: string; threadId: string }[] = [];
+      let pageToken: string | undefined;
+      for (let page = 0; page < 4; page++) {
+        budget.left -= 1;
+        const list = await gm.request<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>("GET", "messages", { query: { q, maxResults: 100, pageToken } });
+        ids.push(...(list.messages ?? []));
+        pageToken = list.nextPageToken;
+        if (!pageToken) break;
+      }
+      if (pageToken) gap = true;
+      const fresh = ids.filter((m) => !seen.has(m.id));
+      const take = fresh.slice(-cap);
+      more = fresh.length > take.length;
+      budget.left -= take.length;
+      const got = await Promise.all(
+        take.map((m) => gm.request<{ id: string; threadId: string; internalDate?: string; payload?: { headers?: { name: string; value: string }[] } }>("GET", `messages/${encodeURIComponent(m.id)}`, { query: { format: "metadata", metadataHeaders: ["From", "To", "Subject"] } })),
+      );
+      for (const m of got) {
+        const h = (n: string) => m.payload?.headers?.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value ?? "";
+        const t = Number(m.internalDate);
+        if (!Number.isFinite(t)) continue;
+        items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.threadId, from: h("From"), to: h("To"), subject: h("Subject"), date: new Date(t).toISOString() });
+      }
+      // Ids already seen are still in the window, so carry them over.
+      for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+    }
+    items.sort((a, b) => a.t - b.t);
+    return { items, more, gap };
+  }
+
+  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget) {
+    const rows = this.eventAccounts(args, false).filter((r) => start.a[r.sub]);
+    const next: Cursor = { v: 1, n: name, a: { ...start.a } };
+    // Per account: a token refresh, up to 4 list pages for Gmail, then one call per new message.
+    const cap = Math.min(10, Math.floor(budget.left / Math.max(1, rows.length)) - 5);
+    if (rows.length && cap < 1) return { events: [] as MailEvent[], cursor: next, hasMore: true, gap: false };
+    const settled = await Promise.allSettled(rows.map((r) => this.newMailFor(r, name, start.a[r.sub], cap, budget)));
+    const fresh: { r: Row; item: Item }[] = [];
+    let hasMore = false;
+    let gap = false;
+    const times = new Map<string, number>();
+    settled.forEach((s, i) => {
+      const r = rows[i];
+      if (s.status === "rejected") {
+        if (s.reason instanceof ReauthRequired) this.markReauth(r.sub);
+        return;
+      }
+      const seen = new Set(start.a[r.sub].s);
+      const from = start.a[r.sub].f ?? 0;
+      for (const item of s.value.items) {
+        if (item.account) times.set(item.id, item.t);
+        if (!seen.has(item.id) && item.t >= from) fresh.push({ r, item });
+      }
+      if (s.value.more) hasMore = true;
+      if (s.value.gap) gap = true;
+      next.a[r.sub] = { ...start.a[r.sub], s: s.value.items.filter((x) => seen.has(x.id)).map((x) => x.id) };
+    });
+    fresh.sort((a, b) => a.item.t - b.item.t);
+    const taken = fresh.slice(0, maxEvents);
+    if (taken.length < fresh.length) hasMore = true;
+    const events: MailEvent[] = [];
+    for (const { r, item } of taken) {
+      const p = next.a[r.sub];
+      p.w = Math.max(p.w, item.t);
+      p.s.push(item.id);
+      const { t, id, ...data } = item;
+      if (matches(args, data)) events.push({ eventId: `${r.email}/${id}`, name, timestamp: data.date, data });
+    }
+    // Keep only ids still inside the overlap window of the new position.
+    for (const r of rows) {
+      const p = next.a[r.sub];
+      p.s = [...new Set(p.s)].filter((id) => (times.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
+    }
+    return { events, cursor: next, hasMore, gap };
+  }
+
+  async pollEvents(params: Record<string, unknown>): Promise<RpcOut> {
+    try {
+      const name = parseName(params.name);
+      const args = parseArgs(params.arguments);
+      const rows = this.eventAccounts(args);
+      const { cursor, truncated } = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+      const base = { resultType: "complete", nextPollMs: POLL_MS };
+      if (params.cursor === null || params.cursor === undefined) return { result: { ...base, truncated, events: [], cursor: encodeCursor(cursor), hasMore: false } };
+      const maxEvents = Math.max(1, Math.min(50, typeof params.maxEvents === "number" ? Math.floor(params.maxEvents) : 25));
+      const got = await this.collectEvents(name, args, cursor, maxEvents, { left: subrequestBudget(this.env) - 2 });
+      return { result: { ...base, truncated: truncated || got.gap, events: got.events, cursor: encodeCursor(got.cursor), hasMore: got.hasMore } };
+    } catch (e) {
+      return rpcError(e);
+    }
+  }
+
+  private subRows(): SubRow[] {
+    return this.ctx.storage.sql.exec<SubRow>("SELECT * FROM event_subs").toArray();
+  }
+
+  private status(s: SubRow) {
+    return { active: s.active === 1, lastDeliveryAt: s.last_delivery_at ? new Date(s.last_delivery_at).toISOString() : null, lastError: s.last_error, ...(s.failed_since ? { failedSince: new Date(s.failed_since).toISOString() } : {}) };
+  }
+
+  async subscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
+    try {
+      if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
+      const name = parseName(params.name);
+      const args = parseArgs(params.arguments);
+      const delivery = (params.delivery ?? {}) as Record<string, unknown>;
+      if (delivery.mode !== undefined && delivery.mode !== "webhook") throw new EventError(ERR.Unsupported, "Only webhook delivery uses events/subscribe", { feature: "deliveryMode", value: delivery.mode });
+      const url = parseCallbackUrl(delivery.url);
+      const secretBytes = parseSecret(delivery.secret);
+      const secret = delivery.secret as string;
+      const rows = this.eventAccounts(args);
+      const id = await subscriptionId(principal, url, name, args);
+      const now = Date.now();
+      const refreshBefore = grantTtl(params.ttlMs, now);
+      const refreshAt = refreshBefore ? Date.parse(refreshBefore) : null;
+      const { TOKEN_KEY } = await this.live();
+      const aad = `event-sub:${id}`;
+      const sealed = await encryptToken(TOKEN_KEY, secret, aad);
+      const refresh = async (existing: SubRow): Promise<RpcOut> => {
+        // A new secret rotates: the old one keeps signing for a short grace window.
+        const old = await decryptToken(TOKEN_KEY, { ciphertext: existing.secret, iv: existing.iv, keyVersion: existing.key_version }, aad);
+        if (old !== secret) {
+          this.ctx.storage.sql.exec(
+            "UPDATE event_subs SET prev_secret = secret, prev_iv = iv, prev_key_version = key_version, prev_until = ? WHERE id = ?",
+            now + ROTATION_GRACE_MS, id,
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "UPDATE event_subs SET secret = ?, iv = ?, key_version = ?, refresh_before = ?, active = 1, failed_since = NULL WHERE id = ?",
+          sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, id,
+        );
+        await this.scheduleEvents();
+        return { result: { resultType: "complete", id, refreshBefore, cursor: existing.cursor, truncated: false, deliveryStatus: this.status(existing) } };
+      };
+      const existing = this.subRows().find((s) => s.id === id);
+      if (existing) return refresh(existing);
+      if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
+      const verified = this.ctx.storage.sql.exec("SELECT 1 FROM event_verified WHERE principal = ? AND url = ?", principal.toLowerCase(), url).toArray().length > 0;
+      if (!verified) {
+        const challenge = randomToken(24);
+        const res = await deliver(url, secretBytes, id, webhookId("verification"), JSON.stringify({ type: "verification", challenge }), true);
+        if (!res.ok) throw new EventError(ERR.CallbackEndpointError, "The callback endpoint could not be verified", { reason: res.error });
+        let echoed = "";
+        try {
+          echoed = String((JSON.parse(res.body ?? "") as { challenge?: unknown }).challenge ?? "");
+        } catch {
+          echoed = "";
+        }
+        if (!timingSafeEqual(echoed, challenge)) throw new EventError(ERR.CallbackEndpointError, "The callback endpoint did not echo the challenge", { reason: "challenge_failed" });
+        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO event_verified (principal, url, at) VALUES (?,?,?)", principal.toLowerCase(), url, now);
+      }
+      const { cursor, truncated } = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+      const encoded = encodeCursor(cursor);
+      // A second subscribe for the same key may have landed while this one waited on the challenge.
+      // Nothing awaits between this check and the insert, so it cannot land in between.
+      const raced = this.subRows().find((s) => s.id === id);
+      if (raced) return refresh(raced);
+      if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
+      this.ctx.storage.sql.exec(
+        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?)`,
+        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now,
+      );
+      await this.scheduleEvents();
+      const row = this.subRows().find((s) => s.id === id)!;
+      return { result: { resultType: "complete", id, refreshBefore, cursor: row.cursor, truncated } };
+    } catch (e) {
+      return rpcError(e);
+    }
+  }
+
+  async unsubscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
+    try {
+      if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
+      const name = parseName(params.name);
+      const args = parseArgs(params.arguments);
+      const url = parseCallbackUrl(((params.delivery ?? {}) as Record<string, unknown>).url);
+      const id = await subscriptionId(principal, url, name, args);
+      if (!this.subRows().some((s) => s.id === id)) throw new EventError(ERR.NotFound, "No such subscription", { kind: "subscription" });
+      this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", id);
+      return { result: { resultType: "complete" } };
+    } catch (e) {
+      return rpcError(e);
+    }
+  }
+
+  // Webhook subscriptions as the accounts page lists them. Never includes the secret.
+  listEventSubscriptions() {
+    return this.subRows().map((s) => ({ id: s.id, name: s.name, arguments: JSON.parse(s.args), url: s.url, refreshBefore: s.refresh_before ? new Date(s.refresh_before).toISOString() : null, pending: (JSON.parse(s.pending) as unknown[]).length, ...this.status(s) }));
+  }
+
+  private async scheduleEvents() {
+    if (!this.subRows().length) return;
+    const at = await this.ctx.storage.getAlarm();
+    if (at === null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+  }
+
+  async alarm() {
+    try {
+      await this.runEvents();
+    } finally {
+      if (this.subRows().length) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+    }
+  }
+
+  // One round: drop expired subscriptions, look for new mail, deliver what is pending in order.
+  // Every subscription shares one subrequest budget; what does not fit waits for the next round.
+  async runEvents(): Promise<void> {
+    const now = Date.now();
+    const owners = ownerEmails(this.env);
+    const budget: Budget = { left: subrequestBudget(this.env) - 2 };
+    const { TOKEN_KEY } = await this.live();
+    for (const s of this.subRows()) {
+      if (budget.left < 1) break;
+      try {
+        await this.runSubscription(s, now, owners, TOKEN_KEY, budget);
+      } catch (e) {
+        console.error("event subscription round failed", s.id, e instanceof Error ? e.message : e);
+      }
+    }
+  }
+
+  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget): Promise<void> {
+    const aad = `event-sub:${s.id}`;
+    const secrets = [fromB64((await decryptToken(tokenKey, { ciphertext: s.secret, iv: s.iv, keyVersion: s.key_version }, aad)).slice(6))];
+    if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
+      secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
+    }
+    const terminate = async (code: number, message: string) => {
+      budget.left -= 1;
+      await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }));
+      this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
+    };
+    if (s.refresh_before !== null && s.refresh_before < now) {
+      this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
+      return;
+    }
+    if (!owners.includes(s.principal)) return terminate(ERR.Forbidden, "Forbidden");
+    if (s.refresh_before === null && s.failed_since && now - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
+    const pending = JSON.parse(s.pending) as Pending[];
+    let next = s.next_cursor ?? s.cursor;
+    if (pending.length === 0) {
+      const name = s.name as EventName;
+      const args = JSON.parse(s.args) as EventArgs;
+      let rows: Row[];
+      try {
+        rows = this.eventAccounts(args, false);
+      } catch (e) {
+        // The named account was removed: this subscription can never deliver again.
+        if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
+        throw e;
+      }
+      const norm = this.normaliseCursor(name, rows, decodeCursor(next, name));
+      const got = await this.collectEvents(name, args, norm.cursor, 10, budget);
+      const after = encodeCursor(got.cursor);
+      if (norm.truncated || got.gap) pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0 });
+      // The cursor in each body is safe to persist: the position before this batch, and after it on the last event.
+      got.events.forEach((e, i) => pending.push({ wid: webhookId(), body: JSON.stringify({ ...e, cursor: i === got.events.length - 1 ? after : s.cursor }), attempts: 0 }));
+      next = after;
+    }
+    let outcome: "none" | "ok" | "fail" = "none";
+    let error: string | null = null;
+    while (pending.length && budget.left > 0) {
+      budget.left -= 1;
+      const p = pending[0];
+      const res = await deliver(s.url, secrets, s.id, p.wid, p.body);
+      if (res.ok || res.status === 410 || res.status === 413) {
+        pending.shift();
+        if (res.ok) outcome = "ok";
+        continue;
+      }
+      outcome = "fail";
+      error = res.error ?? "http_5xx";
+      p.attempts++;
+      if (p.attempts >= MAX_ATTEMPTS) pending.shift();
+      break;
+    }
+    // The cursor clients see stays at the last fully delivered batch until this one is done.
+    const cursor = pending.length ? s.cursor : next;
+    // Delivery status is written with SQL expressions, so a refresh that ran meanwhile is not overwritten.
+    const t = Date.now();
+    if (outcome === "ok") {
+      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_delivery_at = ?, last_error = NULL, failed_since = NULL, active = 1 WHERE id = ?", cursor, next, JSON.stringify(pending), t, s.id);
+    } else if (outcome === "fail") {
+      this.ctx.storage.sql.exec(
+        "UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = CASE WHEN COALESCE(failed_since, ?) < ? THEN 0 ELSE active END WHERE id = ?",
+        cursor, next, JSON.stringify(pending), error, t, t, t - 3_600_000, s.id,
+      );
+    } else {
+      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ? WHERE id = ?", cursor, next, JSON.stringify(pending), s.id);
+    }
+  }
+}
+
+type Address = { emailAddress?: { name?: string; address?: string } };
+type Pending = { wid: string; body: string; attempts: number };
+type SubRow = {
+  id: string;
+  principal: string;
+  url: string;
+  name: string;
+  args: string;
+  secret: string;
+  iv: string;
+  key_version: number;
+  refresh_before: number | null;
+  cursor: string;
+  // Where the next look for mail starts. `cursor` stays behind it while deliveries are pending.
+  next_cursor: string | null;
+  pending: string;
+  active: number;
+  last_delivery_at: number | null;
+  last_error: string | null;
+  failed_since: number | null;
+  created_at: number;
+  prev_secret: string | null;
+  prev_iv: string | null;
+  prev_key_version: number | null;
+  prev_until: number | null;
+};
+type Budget = { left: number };
+type Item = MailEvent["data"] & { t: number; id: string };
+export type RpcOut = { result: Record<string, unknown> } | { error: { code: number; message: string; data?: Record<string, unknown> } };
+
+function rpcError(e: unknown): RpcOut {
+  if (e instanceof EventError) return { error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } };
+  console.error("events failure", e instanceof Error ? e.message : e);
+  return { error: { code: -32603, message: "Internal error" } };
 }

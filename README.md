@@ -202,7 +202,7 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **Claude can't see a mailbox you just added.** Ask Claude to list your accounts. If it's missing, check the account shows as Working on the accounts page and press Check.
 
-**Can Postie tell Claude when new mail arrives?** Not yet, as Claude's apps don't show events a connector sends. [New mail and other events](docs/events.md) covers what works today, like a scheduled digest, and what it would take.
+**Can Postie tell an agent when new mail arrives?** Yes, with MCP events: `email.received` and `email.sent`, by poll or webhook. ChatGPT, the MCP Inspector and Postman can receive them today. Claude's apps can't yet, so in Claude use a scheduled digest. See [New mail and other events](docs/events.md).
 
 **I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
 
@@ -212,7 +212,7 @@ Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie/issues
 
 If there's something you'd like Postie to do, [ask for it here](https://github.com/darkiceinteractive/postie/issues/new?template=feature_request.yml). Say what you're trying to get done, not only the feature, as there may be a simpler way to get there. Add a thumbs-up reaction to an existing request rather than adding a new one, as that's how I'll decide what comes next.
 
-On the list already: telling Claude when new mail arrives (see [events](docs/events.md)), Calendar, and more mail providers. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
+On the list already: Calendar, and more mail providers. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Development
 

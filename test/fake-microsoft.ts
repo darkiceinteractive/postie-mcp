@@ -112,6 +112,8 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   const filter = url.searchParams.get("$filter") ?? "";
   const conv = /conversationId eq '([^']+)'/.exec(filter);
   if (conv) out = out.filter((m) => m.conversationId === conv[1]);
+  const since = /receivedDateTime ge (\S+)/.exec(filter);
+  if (since) out = out.filter((m) => m.receivedDateTime >= since[1]);
   const read = /isRead eq (true|false)/.exec(filter);
   if (read) out = out.filter((m) => m.isRead === (read[1] === "true"));
   const search = url.searchParams.get("$search");
@@ -121,8 +123,11 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
     // Real Graph left Deleted Items out of a mailbox-wide $search (seen 9 Dec 2026).
     if (!folder) out = out.filter((m) => m.parentFolderId !== FOLDER_IDS.deleteditems);
   }
-  if (url.searchParams.get("$orderby")) out.sort((a, b) => b.receivedDateTime.localeCompare(a.receivedDateTime));
+  const order = url.searchParams.get("$orderby");
+  if (order) out.sort((a, b) => (order.endsWith(" asc") ? a.receivedDateTime.localeCompare(b.receivedDateTime) : b.receivedDateTime.localeCompare(a.receivedDateTime)));
   const top = Number(url.searchParams.get("$top") ?? 10);
+  const skip = Number(url.searchParams.get("$skip") ?? 0);
+  out = out.slice(skip);
   return HttpResponse.json({ value: out.slice(0, top), ...(out.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
 }
 

@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { hubStub, ownerEmails, publicOrigin, type Env } from "./env";
+import { EVENTS_EXT, EVENT_TYPES } from "./events";
 import { TOOL_BY_NAME } from "./tools";
 
 const say = (text: string) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text } }] });
@@ -43,11 +44,14 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     }
     const hub = hubStub(env);
     const baseUrl = publicOrigin(env, request);
+    const events = await handleEvents(request, hub, email.toLowerCase());
+    if (events) return events;
     const handler = createMcpHandler(
       async () => {
         const server = new McpServer(
           { name: "postie", title: "Postie", version: "0.1.1", websiteUrl: `${baseUrl}/`, icons: [{ src: `${baseUrl}/icons/postie.svg`, mimeType: "image/svg+xml" }] },
           {
+            capabilities: { extensions: { [EVENTS_EXT]: {} } },
             instructions: `Postie gives access to every mail account the user has linked, Gmail and Microsoft, through this one connector. Call list_accounts to see them, and use account "all" to search every account at once. Accounts are added, removed and given permissions on the accounts page at ${baseUrl}/ and not in this chat. When the user wants to add another account, change what is allowed for an account, or fix one that needs signing in again, give them that link.`,
           },
         );
@@ -76,3 +80,44 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     return handler(request, env, ctx);
   },
 };
+
+// events/* requests are answered here: the SDK does not know them. Anything else goes on to the SDK.
+async function handleEvents(request: Request, hub: ReturnType<typeof hubStub>, principal: string): Promise<Response | null> {
+  if (request.method !== "POST") return null;
+  const headerMethod = request.headers.get("mcp-method");
+  if (headerMethod && !headerMethod.startsWith("events/")) return null;
+  // events/* bodies are small; a large body is a tool call and is left to the SDK unread.
+  if (Number(request.headers.get("content-length") ?? 0) > 65_536) return null;
+  let msg: { jsonrpc?: string; id?: string | number; method?: unknown; params?: Record<string, unknown> };
+  try {
+    msg = await request.clone().json();
+  } catch {
+    return null;
+  }
+  if (!msg || typeof msg.method !== "string" || !msg.method.startsWith("events/")) return null;
+  const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+  const reply = (body: Record<string, unknown>, status = 200) =>
+    new Response(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, ...body }), { status, headers: { "content-type": "application/json" } });
+  // The spec requires Mcp-Name on these requests. A wrong one is refused; a missing one is let
+  // through for clients that do not send it yet, as the body names the event anyway.
+  const nameHeader = request.headers.get("mcp-name");
+  if (nameHeader && msg.method !== "events/list" && nameHeader !== params.name) return reply({ error: { code: -32020, message: "Mcp-Name does not match params.name" } }, 400);
+  let out: { result: Record<string, unknown> } | { error: Record<string, unknown> };
+  switch (msg.method) {
+    case "events/list":
+      out = { result: { resultType: "complete", events: EVENT_TYPES } };
+      break;
+    case "events/poll":
+      out = await hub.pollEvents(params);
+      break;
+    case "events/subscribe":
+      out = await hub.subscribeEvents(principal, params);
+      break;
+    case "events/unsubscribe":
+      out = await hub.unsubscribeEvents(principal, params);
+      break;
+    default:
+      out = { error: { code: -32601, message: `Method not found: ${msg.method}` } };
+  }
+  return reply(out);
+}

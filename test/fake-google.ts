@@ -32,6 +32,7 @@ export function gmailMessage(m: MsgSpec) {
   return {
     id: m.id,
     threadId: m.threadId,
+    internalDate: String(Date.parse(m.date ?? "Mon, 23 Nov 2026 09:00:00 +0000")),
     labelIds: m.labels ?? ["INBOX"],
     snippet: m.body.slice(0, 40),
     payload: {
@@ -133,6 +134,19 @@ const handlers = [
     if (path === "threads" && request.method === "GET") {
       const max = Number(url.searchParams.get("maxResults") ?? 100);
       return HttpResponse.json({ threads: threads.slice(0, max).map((t) => ({ id: t[0].threadId })), ...(threads.length > max ? { nextPageToken: "next" } : {}) });
+    }
+    if (path === "messages" && request.method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      const label = /in:sent/.test(q) ? "SENT" : "INBOX";
+      const after = Number(/after:(\d+)/.exec(q)?.[1] ?? 0) * 1000;
+      const max = Number(url.searchParams.get("maxResults") ?? 100);
+      const hits = threads
+        .flat()
+        .filter((x) => x.labelIds.includes(label) && Number(x.internalDate) > after)
+        .sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
+      const offset = Number(url.searchParams.get("pageToken") ?? 0);
+      const page = hits.slice(offset, offset + max);
+      return HttpResponse.json({ messages: page.map((x) => ({ id: x.id, threadId: x.threadId })), ...(hits.length > offset + max ? { nextPageToken: String(offset + max) } : {}) });
     }
     let m = /^threads\/([^/]+)$/.exec(path);
     if (m) {
