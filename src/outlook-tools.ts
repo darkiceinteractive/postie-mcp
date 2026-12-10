@@ -429,8 +429,11 @@ export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: str
   if (!last) throw new ToolError("Thread has no messages to reply to.");
   // createReply honours Reply-To and sets In-Reply-To and References itself.
   const d = await g.request<GMsg>("POST", `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`, { body: { comment: a.body } });
-  const addrs = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter((x) => x && x.toLowerCase() !== self);
-  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: addrs(d.toRecipients), cc: addrs(d.ccRecipients) };
+  // Reply-all lists the user among the recipients, so they are left out, unless the thread is a note to self.
+  const all = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter(Boolean);
+  const to = all(d.toRecipients).filter((x) => x.toLowerCase() !== self);
+  const cc = all(d.ccRecipients).filter((x) => x.toLowerCase() !== self);
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: to.length || cc.length ? to : all(d.toRecipients), cc };
 }
 
 export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: string[]; body: string }) {

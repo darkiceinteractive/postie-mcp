@@ -386,6 +386,13 @@ describe("review follow-ups", () => {
     expect(graphCalls().some((c) => c.path === "messages/om2/createReply")).toBe(true);
   });
 
+  it("says a reply to a note to self goes to the owner, rather than to nobody", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = [msMessage({ id: "n1", conv: "note", from: "Pat <pat@contoso.test>", to: "pat@contoso.test", subject: "Note", body: "To self", folder: "inbox" })];
+    const r = await call("reply_draft", { account: "pat", thread_id: "note", body: "Done" });
+    expect(r.json.to).toEqual(["pat@contoso.test"]);
+  });
+
   it("refuses conversations longer than it can change in one go", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = Array.from({ length: 101 }, (_, i) => msMessage({ id: `l${i}`, conv: "long", from: "a@example.test", to: "pat@contoso.test", subject: "s", body: "b" }));
