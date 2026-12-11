@@ -2,13 +2,32 @@
 
 <p align="center"><img src="docs/images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from Gmail, Microsoft, iCloud, Yahoo, IMAP and POP pigeonholes into one inbox" width="800"></p>
 
-Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, or one command.
+Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, one command, or one prompt.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
+
+What the button does, after you sign in to Cloudflare and GitHub:
+
+1. Copies this repository into a new repository in your GitHub account. The copy is yours.
+2. Creates what Postie needs in your Cloudflare account: the Worker, a Durable Object that holds your linked accounts and their encrypted tokens, and a KV namespace for Claude's sign-ins to your server.
+3. Asks for one value, `SETUP_CODE`, a passphrase you make up.
+4. Builds and deploys the Worker to an address ending in `.workers.dev`, and sets up Cloudflare's builds so each change to your copy on GitHub redeploys it.
+
+It doesn't touch Google or Microsoft and links no mailbox. You do that next, on your new server's own page.
+
+Or run the installer, which does the same from your terminal without the GitHub copy:
 
 ```bash
 npx postie-mcp
 ```
+
+Or let a coding agent do it. Copy this prompt into Claude Code, Codex or another coding agent:
+
+```text
+Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme and follow it. If you can't fetch it, run `npx postie-mcp check` and follow each next_action it prints. Stop for anything I must do by hand, such as sign-ins and Google console clicks, and tell me exactly what to click. Ask me before you deploy. Never read or print the Google client secret.
+```
+
+The agent reads [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) and runs the installer one step at a time. It stops at every sign-in and console click and tells you what to click, shows you what it will deploy and waits for your yes, and never sees your Google client secret: you type that into your own terminal or your server's page. The link counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
 
 Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com or Microsoft 365 accounts as you like and choose what Claude may do in each one.
 
@@ -91,17 +110,7 @@ Run `npx postie-mcp` and follow it. It will:
 
 Run the same command again any time to update your copy. It keeps your settings and linked accounts.
 
-The steps that are yours: signing in to Cloudflare, the Google console clicks, signing in to each mailbox. The full walkthrough is in the [setup guide](site/guide.html).
-
-### Let a coding agent drive it
-
-Copy this prompt into Claude Code, Codex or another coding agent:
-
-```text
-Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme and follow it. If you can't fetch it, run `npx postie-mcp check` and follow each next_action it prints. Stop for anything I must do by hand, such as sign-ins and Google console clicks, and tell me exactly what to click. Ask me before you deploy. Never read or print the Google client secret.
-```
-
-The link serves [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) from this repository. It counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
+The steps that are yours: signing in to Cloudflare, the Google console clicks, signing in to each mailbox. The full walkthrough is in the [setup guide](site/guide.html). To have a coding agent run it for you, use the prompt at the top of this page.
 
 ## Add Microsoft mailboxes
 
