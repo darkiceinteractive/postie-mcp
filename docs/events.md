@@ -34,7 +34,7 @@ Push delivery (`events/stream`) isn't offered, because a Cloudflare Worker reque
 
 ## Clients without events: Claude, Claude Duet and others
 
-Claude on the web, Claude Desktop, Claude Code, Claude Duet and the Codex CLI don't receive events (checked 11 December 2026). For these, Postie has an ordinary tool that does the same job by asking: `check_new_mail`. Any client that can call tools can use it.
+Claude on the web, Claude Desktop, Claude Code, Claude Duet and the Codex CLI don't seem to receive events yet. That hasn't been confirmed for each of them. For a client without events, Postie has an ordinary tool that does the same job by asking: `check_new_mail`. Any client that can call tools can use it.
 
 - The first call returns no mail, only a cursor that marks now.
 - Each later call takes the cursor from the call before. It returns what arrived since, oldest first, each message once, and a new cursor. With `kind` set to `sent` it does the same for sent mail.
@@ -50,11 +50,11 @@ The limits:
 
 In a chat, ask "check for new mail", then ask again later in the same conversation.
 
-To run it on a timer in Claude Duet or Cowork:
+To try it on a timer in Claude Duet or Cowork (neither has been tried yet):
 
-1. Add Postie to Claude as a custom connector (see the [README](../README.md#connect-claude)). Claude Duet uses the connectors on your Claude account.
+1. Add Postie to Claude as a custom connector (see the [README](../README.md#connect-claude)). Claude Duet should pick up the connectors on your Claude account.
 2. In Claude Duet, ask for a routine: "Every hour, call check_new_mail in Postie with since_minutes 70 and tell me about any new mail. Only report, don't draft or change anything."
-3. In Cowork, make a scheduled task with the same instruction.
+3. In Cowork, a scheduled task with the same instruction should do the same.
 
 This hasn't been tested with background runs yet. If a run says Postie isn't available, ask in the chat instead.
 

@@ -49,6 +49,7 @@ const GROUPS = [
 const TOOLS = [
   ["list_accounts", "read", "List the linked Gmail accounts with alias, address, default flag and status."],
   ["search", "read", "Search threads with Gmail query syntax."],
+  ["check_new_mail", "read", "Check for mail that arrived, or was sent, since the last check."],
   ["get_thread", "read", "Read a thread."],
   ["get_attachment", "read", "Fetch an attachment."],
   ["list_labels", "read", "List labels for an account."],

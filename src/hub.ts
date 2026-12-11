@@ -7,6 +7,7 @@ import {
   EventError,
   MAX_ATTEMPTS,
   MAX_REPLAY_MS,
+  REPLAY_GRACE_MS,
   MAX_SUBSCRIPTIONS,
   OVERLAP_MS,
   POLL_MS,
@@ -709,7 +710,7 @@ export class Hub extends DurableObject<Env> {
       }
       // The floor sits a little before now, as the provider's clock and this one can differ by a second or two.
       if (!p) out.a[r.sub] = { w: now, s: [], f: now - 2000 };
-      else if (p.w < now - MAX_REPLAY_MS || p.w < floor) {
+      else if (p.w < now - MAX_REPLAY_MS - REPLAY_GRACE_MS || p.w < floor) {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
         out.a[r.sub] = { w, s: [], f: w };
         truncated = true;
@@ -722,7 +723,8 @@ export class Hub extends DurableObject<Env> {
   // `gap` means more mail sat in the window than could be listed, so some was skipped.
   private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean }> {
     const env = await this.live();
-    const since = pos.w - OVERLAP_MS;
+    // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
+    const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
     const seen = new Set(pos.s);
     const items: Item[] = [];
     let more = false;
@@ -761,8 +763,8 @@ export class Hub extends DurableObject<Env> {
     } else {
       const gm = this.clientFor(r, env);
       const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
-      // Gmail lists newest first, so read the window's pages (4, or fewer when many accounts share the
-      // budget) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
+      // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
+      // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
       // skipped, and the result says so (truncated).
       const ids: { id: string; threadId: string }[] = [];
       let pageToken: string | undefined;
@@ -821,7 +823,8 @@ export class Hub extends DurableObject<Env> {
       }
       if (s.value.more) hasMore = true;
       if (s.value.gap) gap = true;
-      next.a[r.sub] = { ...start.a[r.sub], s: s.value.items.filter((x) => seen.has(x.id)).map((x) => x.id) };
+      // Mail listed from before the start is kept as seen. Left unseen it would take the cap on every look.
+      next.a[r.sub] = { ...start.a[r.sub], s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
     });
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);
@@ -860,7 +863,8 @@ export class Hub extends DurableObject<Env> {
 
   // check_new_mail: the event poll as an ordinary tool, for clients that are not sent events.
   // It runs here and not in a handler per account because one cursor and one request budget cover
-  // every account, and the Gmail and Graph code is the poll's (newMailFor).
+  // every account, and the Gmail and Graph code is the poll's (newMailFor). The row's two handlers
+  // are never called; the `outlook` one is there so the gate lets Microsoft accounts through.
   private async checkNewMail(def: ToolDef, a: NewMailInput): Promise<CallResult> {
     const name: EventName = a.kind === "sent" ? "email.sent" : "email.received";
     const args: EventArgs = { account: a.account };
@@ -1029,7 +1033,8 @@ export class Hub extends DurableObject<Env> {
   }
 
   // One round: drop expired subscriptions, look for new mail, deliver what is pending in order.
-  // Every subscription shares one subrequest budget; what does not fit waits for the next round.
+  // Every subscription shares one subrequest budget. A later one looks with what is left, so with
+  // fewer pages and messages per account (eventShare); what does not fit at all waits for the next round.
   async runEvents(): Promise<void> {
     const now = Date.now();
     const owners = ownerEmails(this.env);
@@ -1155,11 +1160,13 @@ function rpcError(e: unknown): RpcOut {
 }
 
 // What one account may spend in a look for new mail: a token refresh, list pages, then one call per
-// new Gmail message. Many accounts make the share small, so fewer pages are listed. Null when the
-// share cannot cover one page and one message.
+// new Gmail message. A share of 6 or more gives 4 pages and the rest to messages. A smaller share
+// (many accounts, or a webhook round where earlier subscriptions spent the budget) gives 1 page, as
+// most looks need no more, so a gap is reported from 100 mails in the window instead of 400. Null
+// when the share cannot cover one page and one message.
 function eventShare(left: number, accounts: number): { pages: number; cap: number } | null {
   const share = Math.floor(left / Math.max(1, accounts));
   if (share < 3) return null;
-  const pages = Math.min(4, share - 2);
+  const pages = share < 6 ? 1 : 4;
   return { pages, cap: Math.min(10, share - 1 - pages) };
 }

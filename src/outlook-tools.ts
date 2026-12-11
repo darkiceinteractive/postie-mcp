@@ -493,8 +493,6 @@ export async function createFilter(ctx: ToolCtx, a: { from?: string; to?: string
   return { account: ctx.alias, filter_id: r.id };
 }
 
-// check_new_mail is answered by the hub for Gmail and Microsoft accounts alike (Hub.checkNewMail, and
-// newMailFor for the Graph calls). Its row in tools.ts still needs an `outlook` handler to pass the gate.
 export async function checkNewMail(): Promise<never> {
   throw new ToolError("check_new_mail is answered by the hub");
 }

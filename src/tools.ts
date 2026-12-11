@@ -242,8 +242,6 @@ export const TOOLS: ToolDef[] = [
       since_minutes: z.number().int().min(1).max(10_080).optional().describe("Only when there is no cursor to pass, as in a scheduled run that starts fresh: look back this many minutes instead of starting from now. Use a little more than the time between runs; mail near the edge can then show up twice."),
       max_results: z.number().int().min(1).max(50).default(25),
     }),
-    // One cursor and one request budget cover every account, so the hub answers this tool itself
-    // (Hub.checkNewMail) with the event poll's Gmail and Graph code. Neither handler is called.
     handler: async () => {
       throw new ToolError("check_new_mail is answered by the hub");
     },

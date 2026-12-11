@@ -11,6 +11,9 @@ export const POLL_MS = 60_000;
 export const OVERLAP_MS = 5 * 60_000;
 // Replay reaches back at most this far: an older cursor starts here instead, with truncated: true.
 export const MAX_REPLAY_MS = 7 * 86_400_000;
+// A position this far past the limit is still taken as it is. Without it a look-back of the full 7 days,
+// or a position just moved up to the limit, would be flagged as truncated again on the very next call.
+export const REPLAY_GRACE_MS = 3_600_000;
 // Seen ids kept per account in a cursor, enough for a burst of mail inside the overlap window.
 export const MAX_SEEN = 500;
 export const DEFAULT_TTL_MS = 86_400_000;
@@ -82,7 +85,7 @@ const PAYLOAD_SCHEMA = {
   properties: {
     account: { type: "string", description: "Short name of the Postie account" },
     accountEmail: { type: "string" },
-    messageId: { type: "string", description: "Pass to read_thread with threadId, or search, to read the message" },
+    messageId: { type: "string", description: "Pass to get_thread with threadId, or search, to read the message" },
     threadId: { type: "string" },
     from: { type: "string" },
     to: { type: "string" },
