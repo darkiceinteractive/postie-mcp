@@ -1,8 +1,13 @@
+// Google OAuth: the consent URL, token exchange, refresh and revoke, and reading who signed in from the id_token.
+// The base URLs can be overridden through env so the tests can use the fake Google (test/fake-google.ts).
+// google-link.ts runs the browser flow; TokenCache in gmail.ts calls refreshAccessToken.
+
 import type { Env } from "./env";
 
 export const DEFAULT_OAUTH_BASE = "https://oauth2.googleapis.com";
 export const DEFAULT_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 
+/** `code` is Google's error code (for example invalid_grant) or one of this file's own codes such as no_identity. */
 export class GoogleAuthError extends Error {
   constructor(
     message: string,
@@ -12,8 +17,10 @@ export class GoogleAuthError extends Error {
   }
 }
 
+/** Base URL of Google's token and revoke endpoints. Env can override it (tests); a trailing slash is removed. */
 export const oauthBase = (env: Env) => (env.GOOGLE_OAUTH_BASE || DEFAULT_OAUTH_BASE).replace(/\/$/, "");
 
+/** The fields of Google's token reply that Postie reads. refresh_token is not always present. */
 export interface TokenResponse {
   access_token: string;
   expires_in: number;
@@ -22,12 +29,14 @@ export interface TokenResponse {
   id_token?: string;
 }
 
+/** Builds the consent URL. The caller supplies redirect_uri, scope, state and the other parameters. */
 export function authUrl(env: Env, params: Record<string, string>): string {
   const url = new URL(env.GOOGLE_AUTH_URL || DEFAULT_AUTH_URL);
   url.search = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID ?? "", response_type: "code", ...params }).toString();
   return url.toString();
 }
 
+/** Posts to the token endpoint. A refusal throws GoogleAuthError carrying Google's error code. */
 async function tokenRequest(env: Env, form: Record<string, string>): Promise<TokenResponse> {
   const res = await fetch(`${oauthBase(env)}/token`, {
     method: "POST",
@@ -46,9 +55,11 @@ async function tokenRequest(env: Env, form: Record<string, string>): Promise<Tok
 export const exchangeCode = (env: Env, code: string, redirectUri: string) =>
   tokenRequest(env, { grant_type: "authorization_code", code, redirect_uri: redirectUri });
 
+/** A refused grant throws GoogleAuthError with code invalid_grant, which TokenCache turns into ReauthRequired. */
 export const refreshAccessToken = (env: Env, refreshToken: string) =>
   tokenRequest(env, { grant_type: "refresh_token", refresh_token: refreshToken });
 
+/** Best effort: returns false on any failure instead of throwing. */
 export async function revokeToken(env: Env, token: string): Promise<boolean> {
   try {
     const res = await fetch(`${oauthBase(env)}/revoke`, {
@@ -62,6 +73,7 @@ export async function revokeToken(env: Env, token: string): Promise<boolean> {
   }
 }
 
+/** Who signed in. `sub` is Google's stable user id; `email` is lowercased. */
 export interface Identity {
   sub: string;
   email: string;
@@ -69,6 +81,7 @@ export interface Identity {
 }
 
 // The id_token arrives straight from Google's token endpoint over TLS, so claims are checked, not the signature (OIDC Core 3.1.3.7).
+/** Returns the signed-in Google identity or throws GoogleAuthError (no_identity, bad_identity or unverified_email). */
 export function identityFromIdToken(env: Env, idToken: string | undefined): Identity {
   if (!idToken) throw new GoogleAuthError("no id_token returned", "no_identity");
   const part = idToken.split(".")[1];
@@ -85,6 +98,7 @@ export function identityFromIdToken(env: Env, idToken: string | undefined): Iden
   if (typeof claims.exp !== "number" || claims.exp * 1000 < Date.now()) throw new GoogleAuthError("id_token expired", "bad_identity");
   if (claims.email_verified !== true) throw new GoogleAuthError("email not verified", "unverified_email");
   if (typeof claims.sub !== "string" || typeof claims.email !== "string") throw new GoogleAuthError("missing identity", "no_identity");
+  // Only an https picture hosted on googleusercontent.com is kept; any other value is dropped.
   const picture = typeof claims.picture === "string" && /^https:\/\/[a-z0-9-]+\.googleusercontent\.com\//.test(claims.picture) ? claims.picture : undefined;
   return { sub: claims.sub, email: claims.email.toLowerCase(), ...(picture ? { picture } : {}) };
 }

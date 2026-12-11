@@ -1,3 +1,4 @@
+// The Worker entry. It gives handle() in core.ts the real fetch, clock and id generator, and the bundled copy of AI-AUTO-SETUP.md.
 import bundled from "../../AI-AUTO-SETUP.md";
 import { handle, type Ctx, type Env } from "./core";
 

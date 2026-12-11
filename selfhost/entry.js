@@ -46,6 +46,8 @@ function withBindings(env) {
 
 export default {
   fetch(request, env, ctx) {
+    // workerd accepts any Host header, so links, redirects and the Origin check must come from PUBLIC_URL, not the request.
+    if (!env.PUBLIC_URL) return new Response("Set PUBLIC_URL to this server's public HTTPS address, then restart.", { status: 503 });
     return worker.fetch(request, withBindings(env), ctx);
   },
 };

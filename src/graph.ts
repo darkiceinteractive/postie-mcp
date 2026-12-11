@@ -1,7 +1,12 @@
+// Thin Microsoft Graph client for the Outlook tools. request() handles the token, one refresh on 401, one wait on throttling, and errors.
+// It is the counterpart of GmailClient in gmail.ts and shares that file's TokenCache.
+// What to ask Graph for is decided in outlook-tools.ts.
+
 import type { Env } from "./env";
 import { type AccessToken, TokenCache } from "./gmail";
 import { graphBase } from "./microsoft";
 
+/** `status` is Graph's HTTP status. The tools check it, for example for a 404. */
 export class GraphError extends Error {
   constructor(
     readonly status: number,
@@ -13,6 +18,7 @@ export class GraphError extends Error {
 
 type Query = Record<string, string | number | undefined>;
 
+/** Graph folder ids for the well-known folders the tools use. A folder the mailbox lacks stays an empty string. */
 export interface Folders {
   inbox: string;
   archive: string;
@@ -22,8 +28,10 @@ export interface Folders {
   drafts: string;
 }
 
+/** The well-known folder names Graph accepts in place of an id. */
 export const FOLDER_NAMES = ["inbox", "archive", "junkemail", "deleteditems", "sentitems", "drafts"] as const;
 
+/** Graph requests for one account. See request() for the retry rules. */
 export class GraphClient {
   private used = false;
 
@@ -35,6 +43,7 @@ export class GraphClient {
     private retryOn401 = true,
   ) {}
 
+  // `textBody` asks for plain text bodies. `binary` returns the raw bytes and content type.
   // `path` is relative to /me unless it starts with "/" (then relative to /v1.0); "" is /me itself.
   async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean } = {}): Promise<T> {
     const url = new URL(`${graphBase(this.env)}/v1.0${path.startsWith("/") ? path : path ? `/me/${path}` : "/me"}`);
@@ -72,6 +81,7 @@ export class GraphClient {
         throw new GraphError(res.status, data?.error?.message ?? `Microsoft Graph ${res.status}`);
       }
       if (opts.binary) return { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() } as T;
+      // Actions such as send and delete answer 202 or 204 with no body.
       if (res.status === 202 || res.status === 204) return {} as T;
       return (await res.json().catch(() => ({}))) as T;
     }
@@ -89,6 +99,7 @@ export class GraphClient {
     }
     // A mailbox without an Archive folder (some older ones) still works; archive then falls back to the well-known name.
     const value: Folders = { inbox: "", archive: "", junkemail: "", deleteditems: "", sentitems: "", drafts: "", ...out };
+    // Only cached when the lookup worked, so a failed batch is tried again on the next call.
     if (value.inbox) this.folderCache.value = value;
     return value;
   }

@@ -1,3 +1,6 @@
+// One handler per JSON subcommand (check, deploy, google-steps, microsoft-steps, secrets, verify, doctor, connect).
+// Each handler returns [result, exitCode]; main.mjs prints the result as the one JSON object. next_action tells the agent or person what to do next.
+// No secret value may appear in a result. wizard.mjs reuses runChecks, deployPlan and connectInfo for the guided setup.
 import { normUrl, readInputs, collectSecretValues, clip } from "./validate.mjs";
 import { MIN_NODE, nodeVersionOk, nodeVersionMessage } from "../node-check.mjs";
 import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
@@ -6,15 +9,18 @@ import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES } from "./m
 import { applySecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 
+/** The KV binding the server keeps its OAuth data in. Deploy creates the namespace. */
 export const KV_BINDING = "OAUTH_KV";
 
 // One wording for the deploy plan and the deploy failure hint.
 export const KV_WORDING = `Deploy creates the ${KV_BINDING} KV namespace itself. If deploy fails naming that binding, re-run deploy; ` +
   `if it persists, run \`wrangler kv namespace create ${KV_BINDING}\` and add the id to wrangler.jsonc.`;
 
+// One check result. `fix` text is what the person is told when ok is false.
 const step = (name, ok, extra) => ({ name, ok, ...extra });
 const firstFix = (checks, fallback) => checks.find((c) => !c.ok)?.fix ?? fallback;
 
+/** Node, wrangler and Cloudflare login checks, as [{ name, ok, fix, ... }]. The login check is skipped when wrangler itself is missing. */
 export async function runChecks(ctx) {
   const checks = [];
   checks.push(step("node", nodeVersionOk(ctx.nodeVersion), { found: ctx.nodeVersion, required: MIN_NODE, fix: nodeVersionMessage(ctx.nodeVersion) }));
@@ -32,12 +38,14 @@ export async function runChecks(ctx) {
   return checks;
 }
 
+/** `check`: runs the checks and exits 1 if any failed. */
 export async function cmdCheck(ctx) {
   const checks = await runChecks(ctx);
   const bad = checks.some((c) => !c.ok);
   return [{ ok: !bad, checks, next_action: firstFix(checks, "Run deploy, then google-steps, then secrets") }, bad ? 1 : 0];
 }
 
+/** `google-steps`: console steps for the given URL. Step 1 is marked agent_with_approval and the rest human; a final step covers handing over the secrets. */
 export function cmdGoogleSteps(ctx, args) {
   const url = normUrl(args.url);
   const { redirects, domain, steps } = googleSteps(url);
@@ -50,6 +58,7 @@ export function cmdGoogleSteps(ctx, args) {
     next_action: "Person completes the human steps, then exports the three values and runs `secrets`" }, 0];
 }
 
+/** `microsoft-steps`: every step is for the person. The Microsoft app details go in on the accounts page, not through this CLI. */
 export function cmdMicrosoftSteps(ctx, args) {
   const url = normUrl(args.url);
   const { redirect, steps } = microsoftSteps(url);
@@ -63,15 +72,18 @@ export function cmdMicrosoftSteps(ctx, args) {
     next_action: "Person completes the steps, then adds Microsoft accounts on the accounts page" }, 0];
 }
 
+/** `secrets`: validates values from the environment and stdin, then sets them with applySecrets. */
 export async function cmdSecrets(ctx, args) {
   const supplied = readInputs(ctx.env, ctx.stdinText);
   return applySecrets(ctx, supplied, { rotate: Boolean(args["rotate-token-key"]) });
 }
 
+/** What deploy will run, as lines of text. Shown to the person before they approve. */
 export function deployPlan(ctx) {
   return [`wrangler deploy${ctx.nameFlag ? ` --name ${ctx.nameFlag}` : ""}  (from ${ctx.projectDir})`, KV_WORDING];
 }
 
+/** `deploy`: without --yes it only returns the plan and exits 1. With --yes it runs wrangler deploy and returns the workers.dev URL if one is printed. */
 export async function cmdDeploy(ctx, args) {
   const plan = deployPlan(ctx);
   if (!args.yes) {
@@ -91,6 +103,7 @@ export async function cmdDeploy(ctx, args) {
       : "URL not found in wrangler output; read it from the Cloudflare dashboard, then run google-steps and verify" }, 0];
 }
 
+/** `verify`: live checks of a running server. */
 export async function cmdVerify(ctx, args) {
   const url = normUrl(args.url);
   const checks = await verifyServer(url, { fetch: ctx.fetch, userAgent: ctx.userAgent });
@@ -98,6 +111,7 @@ export async function cmdVerify(ctx, args) {
   return [{ ok: !bad, url, checks, next_action: firstFix(checks, `Run connect --url ${url}`) }, bad ? 1 : 0];
 }
 
+/** `doctor`: `check` then `verify`, with the first failing step named in first_broken. */
 export async function cmdDoctor(ctx, args) {
   const url = normUrl(args.url);
   const chk = await runChecks(ctx);
@@ -108,6 +122,7 @@ export async function cmdDoctor(ctx, args) {
     next_action: first ? first[1].fix : "Everything passes. Run connect to add it to your clients" }, first ? 1 : 0];
 }
 
+/** How to add the server to each client. The guided setup also uses claude_code_args, to run the command for the person. */
 export function connectInfo(ctx, url) {
   const mcp = `${url}/mcp`;
   const name = ctx.workerName;
@@ -124,6 +139,7 @@ export function connectInfo(ctx, url) {
   };
 }
 
+/** `connect`: prints connectInfo without claude_code_args, which is only for the wizard. */
 export function cmdConnect(ctx, args) {
   const url = normUrl(args.url);
   const { claude_code_args, ...info } = connectInfo(ctx, url);
@@ -131,6 +147,7 @@ export function cmdConnect(ctx, args) {
     next_action: "Person adds the connector and signs in, then asks the agent to run list_accounts" }, 0];
 }
 
+/** Handlers by subcommand name. `setup` is not here: main.mjs runs the wizard for it. */
 export const COMMANDS = {
   check: cmdCheck, "google-steps": cmdGoogleSteps, "microsoft-steps": cmdMicrosoftSteps, secrets: cmdSecrets, deploy: cmdDeploy,
   verify: cmdVerify, doctor: cmdDoctor, connect: cmdConnect,

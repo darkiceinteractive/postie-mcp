@@ -1,3 +1,6 @@
+// Fake Google for tests: Google's sign-in and token endpoints and the Gmail API, answered by msw handlers with no network.
+// Tests set mailboxes and failures on `fake`, call fake.reset() between tests, and read fake.calls to see what the server sent.
+// The access token carries the mailbox address, which is how a handler finds the mailbox. Unmocked requests throw. All values are fake.
 import { HttpResponse, getResponse, http } from "msw";
 
 const enc = (s: string) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

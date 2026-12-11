@@ -1,3 +1,6 @@
+// The Hub: one Durable Object (see hubStub in env.ts) that holds Postie's own state in SQLite (MCP client sign-ins are in OAUTH_KV): linked accounts, sealed refresh tokens,
+// switches, the stored setup config and event subscriptions. mcp.ts and api.ts call it over RPC; tool handlers from tools.ts run inside it.
+// Rule: whether a tool may run is decided only here, in gate(), from the grant AND the switches. Never move that decision to a client or the page.
 import { DurableObject } from "cloudflare:workers";
 import { decryptToken, encryptToken, fromB64, randomToken, toB64 } from "./crypto";
 import { missingSecrets, ownerEmails, subrequestBudget, type Env } from "./env";
@@ -74,8 +77,10 @@ import {
   type ToolDef,
 } from "./tools";
 
+/** Account health: usable, missing a required permission (needs_scopes), or its grant is dead and it must be linked again (reauth_needed). */
 export type Status = "ok" | "needs_scopes" | "reauth_needed";
 
+/** An account as the page and tools see it: no tokens, with its group and tool switches filled in. */
 export interface AccountView {
   sub: string;
   email: string;
@@ -88,11 +93,13 @@ export interface AccountView {
   tools: Record<string, boolean>;
 }
 
+/** Outcome of a live check. `error` is set when the check could not finish; the status is then unchanged. */
 export interface CheckResult {
   status: Status;
   error?: string;
 }
 
+/** What callTool hands back to mcp.ts: JSON text on success, a plain message on failure. */
 export interface CallResult {
   ok: boolean;
   text: string;
@@ -118,6 +125,7 @@ type Row = {
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 const RESERVED_ALIASES = new Set(["all", "default"]);
 
+/** True if the Google scopes granted cover `required`. gmail.modify also covers gmail.readonly. */
 export function hasScope(granted: string[], required: string): boolean {
   if (granted.includes(required)) return true;
   return required === SCOPES.read && granted.includes(SCOPES.modify);
@@ -135,6 +143,7 @@ export const msScopeFor = (def: ToolDef): string | null => def.msScope ?? (def.s
 const baseScopesOk = (provider: Provider, scopes: string[]) =>
   provider === "microsoft" ? MS_BASE_SCOPES.every((s) => hasMsScope(scopes, s)) : BASE_SCOPES.every((s) => hasScope(scopes, s));
 
+/** Whether a Microsoft app is set up and where it came from. Carries the client id only, never the secret. */
 export interface MicrosoftState {
   configured: boolean;
   // Set from MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET, so the page cannot change it.
@@ -154,10 +163,11 @@ const fail = (text: string): CallResult => ({ ok: false, text });
 
 const SETUP_WINDOW_MS = 3600_000;
 const SETUP_MAX_FAILURES = 10;
-// Wrong codes are counted per caller address, so a stranger guessing cannot lock the owner out.
-// The total across all addresses is capped as well.
+// Wrong codes are counted per caller address. The total across all addresses is capped as well, against guessing
+// spread over many addresses; the cost is that a flood of wrong guesses can block setup for everyone for up to an hour.
 const SETUP_MAX_FAILURES_TOTAL = 100;
 
+/** The single Durable Object. The constructor creates missing tables and adds columns that older databases lack. */
 export class Hub extends DurableObject<Env> {
   private tokens = new Map<string, TokenCache>();
   private folders = new Map<string, { value?: Folders }>();
@@ -182,10 +192,12 @@ export class Hub extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       )`);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_config (id INTEGER PRIMARY KEY CHECK (id = 1), salt TEXT NOT NULL, iv TEXT NOT NULL, ciphertext TEXT NOT NULL)");
+    // setup_failures is the old table; setup_attempts replaced it and also records the caller address.
     ctx.storage.sql.exec("DROP TABLE IF EXISTS setup_failures");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_attempts (at INTEGER NOT NULL, ip TEXT NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS provider_config (provider TEXT PRIMARY KEY, client_id TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL)");
+    // Columns added after the first release, applied to databases created before them.
     const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
     if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
@@ -196,6 +208,7 @@ export class Hub extends DurableObject<Env> {
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_verified (principal TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (principal, url))");
   }
 
+  /** The sealed setup config row, or null. The Worker reads it too (setup.ts resolveEnv). */
   setupRow(): StoredRow | null {
     return this.ctx.storage.sql.exec<{ salt: string; iv: string; ciphertext: string }>("SELECT salt, iv, ciphertext FROM setup_config WHERE id = 1").toArray()[0] ?? null;
   }
@@ -208,6 +221,7 @@ export class Hub extends DurableObject<Env> {
     return resolved.env;
   }
 
+  /** Records that an owner has signed in. From then on the setup code alone cannot change a working setup (see saveSetup). */
   markClaimed(): void {
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO setup_meta (k, v) VALUES ('claimed', '1')");
   }
@@ -228,6 +242,7 @@ export class Hub extends DurableObject<Env> {
     // Counted before the first await, so a burst of parallel guesses cannot all pass the check above.
     const attempt = sql.exec<{ id: number }>("INSERT INTO setup_attempts (at, ip) VALUES (?, ?) RETURNING rowid AS id", now, ip).one().id;
     if (!(await sameSecret(input.code, code))) return { error: "bad_code", status: 403 };
+    // A correct code removes its own attempt, so only wrong guesses count towards the limits.
     sql.exec("DELETE FROM setup_attempts WHERE rowid = ?", attempt);
     // Once an owner has signed in, the code alone may not change a working setup. A setup nobody
     // can sign in to (for example after SETUP_CODE changed) is open to the code holder again.
@@ -236,6 +251,8 @@ export class Hub extends DurableObject<Env> {
     if ("error" in checked) return { error: checked.error, status: 400 };
     const row = this.setupRow();
     const stored = row ? await decryptConfig(code, row) : null;
+    // With no TOKEN_KEY in env, one is generated once and kept inside the sealed config. If the stored row cannot be
+    // opened (for example SETUP_CODE changed), a new key is made and everything sealed with the old one is lost.
     let tokenKey: string | undefined;
     let rekeyed = false;
     if (!this.env.TOKEN_KEY) {
@@ -251,6 +268,8 @@ export class Hub extends DurableObject<Env> {
     if (rekeyed) {
       this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed'");
       this.ctx.storage.sql.exec("DELETE FROM provider_config");
+      // Webhook signing secrets were sealed with the old key too, so those subscriptions cannot sign; clients subscribe again.
+      this.ctx.storage.sql.exec("DELETE FROM event_subs");
     }
     this.config = null;
     this.tokens.clear();
@@ -357,6 +376,7 @@ export class Hub extends DurableObject<Env> {
     return this.rows().map((r) => this.view(r));
   }
 
+  /** Creates or updates an account by its provider `sub`. A new account needs a refresh token (throws without one); an existing one keeps its stored token if none is given. */
   async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string }): Promise<AccountView> {
     const existing = this.row(input.sub);
     const provider: Provider = input.provider ?? "google";
@@ -410,6 +430,7 @@ export class Hub extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE accounts SET is_default = (sub = ?)", sub);
   }
 
+  /** Turns a whole group or one tool on or off for an account. Throws for an unknown account, group or tool. Takes effect through gate(). */
   setSwitch(sub: string, target: { group: Group } | { tool: string }, on: boolean): AccountView {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
@@ -425,6 +446,7 @@ export class Hub extends DurableObject<Env> {
     return this.view(this.row(sub)!);
   }
 
+  /** Deletes an account and its cached photo. `revoked` is whether Google accepted the token revocation; it is always false for Microsoft. If the default was removed, the first alias takes over. */
   async removeAccount(sub: string): Promise<{ revoked: boolean }> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
@@ -446,6 +468,7 @@ export class Hub extends DurableObject<Env> {
     return { revoked };
   }
 
+  /** Tool names mcp.ts registers: those at least one account allows. This only shapes what clients see; callTool checks gate() again on every call. */
   listEnabledTools(): string[] {
     const accounts = this.listAccounts();
     return TOOLS.filter((t) => (t.noAccount ? accounts.length === 0 || accounts.some((a) => this.toolOn(a, t)) : accounts.some((a) => this.gate(a, t) === null))).map((t) => t.name);
@@ -512,10 +535,12 @@ export class Hub extends DurableObject<Env> {
   }
 
   private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
+    // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
     const reason = this.gate(this.view(r), def);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
     const env = await this.live();
     const ms = r.provider === "microsoft";
+    // A Microsoft account gets a Gmail client that throws if a handler touches it.
     const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
     const ctx: ToolCtx = {
       gmail: ms ? none : this.clientFor(r, env, retryOn401),
@@ -537,6 +562,7 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
+  /** Entry point for every tool call from mcp.ts. Failures come back as { ok: false } with a message, not as exceptions. */
   async callTool(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
     const def = TOOL_BY_NAME.get(name);
     if (!def) return fail(`Unknown tool: ${name}`);
@@ -571,7 +597,6 @@ export class Hub extends DurableObject<Env> {
     return "Unexpected error";
   }
 
-  // Reports only whether Google still accepts the stored grant; never returns mailbox data.
   // The account's own picture, fetched once and kept: a week when there is one, a day when there is none.
   async accountPhoto(sub: string): Promise<{ type: string; bytes: ArrayBuffer } | null> {
     const r = this.row(sub);
@@ -587,6 +612,7 @@ export class Hub extends DurableObject<Env> {
           .request<{ type: string; bytes: ArrayBuffer }>("GET", "photos/96x96/$value", { binary: true })
           .catch((e) => (e instanceof GraphError && e.status !== 401 ? g.request<{ type: string; bytes: ArrayBuffer }>("GET", "photo/$value", { binary: true }) : Promise.reject(e)));
       } else if (r.photo_url) {
+        // Google picture URLs end in a size suffix; swap it for 96 pixels square.
         const res = await fetch(r.photo_url.replace(/=s\d+(-c)?$/, "") + "=s96-c");
         if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
         else await res.body?.cancel();
@@ -595,6 +621,7 @@ export class Hub extends DurableObject<Env> {
       if (e instanceof ReauthRequired) return null;
       photo = null;
     }
+    // Only small raster images are kept; anything else is stored as "no photo".
     if (photo && (!/^image\/(jpeg|png|gif|webp)$/.test(photo.type) || photo.bytes.byteLength > 256_000)) photo = null;
     this.ctx.storage.sql.exec(
       "INSERT INTO photos (sub, type, data, fetched_at) VALUES (?,?,?,?) ON CONFLICT(sub) DO UPDATE SET type = excluded.type, data = excluded.data, fetched_at = excluded.fetched_at",
@@ -603,6 +630,7 @@ export class Hub extends DurableObject<Env> {
     return photo;
   }
 
+  /** Asks the provider whether the stored grant still works. Concurrent checks of one account share a single request. Returns null for an unknown account, and never returns mailbox data. */
   async checkAccount(sub: string): Promise<CheckResult | null> {
     if (!this.row(sub)) return null;
     const running = this.checks.get(sub);
@@ -630,6 +658,7 @@ export class Hub extends DurableObject<Env> {
         : r.provider === "microsoft" ? "Could not reach Microsoft" : "Could not reach Google";
       return { status: this.row(sub)?.status ?? r.status, error };
     }
+    // The request worked, so a reauth_needed account is usable again; its status is recomputed from the granted scopes.
     const cur = this.row(sub) ?? r;
     if (cur.status === "reauth_needed") {
       const status: Status = baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
@@ -639,6 +668,7 @@ export class Hub extends DurableObject<Env> {
     return { status: cur.status };
   }
 
+  // Runs a tool on every allowed account for account "all". Accounts that fail gate() or exceed MAX_FAN_OUT are listed in `errors`, not hidden.
   private async fanOut(def: ToolDef, input: unknown, baseUrl: string) {
     const results: unknown[] = [];
     const errors: { account: string; error: string }[] = [];
@@ -660,6 +690,7 @@ export class Hub extends DurableObject<Env> {
         args = { ...(input as object), max_results: cap };
       }
     }
+    // A 401 retry costs another subrequest, so it is off for budgeted tools.
     const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, !def.budgeted)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
@@ -791,6 +822,8 @@ export class Hub extends DurableObject<Env> {
     return { items, more, gap };
   }
 
+  // One look for new mail across the covered accounts. Returns events oldest first and the cursor to continue from.
+  // `hasMore` means more mail is waiting than maxEvents or the per-account cap allowed; `gap` means too much mail sat in the window to list it all.
   private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget) {
     const rows = this.eventAccounts(args, false).filter((r) => start.a[r.sub]);
     const next: Cursor = { v: 1, n: name, a: { ...start.a } };
@@ -824,6 +857,7 @@ export class Hub extends DurableObject<Env> {
     const events: MailEvent[] = [];
     for (const { r, item } of taken) {
       const p = next.a[r.sub];
+      // The position moves past every message taken, matched by the filters or not, so a filter does not bring the same mail back.
       p.w = Math.max(p.w, item.t);
       p.s.push(item.id);
       const { t, id, ...data } = item;
@@ -837,6 +871,7 @@ export class Hub extends DurableObject<Env> {
     return { events, cursor: next, hasMore, gap };
   }
 
+  /** Handles events/poll. With no cursor it returns only a starting cursor and no events; later calls return what arrived since. */
   async pollEvents(params: Record<string, unknown>): Promise<RpcOut> {
     try {
       const name = parseName(params.name);
@@ -861,6 +896,7 @@ export class Hub extends DurableObject<Env> {
     return { active: s.active === 1, lastDeliveryAt: s.last_delivery_at ? new Date(s.last_delivery_at).toISOString() : null, lastError: s.last_error, ...(s.failed_since ? { failedSince: new Date(s.failed_since).toISOString() } : {}) };
   }
 
+  /** Handles events/subscribe for webhook delivery. The same principal, URL, event and arguments always map to one subscription, so repeating the call refreshes it. */
   async subscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
@@ -878,6 +914,7 @@ export class Hub extends DurableObject<Env> {
       const refreshAt = refreshBefore ? Date.parse(refreshBefore) : null;
       const { TOKEN_KEY } = await this.live();
       const aad = `event-sub:${id}`;
+      // The signing secret is stored sealed, with the subscription id as additional data, like the account tokens.
       const sealed = await encryptToken(TOKEN_KEY, secret, aad);
       const refresh = async (existing: SubRow): Promise<RpcOut> => {
         // A new secret rotates: the old one keeps signing for a short grace window.
@@ -898,6 +935,7 @@ export class Hub extends DurableObject<Env> {
       const existing = this.subRows().find((s) => s.id === id);
       if (existing) return refresh(existing);
       if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
+      // A callback URL is verified once per principal: it must echo a random challenge, delivered signed with the new secret, before mail events go to it.
       const verified = this.ctx.storage.sql.exec("SELECT 1 FROM event_verified WHERE principal = ? AND url = ?", principal.toLowerCase(), url).toArray().length > 0;
       if (!verified) {
         const challenge = randomToken(24);
@@ -932,6 +970,7 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
+  /** Handles events/unsubscribe. Deleting the row also drops any deliveries still pending for it. */
   async unsubscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
@@ -958,6 +997,7 @@ export class Hub extends DurableObject<Env> {
     if (at === null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
   }
 
+  /** Durable Object alarm: runs one round, then sets the next alarm while any subscription remains, even if the round threw. */
   async alarm() {
     try {
       await this.runEvents();
@@ -985,6 +1025,7 @@ export class Hub extends DurableObject<Env> {
 
   private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget): Promise<void> {
     const aad = `event-sub:${s.id}`;
+    // The stored secret keeps its whsec_ prefix, which slice(6) drops before decoding. The previous secret signs too while its grace window is open.
     const secrets = [fromB64((await decryptToken(tokenKey, { ciphertext: s.secret, iv: s.iv, keyVersion: s.key_version }, aad)).slice(6))];
     if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
       secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
@@ -998,6 +1039,7 @@ export class Hub extends DurableObject<Env> {
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
       return;
     }
+    // The owner list is checked every round, so removing an address from OWNER_EMAILS ends its subscriptions.
     if (!owners.includes(s.principal)) return terminate(ERR.Forbidden, "Forbidden");
     if (s.refresh_before === null && s.failed_since && now - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
     const pending = JSON.parse(s.pending) as Pending[];
@@ -1023,6 +1065,7 @@ export class Hub extends DurableObject<Env> {
     }
     let outcome: "none" | "ok" | "fail" = "none";
     let error: string | null = null;
+    // Deliver in order and stop at the first failure. A 410 or 413 drops the message; other failures retry next round, up to MAX_ATTEMPTS.
     while (pending.length && budget.left > 0) {
       budget.left -= 1;
       const p = pending[0];
@@ -1081,10 +1124,13 @@ type SubRow = {
   prev_key_version: number | null;
   prev_until: number | null;
 };
+// Subrequests still available in this round (see subrequestBudget in env.ts). Each step subtracts what it spends.
 type Budget = { left: number };
 type Item = MailEvent["data"] & { t: number; id: string };
+/** JSON-RPC result or error returned to mcp.ts for events/* calls. */
 export type RpcOut = { result: Record<string, unknown> } | { error: { code: number; message: string; data?: Record<string, unknown> } };
 
+// EventError keeps its own code; anything else is logged and sent as a generic internal error.
 function rpcError(e: unknown): RpcOut {
   if (e instanceof EventError) return { error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } };
   console.error("events failure", e instanceof Error ? e.message : e);

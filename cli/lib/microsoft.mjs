@@ -1,7 +1,11 @@
+// The Microsoft Entra part of setup: the Graph permissions and the portal steps for a server URL.
+// Used by `microsoft-steps`. The client ID and secret are entered on the accounts page, never through the CLI.
 // Keep in step with MS_LINK_SCOPES in src/microsoft-link.ts.
 export const MICROSOFT_SCOPES = ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"];
+/** Asked for only when the person ticks the Settings option on the accounts page. */
 export const MICROSOFT_OPTIONAL_SCOPES = ["MailboxSettings.ReadWrite"];
 
+/** Portal steps and the redirect URI for a server at `url`. */
 export function microsoftSteps(url) {
   const redirect = `${url}/microsoft/callback`;
   const steps = [

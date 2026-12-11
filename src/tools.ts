@@ -1,3 +1,7 @@
+// The tool catalogue. Every tool is one row in TOOLS: its Gmail handler here, and its Microsoft Graph version as the row's `outlook` handler (outlook-tools.ts).
+// Whether a tool may run is decided in hub.ts from the row's group and scope and the per-account switches, never here and never by the client.
+// A row with no `outlook` handler is refused for Microsoft accounts. Message bodies and attachment text go through untrusted(); subjects, senders and snippets do not.
+
 import { z } from "zod";
 import { fromB64, toB64 } from "./crypto";
 import type { GmailClient } from "./gmail";
@@ -7,6 +11,7 @@ import * as outlook from "./outlook-tools";
 import { buildMessage, toRaw } from "./mime";
 import { MAX_ATTACHMENT_BYTES, ToolError, bareAddress, splitAddresses, untrusted } from "./tool-common";
 
+/** Gmail OAuth scopes. Each tool row names the one it needs. */
 export const SCOPES = {
   read: "https://www.googleapis.com/auth/gmail.readonly",
   modify: "https://www.googleapis.com/auth/gmail.modify",
@@ -14,10 +19,13 @@ export const SCOPES = {
   settings: "https://www.googleapis.com/auth/gmail.settings.basic",
 } as const;
 
+/** Scopes requested on every Google link. SCOPES.settings is added only when the owner asks for it. */
 export const BASE_SCOPES: string[] = [SCOPES.read, SCOPES.modify, SCOPES.compose];
 
+/** The tool groups. The owner switches them on or off per account. GROUPS gives the starting state. */
 export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts";
 
+/** `label` is shown on the account page. `defaultOn` is the starting switch: Send and Settings start off. */
 export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   read: { label: "Read", defaultOn: true },
   organise: { label: "Organise", defaultOn: true },
@@ -27,6 +35,7 @@ export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   accounts: { label: "Accounts", defaultOn: true },
 };
 
+/** The most accounts one call with account "all" will run against. */
 export const MAX_FAN_OUT = 10;
 export { MAX_ATTACHMENT_BYTES, ToolError, untrusted };
 
@@ -40,6 +49,10 @@ export interface AccountSummary {
   status: string;
 }
 
+/**
+ * What a handler receives for one account. For a Microsoft account `gmail` is a stand-in that throws, and `graph` is set;
+ * for a Google account `graph` is unset.
+ */
 export interface ToolCtx {
   gmail: GmailClient;
   // Set for Microsoft accounts only.
@@ -51,6 +64,10 @@ export interface ToolCtx {
   baseUrl: string;
 }
 
+/**
+ * One tool. `group`, `scope` and `msScope` feed the gate in hub.ts. `noAccount` tools take no account argument.
+ * `allowAll` tools accept account "all". `readOnly` and `destructive` become hints for the client (mcp.ts).
+ */
 export interface ToolDef {
   name: string;
   title: string;
@@ -71,6 +88,7 @@ export interface ToolDef {
   destructive?: boolean;
 }
 
+// Typed wrapper types: tool() infers the arguments from `input`, so handlers are checked, then widens the row to ToolDef.
 type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "input" | "outlook"> & {
   input: S;
   handler: (ctx: ToolCtx, args: z.infer<S>) => Promise<unknown>;
@@ -86,6 +104,7 @@ const mailId = (what: string, max = 512) => z.string().regex(new RegExp(`^[A-Za-
 const threadId = mailId("Thread id (a Gmail thread id or an Outlook conversation id)");
 const messageId = mailId("Message id");
 const draftId = mailId("Draft id");
+const htmlBody = z.string().min(1).optional().describe("Optional HTML version of the body, for tables, headings or links. Gmail drafts keep body as the plain-text part. Outlook drafts keep only the HTML and ignore body, which is still required.");
 // Some clients send an array argument as a string: a JSON array or a comma-separated list.
 // Anything that still does not parse falls through to the array check and is rejected there.
 function listFromString(v: unknown): unknown {
@@ -118,6 +137,7 @@ function walk(part: Part | undefined, fn: (p: Part) => void) {
   for (const child of part.parts ?? []) walk(child, fn);
 }
 
+/** Rough HTML to text for the fallback when a message has no text/plain part. It strips tags and decodes a few entities only. */
 function htmlToText(html: string): string {
   return html
     .replace(/<(style|script)[\s\S]*?<\/\1>/gi, "")
@@ -133,6 +153,7 @@ function htmlToText(html: string): string {
     .trim();
 }
 
+/** The plain text of a Gmail message: the first text/plain part, else the first text/html part as text. Attachment parts are skipped. */
 export function bodyText(m: Msg): string {
   let plain = "";
   let html = "";
@@ -154,8 +175,10 @@ function attachments(m: Msg) {
   return out;
 }
 
+// Gmail's built in label ids. They are passed through as they are; any other name is looked up.
 const SYSTEM_LABELS = new Set(["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH", "SENT", "DRAFT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"]);
 
+/** Turns label names or ids into ids, ignoring case. An unknown name throws ToolError; it does not create the label. */
 async function resolveLabelIds(gmail: GmailClient, names: string[]): Promise<string[]> {
   if (names.every((n) => SYSTEM_LABELS.has(n))) return names;
   const { labels = [] } = await gmail.listLabels();
@@ -167,15 +190,18 @@ async function resolveLabelIds(gmail: GmailClient, names: string[]): Promise<str
   });
 }
 
+// Each adds its prefix only when the subject does not already start with one.
 const reSubject = (s: string) => (/^re:/i.test(s) ? s : `Re: ${s}`);
 const fwdSubject = (s: string) => (/^fwd?:/i.test(s) ? s : `Fwd: ${s}`);
 
+/** Archive, read and star are all label changes on the whole thread: remove INBOX, remove UNREAD, add STARRED. */
 async function organise(ctx: ToolCtx, id: string, add: string[], remove: string[]) {
   await ctx.gmail.modifyThread(id, add, remove);
   return { account: ctx.alias, thread_id: id, added: add, removed: remove };
 }
 
 export const TOOLS: ToolDef[] = [
+  // Read: list_accounts needs no account and no scope. The others fetch mail and never change it.
   tool({
     name: "list_accounts",
     title: "List accounts",
@@ -204,6 +230,7 @@ export const TOOLS: ToolDef[] = [
       include_spam_trash: z.boolean().default(false).describe("Also search Spam and Trash, which are left out by default"),
     }),
     handler: async (ctx, a) => {
+      // One list call, then one metadata call per thread. That cost is why the tool is `budgeted`: with account "all" hub.ts lowers max_results.
       const { threads = [], nextPageToken } = await ctx.gmail.searchThreads(a.query, a.max_results, a.include_spam_trash);
       const items = await Promise.all(
         threads.map(async (t) => {
@@ -268,6 +295,7 @@ export const TOOLS: ToolDef[] = [
     input: z.object({ account, message_id: messageId, attachment_id: mailId("Attachment id", 4096), as_text: z.boolean().default(false) }),
     handler: async (ctx, a) => {
       const att = (await ctx.gmail.getAttachment(a.message_id, a.attachment_id)) as { size?: number; data?: string };
+      // The size Gmail reports is checked first, then the decoded bytes, in case the two differ.
       const size = att.size ?? 0;
       if (size > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is ${size} bytes, over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
       const bytes = fromB64(att.data ?? "");
@@ -293,6 +321,7 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  // Organise: label changes on a whole thread. Outlook does the same with folder moves, flags and categories.
   tool({
     name: "archive",
     outlook: outlook.archive,
@@ -375,6 +404,7 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  // Draft: mail is only ever written as a draft. Sending is a separate group.
   tool({
     name: "create_draft",
     outlook: outlook.createDraft,
@@ -382,9 +412,9 @@ export const TOOLS: ToolDef[] = [
     group: "draft",
     scope: SCOPES.compose,
     description: "Create a draft. It is not sent; the owner reviews it in Gmail or Outlook.",
-    input: z.object({ account, to: addresses(1), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string(), body: z.string(), from: z.string().optional().describe("Send-as address, if not the account itself") }),
+    input: z.object({ account, to: addresses(1), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string(), body: z.string(), html_body: htmlBody, from: z.string().optional().describe("Send-as address, if not the account itself") }),
     handler: async (ctx, a) => {
-      const d = (await ctx.gmail.createDraft(toRaw(buildMessage({ from: a.from, to: a.to, cc: a.cc, bcc: a.bcc, subject: a.subject, body: a.body })))) as { id: string; message?: { id: string; threadId: string } };
+      const d = (await ctx.gmail.createDraft(toRaw(buildMessage({ from: a.from, to: a.to, cc: a.cc, bcc: a.bcc, subject: a.subject, body: a.body, html: a.html_body })))) as { id: string; message?: { id: string; threadId: string } };
       return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId };
     },
   }),
@@ -395,7 +425,7 @@ export const TOOLS: ToolDef[] = [
     group: "draft",
     scope: SCOPES.compose,
     description: "Create a reply draft in an existing thread, keeping In-Reply-To and References. Set reply_all to include other recipients.",
-    input: z.object({ account, thread_id: threadId, body: z.string(), reply_all: z.boolean().default(false) }),
+    input: z.object({ account, thread_id: threadId, body: z.string(), html_body: htmlBody, reply_all: z.boolean().default(false) }),
     handler: async (ctx, a) => {
       const t = (await ctx.gmail.getThread(a.thread_id, "metadata")) as { messages?: Msg[] };
       const msgs = (t.messages ?? []).filter((m) => !m.labelIds?.includes("DRAFT"));
@@ -403,12 +433,14 @@ export const TOOLS: ToolDef[] = [
       if (!last) throw new ToolError("Thread has no messages to reply to.");
       const self = ctx.email.toLowerCase();
       const fromSelf = bareAddress(header(last, "From")).toLowerCase() === self;
+      // Reply to the sender (Reply-To if set). If the latest message is the owner's own, reply to its recipients instead.
+      // Reply-all adds the other To and Cc addresses, minus the owner and the primary recipients.
       const primary = (fromSelf ? splitAddresses(header(last, "To")) : splitAddresses(header(last, "Reply-To") || header(last, "From"))).map(bareAddress);
       const others = a.reply_all ? [...(fromSelf ? [] : splitAddresses(header(last, "To"))), ...splitAddresses(header(last, "Cc"))].map(bareAddress) : [];
       const cc = [...new Set(others)].filter((x) => x.toLowerCase() !== self && !primary.includes(x));
       const messageId = header(last, "Message-ID");
       const refs = [header(last, "References"), messageId].filter(Boolean).join(" ");
-      const raw = toRaw(buildMessage({ to: primary, cc, subject: reSubject(header(msgs[0], "Subject")), inReplyTo: messageId || undefined, references: refs || undefined, body: a.body }));
+      const raw = toRaw(buildMessage({ to: primary, cc, subject: reSubject(header(msgs[0], "Subject")), inReplyTo: messageId || undefined, references: refs || undefined, body: a.body, html: a.html_body }));
       const d = (await ctx.gmail.createDraft(raw, a.thread_id)) as { id: string; message?: { threadId: string } };
       return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId ?? a.thread_id, to: primary, cc };
     },
@@ -423,6 +455,7 @@ export const TOOLS: ToolDef[] = [
     input: z.object({ account, message_id: messageId, to: addresses(1), body: z.string().default("") }),
     handler: async (ctx, a) => {
       const m = (await ctx.gmail.getMessage(a.message_id)) as Msg;
+      // The original is quoted into a new message, so a forward starts a new thread and carries no attachments.
       const quoted = [
         "---------- Forwarded message ---------",
         `From: ${header(m, "From")}`,
@@ -444,8 +477,9 @@ export const TOOLS: ToolDef[] = [
     group: "draft",
     scope: SCOPES.compose,
     description: "Replace a draft's body, and optionally its recipients or subject. Omitted fields keep their current value; reply headers are preserved.",
-    input: z.object({ account, draft_id: draftId, body: z.string(), to: addresses().optional(), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string().optional() }),
+    input: z.object({ account, draft_id: draftId, body: z.string(), html_body: htmlBody, to: addresses().optional(), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string().optional() }),
     handler: async (ctx, a) => {
+      // Gmail has no partial draft update. The draft is rebuilt from its current headers plus the changes, then replaced.
       const cur = (await ctx.gmail.getDraft(a.draft_id, "metadata")) as { message?: Msg };
       const m = cur.message;
       if (!m) throw new ToolError("Draft not found.");
@@ -458,6 +492,7 @@ export const TOOLS: ToolDef[] = [
         inReplyTo: header(m, "In-Reply-To") || undefined,
         references: header(m, "References") || undefined,
         body: a.body,
+        html: a.html_body,
       }));
       const d = (await ctx.gmail.updateDraft(a.draft_id, raw, m.threadId)) as { id: string };
       return { account: ctx.alias, draft_id: d.id, thread_id: m.threadId };
@@ -478,6 +513,7 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  // Send: the only way mail leaves, and only for an existing draft. Off by default; the owner switches it on per account.
   tool({
     name: "send_draft",
     outlook: outlook.sendDraft,
@@ -494,6 +530,7 @@ export const TOOLS: ToolDef[] = [
     },
   }),
 
+  // Settings: Gmail filters, which become Outlook inbox rules for a Microsoft account. Off by default.
   tool({
     name: "list_filters",
     outlook: outlook.listFilters,
@@ -527,6 +564,7 @@ export const TOOLS: ToolDef[] = [
       const criteria = Object.fromEntries(Object.entries({ from: a.from, to: a.to, subject: a.subject, query: a.query }).filter(([, v]) => v));
       if (!Object.keys(criteria).length) throw new ToolError("Give at least one of from, to, subject, query.");
       const addLabelIds = a.add_label ? await resolveLabelIds(ctx.gmail, [a.add_label]) : [];
+      // Gmail filters act by labels: archive removes INBOX and mark_read removes UNREAD.
       const removeLabelIds = [...(a.archive ? ["INBOX"] : []), ...(a.mark_read ? ["UNREAD"] : [])];
       const f = (await ctx.gmail.createFilter({ criteria, action: { addLabelIds, removeLabelIds } })) as { id: string };
       return { account: ctx.alias, filter_id: f.id };
@@ -543,6 +581,7 @@ export const TOOLS: ToolDef[] = [
     handler: async (ctx) => ({ account: ctx.alias, ...((await ctx.gmail.listSendAs()) as object) }),
   }),
 
+  // Accounts: needs no mailbox. It only gives the link where the owner adds an account.
   tool({
     name: "add_account",
     title: "Add account link",

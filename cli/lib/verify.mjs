@@ -1,5 +1,9 @@
+// Live checks of a deployed server, used by `verify`, `doctor` and the last step of the guided setup.
+// It holds no credentials: it sends one unauthenticated MCP request and a few GETs, so nothing secret can reach its output.
+// Per request, in milliseconds.
 const TIMEOUT_MS = 10000;
 
+// A short human reason for a failed fetch.
 function reason(e) {
   if (e?.name === "TimeoutError" || e?.name === "AbortError") return "timed out";
   return e?.cause?.code || e?.cause?.message || e?.message || "unknown error";
@@ -20,6 +24,7 @@ export async function verifyServer(url, { fetch: fetchFn, userAgent, timeoutMs =
     return { status: res.status, headers: res.headers, text: (await res.text()).slice(0, 200000) };
   };
   try {
+    // An MCP initialize request with no token. A correctly deployed server must refuse it with a 401 that points at its OAuth metadata.
     const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
       protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "setup-verify", version: "0" } } });
     const mcp = await get("/mcp", { method: "POST", body, headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" } });

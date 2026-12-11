@@ -1,15 +1,21 @@
+// Gmail API access. TokenCache keeps one access token per account (Google or Microsoft, so graph.ts uses it too).
+// GmailClient has one method per Gmail endpoint that tools.ts calls. It only sends requests; what to ask for is decided in tools.ts.
+// Whether a tool may run at all is decided in hub.ts.
+
 import type { Env } from "./env";
 import { GoogleAuthError, refreshAccessToken, type TokenResponse } from "./google";
 import { DEAD_GRANT, MicrosoftAuthError } from "./microsoft";
 
 export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
 
+/** The provider refused the stored refresh token. The owner must link the account again; hub.ts reports the status reauth_needed. */
 export class ReauthRequired extends Error {
   constructor() {
     super("The provider refused the stored refresh token; the account must be linked again");
   }
 }
 
+/** `status` is Gmail's HTTP status. hub.ts shows it to the client with the message. */
 export class GmailError extends Error {
   constructor(
     readonly status: number,
@@ -26,6 +32,10 @@ export interface AccessToken {
   gen: number;
 }
 
+/**
+ * Caches one access token and refreshes it a minute before it expires. Works for Google by default;
+ * Microsoft passes its own `issue` and `onRotate` (see opts).
+ */
 export class TokenCache {
   private cached: (AccessToken & { expires: number }) | null = null;
   private generation = 0;
@@ -47,6 +57,7 @@ export class TokenCache {
   // `rejected` is the token a caller just saw refused. It forces a refresh, but never one that
   // started at or before the refresh that issued that token, as it could return the same token.
   async get(rejected?: AccessToken): Promise<AccessToken> {
+    // A token within a minute of expiry counts as expired.
     if (!rejected && this.cached && this.cached.expires - 60_000 > Date.now()) return this.cached;
     if (this.pending && (!rejected || this.pending.gen > rejected.gen)) return this.pending.promise;
     const gen = ++this.generation;
@@ -63,10 +74,13 @@ export class TokenCache {
       const res = await (this.opts.issue ?? ((rt: string) => refreshAccessToken(this.env, rt)))(current);
       if (res.refresh_token && res.refresh_token !== current && this.opts.onRotate) await this.opts.onRotate(res.refresh_token);
       const issued = { token: res.access_token, scope: res.scope ?? "", gen, expires: Date.now() + res.expires_in * 1000 };
+      // A slower, older refresh never overwrites a newer token.
       if (!this.cached || this.cached.gen < gen) this.cached = issued;
       return issued;
     } catch (e) {
+      // A failed refresh drops any older token still cached, so it is not reused.
       if (this.cached && this.cached.gen < gen) this.cached = null;
+      // A revoked or expired grant becomes ReauthRequired. Other errors pass through unchanged.
       if (e instanceof GoogleAuthError && e.code === "invalid_grant") throw new ReauthRequired();
       if (e instanceof MicrosoftAuthError && DEAD_GRANT.has(e.code)) throw new ReauthRequired();
       throw e;
@@ -76,6 +90,7 @@ export class TokenCache {
 
 type Query = Record<string, string | number | string[] | undefined>;
 
+/** Gmail requests for one account. See request() for the retry rule. */
 export class GmailClient {
   private used = false;
 
@@ -90,6 +105,7 @@ export class GmailClient {
     return (this.env.GMAIL_API_BASE || DEFAULT_GMAIL_BASE).replace(/\/$/, "");
   }
 
+  // `path` is relative to users/me. An array query value repeats its key. Errors throw GmailError.
   async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
     const url = new URL(`${this.base()}/gmail/v1/users/me/${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) {
@@ -122,6 +138,7 @@ export class GmailClient {
     }
   }
 
+  // Spam and Trash are left out of Gmail results unless includeSpamTrash is set.
   searchThreads(q: string, maxResults: number, includeSpamTrash = false) {
     return this.request<{ threads?: { id: string }[]; nextPageToken?: string }>("GET", "threads", {
       query: { q, maxResults, includeSpamTrash: includeSpamTrash ? "true" : undefined },
@@ -142,6 +159,7 @@ export class GmailClient {
   createLabel(name: string) {
     return this.request("POST", "labels", { body: { name, labelListVisibility: "labelShow", messageListVisibility: "show" } });
   }
+  // Gmail changes a thread by adding and removing label ids: archive removes INBOX, read removes UNREAD, star adds STARRED.
   modifyThread(id: string, addLabelIds: string[], removeLabelIds: string[]) {
     return this.request("POST", `threads/${encodeURIComponent(id)}/modify`, { body: { addLabelIds, removeLabelIds } });
   }
@@ -163,6 +181,7 @@ export class GmailClient {
   deleteDraft(id: string) {
     return this.request("DELETE", `drafts/${encodeURIComponent(id)}`);
   }
+  // The only call in this file that sends mail. tools.ts puts it in the send group, which is off by default.
   sendDraft(id: string) {
     return this.request("POST", "drafts/send", { body: { id } });
   }

@@ -1,3 +1,5 @@
+// Terminal prompts for the guided setup. Secret answers are read with the echo muted and are never written back out.
+// The streams come in as arguments so tests can drive it with fakes.
 import { createInterface } from "node:readline";
 import { Writable } from "node:stream";
 

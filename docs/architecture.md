@@ -1,0 +1,68 @@
+# How Postie fits together
+
+A map for anyone reading or changing the code. For setting Postie up, see [setup.md](setup.md).
+
+## The pieces
+
+```mermaid
+flowchart LR
+  C["MCP client<br/>(Claude, Codex, ...)"] -- "OAuth, then /mcp" --> W["Worker<br/>src/index.ts"]
+  B["Browser<br/>accounts page"] -- "/api/*, /login" --> W
+  W --> H["Hub<br/>Durable Object<br/>src/hub.ts"]
+  H -- "Gmail API" --> G["Google"]
+  H -- "Microsoft Graph" --> M["Microsoft"]
+  H -- "webhooks" --> E["Event subscribers"]
+```
+
+Postie is one Cloudflare Worker, one Durable Object called the Hub, and one KV namespace (`OAUTH_KV`) that the OAuth library uses for MCP client sign-ins.
+
+- **The Worker** (`src/index.ts`) receives every request. MCP traffic on `/mcp` goes through Cloudflare's OAuth provider library, which signs MCP clients in and hands the request to `src/mcp.ts`. Everything else (the accounts page, its API, Google and Microsoft sign-in callbacks) goes to the default handler in the same file.
+- **The Hub** (`src/hub.ts`) holds all of Postie's own state: linked accounts, their encrypted refresh tokens, the permission switches, setup values and event subscriptions, in the Durable Object's SQLite storage. Only the MCP client sign-in tokens live elsewhere, in `OAUTH_KV`. The Hub decides whether a tool may run and then runs it.
+- **The accounts page** (`public/`) is plain HTML, CSS and JavaScript served as static assets. It talks to the Worker's `/api/*` routes and holds no secrets.
+
+## A tool call, step by step
+
+1. The client calls `tools/list` on `/mcp`. `src/mcp.ts` asks the Hub for `listEnabledTools()`, so a tool that is switched off for every account is never offered.
+2. The client calls a tool, for example `search` with `account: "work"`.
+3. `src/mcp.ts` passes it to `Hub.callTool()`.
+4. The Hub resolves the account (short name, address or `all`), checks the account's switch for that tool's group and the scope the account granted, then refreshes the access token if needed.
+5. The Hub runs the tool's handler from `src/tools.ts` for a Google account, or the row's `outlook` handler from `src/outlook-tools.ts` for a Microsoft account.
+6. The result goes back to the client with the account it came from.
+
+The gating in step 4 is the security boundary. It lives in the Hub only, never in the client or the page.
+
+## Where to change things
+
+| To change | Look in |
+|---|---|
+| Add or change a tool | One row in `src/tools.ts`, its Gmail handler there or in `src/gmail.ts`, its Microsoft version in `src/outlook-tools.ts`, a test in `test/` |
+| What a switch allows | The tool row's `group` and scope in `src/tools.ts`; the check itself in `src/hub.ts` |
+| Outgoing mail | Gmail messages are built by `src/mime.ts`, which emits only the allowed headers and rejects CR or LF in any header value. Outlook drafts are Graph JSON built in `src/outlook-tools.ts` |
+| Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
+| Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
+| Linking a mailbox | `src/google-link.ts` and `src/microsoft-link.ts` |
+| Owner sign-in and the MCP sign-in screen | `src/authorize.ts`, with cookies and security headers in `src/session.ts` |
+| First-run setup page | `src/setup.ts`, saved through `/api/setup` in `src/api.ts` and `saveSetup` in `src/hub.ts` |
+| Token encryption | `src/crypto.ts` |
+| New mail events | `src/events.ts`, the `events/*` routing in `src/mcp.ts` and the event methods in `src/hub.ts`; see [events.md](events.md) |
+| The accounts page | `public/app.js`, styles in `ui/app.css` (built to `public/style.css` with `npm run build:css`) |
+| The installer | `cli/` (`npx postie-mcp`); every subcommand except the interactive `setup` prints one JSON object |
+| The install link used by agents | `install-link/`, a separate small Worker; the text it serves is `AI-AUTO-SETUP.md` |
+| Skills for Claude | `plugins/postie-skills/skills/`; zips rebuilt with `npm run build:skills` |
+
+## Secrets and where they live
+
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_EMAILS` and `TOKEN_KEY` are Worker secrets, or are entered once on the first-run setup page and kept in the Hub, encrypted.
+- Refresh tokens for each mailbox are encrypted with `TOKEN_KEY` before they are stored.
+- Nothing secret is sent to the accounts page, written to logs, or kept in the repository. `.dev.vars.example` holds names and placeholders only.
+
+## Tests
+
+Everything runs without a network or a real mailbox.
+
+- `test/`: server tests with Vitest against a fake Google (`test/fake-google.ts`) and a fake Microsoft Graph (`test/fake-microsoft.ts`).
+- `test/ui/`: the accounts page in headless Chrome against `test/ui/stub-server.mjs`, which you can also run on its own to see the page.
+- `cli/test/`: installer tests with Node's own test runner.
+- `install-link/test/`: tests for the install-link Worker.
+
+`npm run check` runs `wrangler types`, the type check and every suite except the install-link one, which runs from its own folder with `npm run check` there.
