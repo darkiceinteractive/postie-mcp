@@ -547,6 +547,25 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     expect((await check({ cursor: next.json.cursor })).json.messages).toEqual([]);
   });
 
+  it("reports a tie of exactly one listing, 100 Microsoft mails at one time, with nothing skipped, on six mailboxes", async () => {
+    for (const n of ["a", "b", "c"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const at = Date.now() + 1000;
+    const box = (msFake.mailboxes["x@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    tied(box, 100, at, "x@example.test");
+    const done = await drain(first.json.cursor, 300);
+    expect(done.more).toBe(false);
+    expect(done.skipped).toBe(0);
+    expect(done.seen.length).toBe(100);
+    expect(new Set(done.seen).size).toBe(100);
+    box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "x@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
+    const next = await check({ cursor: done.cursor });
+    expect(next.json.messages.map((m) => m.message_id)).toEqual(["after"]);
+    expect(next.json.truncated).toBeFalsy();
+    expect(next.json.has_more).toBe(false);
+  });
+
   it("works through more than 100 Microsoft mails with one identical time on eleven mailboxes", async () => {
     for (const n of ["a", "b", "c", "d", "e", "f", "g", "h"]) await seed(`${n}@example.test`);
     for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
@@ -557,7 +576,7 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     addGmail("a@example.test", "g1", "Gmail while draining", { msAgo: -500 });
     const done = await drain(first.json.cursor, 400);
     expect(done.more).toBe(false);
-    expect(done.skipped).toBeLessThanOrEqual(1);
+    expect(done.skipped).toBe(1);
     expect(done.seen.filter((id) => id !== "g1").length).toBeGreaterThan(0);
     expect(new Set(done.seen).size).toBe(done.seen.length);
     box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "y@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));

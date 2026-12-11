@@ -767,7 +767,18 @@ export class Hub extends DurableObject<Env> {
       if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
         const tie = timeOf(listed[0]) === last;
         start = tie ? last + 1 : last;
-        if (tie) gap = true;
+        if (tie) {
+          // The listing may be the whole tie. One row past its end says so; with no budget to look, assume mail was skipped.
+          if (budget.left > 0) {
+            budget.left -= 1;
+            const probe = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+              query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,receivedDateTime", $top: 1, $skip: listed.length },
+            });
+            const past = probe.value?.[0];
+            more = !!past;
+            gap = !!past && timeOf(past) === last;
+          } else gap = true;
+        }
       }
       let fresh = 0;
       for (const m of listed) {
