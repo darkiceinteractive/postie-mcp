@@ -246,6 +246,21 @@ describe("MCP endpoint and sign-in", () => {
     expect(bad.status).toBe(400);
   });
 
+  it("offers check_new_mail as an ordinary tool through tools/list and tools/call", async () => {
+    await seed("a@example.test");
+    const token = await bearer();
+    const tool = ((await rpc(token, "tools/list")).body.result.tools as any[]).find((t) => t.name === "check_new_mail");
+    expect(tool.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    expect(Object.keys(tool.inputSchema.properties).sort()).toEqual(["account", "cursor", "kind", "max_results", "since_minutes"]);
+    expect(tool.inputSchema.required ?? []).not.toContain("cursor");
+    const first = await rpc(token, "tools/call", { name: "check_new_mail", arguments: {} });
+    expect(first.body.result.isError).toBeFalsy();
+    const out = JSON.parse(first.body.result.content[0].text);
+    expect(out).toMatchObject({ messages: [], has_more: false });
+    const again = await rpc(token, "tools/call", { name: "check_new_mail", arguments: { cursor: out.cursor } });
+    expect(JSON.parse(again.body.result.content[0].text)).toMatchObject({ messages: [], has_more: false });
+  });
+
   it("refuses send_draft through MCP tools/call while the Send switch is off", async () => {
     await seed("a@example.test");
     const token = await bearer();

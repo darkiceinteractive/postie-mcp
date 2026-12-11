@@ -11,8 +11,15 @@ export const POLL_MS = 60_000;
 export const OVERLAP_MS = 5 * 60_000;
 // Replay reaches back at most this far: an older cursor starts here instead, with truncated: true.
 export const MAX_REPLAY_MS = 7 * 86_400_000;
+// A position this far past the limit is still taken as it is. Without it a look-back of the full 7 days,
+// or a position just moved up to the limit, would be flagged as truncated again on the very next call.
+export const REPLAY_GRACE_MS = 3_600_000;
 // Seen ids kept per account in a cursor, enough for a burst of mail inside the overlap window.
 export const MAX_SEEN = 500;
+// Seen ids carried over a Microsoft listing that was cut short, in case a late mail pushed them past its end.
+export const MAX_CARRIED = 100;
+// A start time may sit this far ahead of this clock, as the provider's clock can differ.
+const CLOCK_SKEW_MS = 86_400_000;
 export const DEFAULT_TTL_MS = 86_400_000;
 export const MIN_TTL_MS = 5 * 60_000;
 export const MAX_TTL_MS = 7 * 86_400_000;
@@ -82,7 +89,7 @@ const PAYLOAD_SCHEMA = {
   properties: {
     account: { type: "string", description: "Short name of the Postie account" },
     accountEmail: { type: "string" },
-    messageId: { type: "string", description: "Pass to read_thread with threadId, or search, to read the message" },
+    messageId: { type: "string", description: "Pass to get_thread with threadId, or search, to read the message" },
     threadId: { type: "string" },
     from: { type: "string" },
     to: { type: "string" },
@@ -164,7 +171,14 @@ export function decodeCursor(raw: unknown, name: EventName): Cursor | null {
   try {
     const c = JSON.parse(new TextDecoder().decode(fromB64(raw.replace(/-/g, "+").replace(/_/g, "/")))) as Cursor;
     if (c.v !== 1 || c.n !== name || typeof c.a !== "object" || !c.a) throw new Error();
-    for (const p of Object.values(c.a)) if (typeof p.w !== "number" || !Array.isArray(p.s)) throw new Error();
+    const now = Date.now();
+    for (const p of Object.values(c.a)) {
+      if (typeof p.w !== "number" || !Number.isFinite(p.w) || !Array.isArray(p.s)) throw new Error();
+      // `f` is only a hint: a bad one is dropped, not an error, and it goes into a date that throws when out of range.
+      const f = Number.isSafeInteger(p.f) && p.f! >= 0 && p.f! <= now + CLOCK_SKEW_MS ? p.f : undefined;
+      delete p.f;
+      if (f !== undefined) p.f = f;
+    }
     return c;
   } catch {
     throw new EventError(ERR.InvalidParams, "Invalid cursor");

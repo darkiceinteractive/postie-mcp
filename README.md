@@ -138,14 +138,14 @@ Then open the account page at your server address and add each mailbox.
 
 | Group | Tools | Default |
 |---|---|---|
-| Read | `list_accounts`, `search`, `get_thread`, `get_attachment`, `list_labels` | on |
+| Read | `list_accounts`, `search`, `check_new_mail`, `get_thread`, `get_attachment`, `list_labels` | on |
 | Organise | `archive`, `mark_read`, `star`, `modify_labels`, `create_label`, `trash`, `untrash` | on |
 | Draft | `create_draft`, `reply_draft`, `forward_draft`, `update_draft`, `delete_draft` | on |
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
 | Accounts | `add_account` (returns the link to the account page) | on |
 
-Every tool takes an `account`: a short name, an address, or `all` for search. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
+Every tool takes an `account`: a short name, an address, or `all` for `search` and `check_new_mail`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 
@@ -213,7 +213,7 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **Claude can't see a mailbox you just added.** Ask Claude to list your accounts. If it's missing, check the account shows as Working on the accounts page and press Check.
 
-**Can Postie tell an agent when new mail arrives?** Yes, with MCP events: `email.received` and `email.sent`, by poll or webhook. ChatGPT, the MCP Inspector and Postman can receive them today. Claude's apps can't yet, so in Claude use a scheduled digest. See [New mail and other events](docs/events.md).
+**Can Postie tell an agent when new mail arrives?** Yes, with MCP events: `email.received` and `email.sent`, by poll or webhook. ChatGPT, the MCP Inspector and Postman can receive them today. Claude's apps can't yet. There the `check_new_mail` tool does the same job by asking: it returns what arrived since the last check, and a scheduled task can call it on a timer. See [New mail and other events](docs/events.md).
 
 **I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
 

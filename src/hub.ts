@@ -7,10 +7,12 @@ import {
   EventError,
   MAX_ATTEMPTS,
   MAX_REPLAY_MS,
+  REPLAY_GRACE_MS,
   MAX_SUBSCRIPTIONS,
   OVERLAP_MS,
   POLL_MS,
   MAX_SEEN,
+  MAX_CARRIED,
   ROTATION_GRACE_MS,
   canonical,
   decodeCursor,
@@ -67,6 +69,7 @@ import {
   TOOL_BY_NAME,
   TOOLS,
   ToolError,
+  untrusted,
   type AccountSummary,
   type Group,
   type Provider,
@@ -544,6 +547,7 @@ export class Hub extends DurableObject<Env> {
     if (!parsed.success) return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
     const input = parsed.data as { account?: string };
     try {
+      if (def.name === "check_new_mail") return await this.checkNewMail(def, parsed.data as unknown as NewMailInput);
       if (def.noAccount) {
         const accounts = this.listAccounts();
         if (accounts.length > 0 && !accounts.some((a) => this.toolOn(a, def))) return fail(`${name} is switched off`);
@@ -676,12 +680,12 @@ export class Hub extends DurableObject<Env> {
 
   // --- MCP Events (see events.ts) ---
 
-  // Accounts an event subscription covers: the ones whose search tool is allowed. With `strict`
+  // Accounts an event subscription covers: the ones whose search tool is allowed (check_new_mail
+  // passes its own row as `def`, so it answers to its own switch). With `strict`
   // off, a named account that is switched off or needs signing in again gives no accounts (the
   // subscription waits for it) rather than an error.
-  private eventAccounts(args: EventArgs, strict = true): Row[] {
-    const search = TOOL_BY_NAME.get("search")!;
-    const all = this.rows().filter((r) => r.status !== "reauth_needed" && this.gate(this.view(r), search) === null);
+  private eventAccounts(args: EventArgs, strict = true, def = TOOL_BY_NAME.get("search")!): Row[] {
+    const all = this.rows().filter((r) => r.status !== "reauth_needed" && this.gate(this.view(r), def) === null);
     if (args.account.toLowerCase() === "all") return all;
     const r = this.resolve(args.account);
     if (!r) throw new EventError(ERR.InvalidParams, `No account matches "${args.account}"`);
@@ -707,7 +711,7 @@ export class Hub extends DurableObject<Env> {
       }
       // The floor sits a little before now, as the provider's clock and this one can differ by a second or two.
       if (!p) out.a[r.sub] = { w: now, s: [], f: now - 2000 };
-      else if (p.w < now - MAX_REPLAY_MS || p.w < floor) {
+      else if (p.w < now - MAX_REPLAY_MS - REPLAY_GRACE_MS || p.w < floor) {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
         out.a[r.sub] = { w, s: [], f: w };
         truncated = true;
@@ -717,14 +721,18 @@ export class Hub extends DurableObject<Env> {
   }
 
   // New mail for one account since its position, oldest first, at most `cap` new messages.
-  // `gap` means more mail sat in the window than could be listed, so some was skipped.
-  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean }> {
+  // `gap` means mail was skipped: more sat in the Gmail window than could be listed, or a Microsoft tie of
+  // one received time was bigger than a listing. Otherwise a Microsoft backlog is worked through over several
+  // looks, and `more` says there is still some. `start` is a new start point `f` for the account.
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: number }> {
     const env = await this.live();
-    const since = pos.w - OVERLAP_MS;
+    // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
+    const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
     const seen = new Set(pos.s);
     const items: Item[] = [];
     let more = false;
     let gap = false;
+    let start: number | undefined;
     budget.left -= 1; // token refresh, when one is needed
     if (r.provider === "microsoft") {
       const g = this.graphFor(r, env);
@@ -733,21 +741,48 @@ export class Hub extends DurableObject<Env> {
       // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
       type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
       const listed: GMsg[] = [];
-      for (let page = 0; page < 4; page++) {
+      let complete = false;
+      for (let page = 0; page < pages; page++) {
         budget.left -= 1;
         const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
           query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
         });
         const value = list.value ?? [];
         listed.push(...value);
-        if (value.length < 100) break;
+        if (value.length < 100) {
+          complete = true;
+          break;
+        }
         if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
-        if (page === 3) gap = true;
+        if (page === pages - 1) more = true;
       }
       const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
+      const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
+      // A full listing of mail already seen leaves nothing to take, and the next look would list the same
+      // mail again, so move the start to its last mail, which is how a burst of more than a listing is
+      // passed. If the whole listing shares one time, moving to that time would list it again, so the start
+      // goes just past it and the rest of that tie is skipped, which is reported as a gap. Moving the start
+      // gives up the overlap guard for the mail before it: one indexed late with a time in there is not seen.
+      const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
+      if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
+        const tie = timeOf(listed[0]) === last;
+        start = tie ? last + 1 : last;
+        if (tie) {
+          // The listing may be the whole tie. One row past its end says so; with no budget to look, assume mail was skipped.
+          if (budget.left > 0) {
+            budget.left -= 1;
+            const probe = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+              query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,receivedDateTime", $top: 1, $skip: listed.length },
+            });
+            const past = probe.value?.[0];
+            more = !!past;
+            gap = !!past && timeOf(past) === last;
+          } else gap = true;
+        }
+      }
       let fresh = 0;
       for (const m of listed) {
-        const t = Date.parse(m.receivedDateTime ?? "");
+        const t = timeOf(m);
         if (!Number.isFinite(t)) continue;
         // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
         if (!seen.has(m.id) && ++fresh > cap) {
@@ -756,14 +791,21 @@ export class Hub extends DurableObject<Env> {
         }
         items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
       }
+      // A listing cut short can leave out seen mail: a late mail listed ahead of it pushes it past the end,
+      // and it would come back as new. Keep the latest ids from before, sorted last so the next look keeps them too.
+      if (!complete) {
+        const listedIds = new Set(listed.map((m) => m.id));
+        for (const id of pos.s.slice(-MAX_CARRIED)) if (!listedIds.has(id)) items.push({ id, t: Number.MAX_SAFE_INTEGER, account: "", accountEmail: "", messageId: id, threadId: "", from: "", to: "", subject: "", date: "" });
+      }
     } else {
       const gm = this.clientFor(r, env);
       const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
-      // Gmail lists newest first, so read up to 4 pages of the window to find the oldest unseen mail.
-      // Past 400 messages in the window the oldest are skipped, and the result says so (truncated).
+      // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
+      // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
+      // skipped, and the result says so (truncated).
       const ids: { id: string; threadId: string }[] = [];
       let pageToken: string | undefined;
-      for (let page = 0; page < 4; page++) {
+      for (let page = 0; page < pages; page++) {
         budget.left -= 1;
         const list = await gm.request<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>("GET", "messages", { query: { q, maxResults: 100, pageToken } });
         ids.push(...(list.messages ?? []));
@@ -788,16 +830,17 @@ export class Hub extends DurableObject<Env> {
       for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
     }
     items.sort((a, b) => a.t - b.t);
-    return { items, more, gap };
+    return { items, more, gap, start };
   }
 
-  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget) {
-    const rows = this.eventAccounts(args, false).filter((r) => start.a[r.sub]);
+  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def?: ToolDef) {
+    const rows = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
     const next: Cursor = { v: 1, n: name, a: { ...start.a } };
-    // Per account: a token refresh, up to 4 list pages for Gmail, then one call per new message.
-    const cap = Math.min(10, Math.floor(budget.left / Math.max(1, rows.length)) - 5);
-    if (rows.length && cap < 1) return { events: [] as MailEvent[], cursor: next, hasMore: true, gap: false };
-    const settled = await Promise.allSettled(rows.map((r) => this.newMailFor(r, name, start.a[r.sub], cap, budget)));
+    const failed: { account: string; reason: unknown }[] = [];
+    const fit = eventShare(budget.left, rows.length);
+    if (rows.length && !fit) return { events: [] as MailEvent[], cursor: next, hasMore: true, gap: false, failed };
+    const { cap, pages } = fit ?? { cap: 0, pages: 0 };
+    const settled = await Promise.allSettled(rows.map((r) => this.newMailFor(r, name, start.a[r.sub], cap, pages, budget)));
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
     let gap = false;
@@ -806,6 +849,7 @@ export class Hub extends DurableObject<Env> {
       const r = rows[i];
       if (s.status === "rejected") {
         if (s.reason instanceof ReauthRequired) this.markReauth(r.sub);
+        failed.push({ account: r.alias, reason: s.reason });
         return;
       }
       const seen = new Set(start.a[r.sub].s);
@@ -816,7 +860,8 @@ export class Hub extends DurableObject<Env> {
       }
       if (s.value.more) hasMore = true;
       if (s.value.gap) gap = true;
-      next.a[r.sub] = { ...start.a[r.sub], s: s.value.items.filter((x) => seen.has(x.id)).map((x) => x.id) };
+      // Mail listed from before the start is kept as seen. Left unseen it would take the cap on every look.
+      next.a[r.sub] = { ...start.a[r.sub], ...(s.value.start !== undefined ? { f: Math.max(from, s.value.start) } : {}), s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
     });
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);
@@ -834,7 +879,7 @@ export class Hub extends DurableObject<Env> {
       const p = next.a[r.sub];
       p.s = [...new Set(p.s)].filter((id) => (times.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
     }
-    return { events, cursor: next, hasMore, gap };
+    return { events, cursor: next, hasMore, gap, failed };
   }
 
   async pollEvents(params: Record<string, unknown>): Promise<RpcOut> {
@@ -851,6 +896,64 @@ export class Hub extends DurableObject<Env> {
     } catch (e) {
       return rpcError(e);
     }
+  }
+
+  // check_new_mail: the event poll as an ordinary tool, for clients that are not sent events.
+  // It runs here and not in a handler per account because one cursor and one request budget cover
+  // every account, and the Gmail and Graph code is the poll's (newMailFor). The row's two handlers
+  // are never called; the `outlook` one is there so the gate lets Microsoft accounts through.
+  private async checkNewMail(def: ToolDef, a: NewMailInput): Promise<CallResult> {
+    const name: EventName = a.kind === "sent" ? "email.sent" : "email.received";
+    const args: EventArgs = { account: a.account };
+    const errors: { account: string; error: string }[] = [];
+    if (a.account.toLowerCase() === "all") {
+      // An account left out is named, so "no new mail" is not read as covering it.
+      for (const r of this.rows()) {
+        const reason = this.gate(this.view(r), def);
+        if (reason) errors.push({ account: r.alias, error: reason });
+      }
+    } else {
+      const r = this.resolve(a.account);
+      if (!r) return fail(`No account matches "${a.account}". Call list_accounts for the aliases.`);
+      const reason = this.gate(this.view(r), def);
+      if (reason) return fail(`Refused for ${r.alias}: ${reason}`);
+    }
+    const rows = this.eventAccounts(args, true, def);
+    let start: Cursor | null;
+    try {
+      start = decodeCursor(a.cursor || null, name);
+    } catch {
+      return fail("Invalid cursor. Pass the cursor from the last check_new_mail call of the same kind, or leave it out to start from now.");
+    }
+    const norm = this.normaliseCursor(name, rows, start);
+    const done = (out: Record<string, unknown>): CallResult => ({ ok: true, text: JSON.stringify({ ...out, ...(errors.length ? { errors } : {}) }) });
+    if (!start) {
+      if (a.since_minutes === undefined) {
+        return done({ messages: [], cursor: encodeCursor(norm.cursor), has_more: false, note: "Started from now. Call again with this cursor to get mail that arrives after this." });
+      }
+      const from = Date.now() - a.since_minutes * 60_000;
+      for (const r of rows) norm.cursor.a[r.sub] = { w: from, s: [], f: from };
+    }
+    const budget: Budget = { left: subrequestBudget(this.env) - 2 };
+    if (rows.length && !eventShare(budget.left, rows.length)) {
+      return fail(`${rows.length} accounts are too many to check in one call on this server. Name one account, or raise SUBREQUEST_BUDGET.`);
+    }
+    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, budget, def);
+    for (const f of got.failed) errors.push({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) });
+    // One line per field, so text in a subject cannot pass for another field.
+    const flat = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+    return done({
+      messages: got.events.map(({ data: d }) => ({
+        account: d.account,
+        message_id: d.messageId,
+        thread_id: d.threadId,
+        date: d.date,
+        headers: untrusted(d.account, d.messageId, `From: ${flat(d.from)}\nTo: ${flat(d.to)}\nSubject: ${flat(d.subject)}`),
+      })),
+      cursor: encodeCursor(got.cursor),
+      has_more: got.hasMore,
+      ...(norm.truncated || got.gap ? { truncated: true, note: "Some mail from this period was skipped: the cursor was over 7 days old, or more arrived at once than one check can list. Use search to see what was missed." } : {}),
+    });
   }
 
   private subRows(): SubRow[] {
@@ -967,7 +1070,8 @@ export class Hub extends DurableObject<Env> {
   }
 
   // One round: drop expired subscriptions, look for new mail, deliver what is pending in order.
-  // Every subscription shares one subrequest budget; what does not fit waits for the next round.
+  // Every subscription shares one subrequest budget. A later one looks with what is left, so with
+  // fewer pages and messages per account (eventShare); what does not fit at all waits for the next round.
   async runEvents(): Promise<void> {
     const now = Date.now();
     const owners = ownerEmails(this.env);
@@ -1082,6 +1186,7 @@ type SubRow = {
   prev_until: number | null;
 };
 type Budget = { left: number };
+type NewMailInput = { account: string; cursor?: string; kind: "received" | "sent"; since_minutes?: number; max_results: number };
 type Item = MailEvent["data"] & { t: number; id: string };
 export type RpcOut = { result: Record<string, unknown> } | { error: { code: number; message: string; data?: Record<string, unknown> } };
 
@@ -1089,4 +1194,16 @@ function rpcError(e: unknown): RpcOut {
   if (e instanceof EventError) return { error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } };
   console.error("events failure", e instanceof Error ? e.message : e);
   return { error: { code: -32603, message: "Internal error" } };
+}
+
+// What one account may spend in a look for new mail: a token refresh, list pages, then one call per
+// new Gmail message. A share of 6 or more gives 4 pages and the rest to messages. A smaller share
+// (many accounts, or a webhook round where earlier subscriptions spent the budget) gives 1 page, as
+// most looks need no more, so a Gmail gap is reported from 100 mails in the window instead of 400. Null
+// when the share cannot cover one page and one message.
+function eventShare(left: number, accounts: number): { pages: number; cap: number } | null {
+  const share = Math.floor(left / Math.max(1, accounts));
+  if (share < 3) return null;
+  const pages = share < 6 ? 1 : 4;
+  return { pages, cap: Math.min(10, share - 1 - pages) };
 }
