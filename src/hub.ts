@@ -13,8 +13,6 @@ import {
   POLL_MS,
   MAX_SEEN,
   MAX_CARRIED,
-  MAX_TIE_SKIP,
-  tieStart,
   ROTATION_GRACE_MS,
   canonical,
   decodeCursor,
@@ -717,16 +715,16 @@ export class Hub extends DurableObject<Env> {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
         out.a[r.sub] = { w, s: [], f: w };
         truncated = true;
-      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}), ...(typeof p.k === "number" ? { k: p.k } : {}) };
+      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}) };
     }
     return { cursor: out, truncated };
   }
 
   // New mail for one account since its position, oldest first, at most `cap` new messages.
-  // `gap` (Gmail) means more mail sat in the window than could be listed, so some was skipped. Microsoft
-  // never skips: a backlog is worked through over several looks, and `more` says there is still some.
-  // `start` is a new start point for the account, with `k` mails at exactly that time already done.
-  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: { f: number; k: number } }> {
+  // `gap` means mail was skipped: more sat in the Gmail window than could be listed, or a Microsoft tie of
+  // one received time was bigger than a listing. Otherwise a Microsoft backlog is worked through over several
+  // looks, and `more` says there is still some. `start` is a new start point `f` for the account.
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: number }> {
     const env = await this.live();
     // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
     const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
@@ -734,7 +732,7 @@ export class Hub extends DurableObject<Env> {
     const items: Item[] = [];
     let more = false;
     let gap = false;
-    let start: { f: number; k: number } | undefined;
+    let start: number | undefined;
     budget.left -= 1; // token refresh, when one is needed
     if (r.provider === "microsoft") {
       const g = this.graphFor(r, env);
@@ -742,14 +740,12 @@ export class Hub extends DurableObject<Env> {
       // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
       // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
       type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
-      // When the window starts at `f`, the first `k` mails at that time are done and are skipped.
-      const base = since === pos.f && Number.isSafeInteger(pos.k) && pos.k! > 0 && pos.k! <= MAX_TIE_SKIP ? pos.k! : 0;
       const listed: GMsg[] = [];
       let complete = false;
       for (let page = 0; page < pages; page++) {
         budget.left -= 1;
         const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
-          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: base + page * 100 },
+          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
         });
         const value = list.value ?? [];
         listed.push(...value);
@@ -764,15 +760,14 @@ export class Hub extends DurableObject<Env> {
       const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
       // A full listing of mail already seen leaves nothing to take, and the next look would list the same
       // mail again, so move the start to its last mail, which is how a burst of more than a listing is
-      // passed. Mail at that exact time is counted in `k`, because many mails can share one time. This
-      // gives up the overlap guard for the mail before the new start: one that is indexed late with a
-      // time in there is not seen. It only happens with a listing's worth (100 mails or more) of mail in
-      // the window, where the oldest of it is all that a look can reach.
+      // passed. If the whole listing shares one time, moving to that time would list it again, so the start
+      // goes just past it and the rest of that tie is skipped, which is reported as a gap. Moving the start
+      // gives up the overlap guard for the mail before it: one indexed late with a time in there is not seen.
       const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
       if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
-        const t = tieStart(last, (last === since ? base : 0) + listed.filter((m) => timeOf(m) === last).length);
-        start = { f: t.f, k: t.k };
-        if (t.skipped) gap = true;
+        const tie = timeOf(listed[0]) === last;
+        start = tie ? last + 1 : last;
+        if (tie) gap = true;
       }
       let fresh = 0;
       for (const m of listed) {
@@ -855,7 +850,7 @@ export class Hub extends DurableObject<Env> {
       if (s.value.more) hasMore = true;
       if (s.value.gap) gap = true;
       // Mail listed from before the start is kept as seen. Left unseen it would take the cap on every look.
-      next.a[r.sub] = { ...start.a[r.sub], ...(s.value.start ?? {}), s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
+      next.a[r.sub] = { ...start.a[r.sub], ...(s.value.start !== undefined ? { f: Math.max(from, s.value.start) } : {}), s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
     });
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);

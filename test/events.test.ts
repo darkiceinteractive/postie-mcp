@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OWNER, fake, gmailMessage, installFake, useHandlers } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
-import { MAX_TIE_SKIP, encodeCursor, sign, tieStart } from "../src/events";
+import { encodeCursor, sign } from "../src/events";
 
 const SECRET = `whsec_${btoa("0123456789abcdef0123456789abcdef")}`;
 const SECRET_BYTES = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
@@ -503,8 +503,10 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     expect((await check({ cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
   });
 
-  // Graph times are coarse, so a bulk delivery can put more mails at one time than a look lists.
+  // Graph times are coarse, so a bulk delivery can put more mails at one time than a look lists. The
+  // part of such a tie past what a look reaches is skipped, and the look that skips it says so.
   const drain = async (first: string, rounds: number, budgeted = true) => {
+    let skipped = 0;
     const seen: string[] = [];
     let cursor = first;
     let more = true;
@@ -513,13 +515,13 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
       msFake.calls = [];
       const r = await check({ cursor });
       expect(r.ok).toBe(true);
-      expect(r.json.truncated).toBeUndefined();
+      if (r.json.truncated) skipped++;
       if (budgeted) expect(fake.calls.length + msFake.calls.length).toBeLessThanOrEqual(36);
       seen.push(...r.json.messages.map((m) => m.message_id));
       cursor = r.json.cursor;
       more = r.json.has_more;
     }
-    return { seen, cursor, more };
+    return { seen, cursor, more, skipped };
   };
   const tied = (box: ReturnType<typeof msMessage>[], n: number, at: number, to: string, prefix = "t") => {
     for (let i = 0; i < n; i++) box.push(msMessage({ id: `${prefix}${String(i).padStart(3, "0")}`, conv: "c", from: "c@example.test", to, subject: `S${i}`, body: "b", date: new Date(at).toISOString() }));
@@ -534,8 +536,10 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     tied(box, 250, at, "x@example.test");
     const done = await drain(first.json.cursor, 300);
     expect(done.more).toBe(false);
-    expect(done.seen).toHaveLength(250);
-    expect(new Set(done.seen).size).toBe(250);
+    expect(done.skipped).toBe(1);
+    expect(done.seen.length).toBeGreaterThan(0);
+    expect(done.seen.length).toBeLessThanOrEqual(250);
+    expect(new Set(done.seen).size).toBe(done.seen.length);
     box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "x@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
     const next = await check({ cursor: done.cursor });
     expect(next.json.messages.map((m) => m.message_id)).toEqual(["after"]);
@@ -553,13 +557,14 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     addGmail("a@example.test", "g1", "Gmail while draining", { msAgo: -500 });
     const done = await drain(first.json.cursor, 400);
     expect(done.more).toBe(false);
-    expect(done.seen.filter((id) => id !== "g1")).toHaveLength(130);
-    expect(new Set(done.seen).size).toBe(131);
+    expect(done.skipped).toBeLessThanOrEqual(1);
+    expect(done.seen.filter((id) => id !== "g1").length).toBeGreaterThan(0);
+    expect(new Set(done.seen).size).toBe(done.seen.length);
     box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "y@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
     expect((await check({ cursor: done.cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
   });
 
-  it("works through a tie of more than four pages of one Microsoft mailbox in events/poll without saying mail was skipped", async () => {
+  it("works through a tie of more than four pages of one Microsoft mailbox in events/poll, saying once that mail was skipped", async () => {
     await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
     await stub().upsertAccount({ sub: "ms:id-m@example.test", email: "m@example.test", refreshToken: "msrt-m@example.test", scopes: ["Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite", "User.Read", "offline_access"], provider: "microsoft" });
     let cursor = (await poll({ name: "email.received", arguments: {}, cursor: null })).cursor;
@@ -567,17 +572,19 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     const box = (msFake.mailboxes["m@example.test"] = [] as ReturnType<typeof msMessage>[]);
     tied(box, 450, at, "m@example.test");
     const seen: string[] = [];
+    let truncatedLooks = 0;
     let more = true;
     for (let round = 0; round < 60 && more; round++) {
       const r = await poll({ name: "email.received", arguments: {}, cursor });
-      expect(r.truncated).toBe(false);
+      if (r.truncated) truncatedLooks++;
       seen.push(...r.events.map((e) => e.data.messageId));
       cursor = r.cursor;
       more = r.hasMore;
     }
     expect(more).toBe(false);
-    expect(seen).toHaveLength(450);
-    expect(new Set(seen).size).toBe(450);
+    expect(truncatedLooks).toBe(1);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen).size).toBe(seen.length);
     box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "m@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
     expect((await poll({ name: "email.received", arguments: {}, cursor })).events.map((e) => e.data.messageId)).toEqual(["after"]);
   });
@@ -729,10 +736,10 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
       ["f of 1e300", { f: 1e300 }],
       ["a negative f", { f: -5 }],
       ["an f in the future", { f: Date.now() + 2 * 86_400_000 }],
-      ["a string f and k", { f: "x", k: "y" }],
+      ["a string f", { f: "x" }],
       ["a fractional f", { f: 1.5 }],
-      ["k of 1e9", { f: Date.now() - 1000, k: 1e9 }],
-      ["a negative k", { f: Date.now() - 1000, k: -3 }],
+      ["a k of 1e9, which is ignored", { f: Date.now() - 1000, k: 1e9 }],
+      ["a negative k, which is ignored", { f: Date.now() - 1000, k: -3 }],
     ];
     for (const [label, fields] of bad) {
       it(`still returns new Microsoft mail with ${label}, by tool and by events/poll`, async () => {
@@ -751,8 +758,18 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     }
   });
 
-  it("moves the start just past a tie group larger than the skip cap, and says mail was skipped", () => {
-    expect(tieStart(5000, MAX_TIE_SKIP)).toEqual({ f: 5000, k: MAX_TIE_SKIP, skipped: false });
-    expect(tieStart(5000, MAX_TIE_SKIP + 1)).toEqual({ f: 5001, k: 0, skipped: true });
+  it("still reports the next new mail after a burst of 100 or more when the owner deletes the mail just reported", async () => {
+    for (const n of ["a", "b", "c"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const base = Date.now() + 1000;
+    const box = (msFake.mailboxes["x@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    for (let i = 0; i < 150; i++) box.push(msMessage({ id: `b${String(i).padStart(3, "0")}`, conv: "c", from: "c@example.test", to: "x@example.test", subject: `S${i}`, body: "b", date: new Date(base + i).toISOString() }));
+    const done = await drain(first.json.cursor, 200);
+    expect(done.more).toBe(false);
+    expect(done.seen).toHaveLength(150);
+    msFake.mailboxes["x@example.test"] = box.filter((m) => m.id !== "b149" && m.id !== "b148");
+    msFake.mailboxes["x@example.test"].push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "x@example.test", subject: "After", body: "b", date: new Date(base + 1000).toISOString() }));
+    expect((await check({ cursor: done.cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
   });
 });
