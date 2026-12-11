@@ -571,4 +571,24 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.equal(await ev("location.search"), "");
     });
   });
+
+  describe("display controls", () => {
+    const shown = () =>
+      ev(`JSON.stringify({ theme: document.documentElement.dataset.theme ?? null, text: document.documentElement.dataset.text ?? null, scheme: getComputedStyle(document.documentElement).colorScheme, px: getComputedStyle(document.documentElement).fontSize, checked: [...document.querySelectorAll('.prefs input:checked')].map((i) => i.value), labels: [...document.querySelectorAll('.prefs input')].every((i) => i.getAttribute('aria-label')) })`).then(JSON.parse);
+
+    test("theme and text size apply at once and are remembered on the next visit", async () => {
+      await visit("three");
+      await ev("localStorage.clear()");
+      await visit("three");
+      assert.deepEqual(await shown(), { theme: null, text: null, scheme: "light dark", px: "16px", checked: ["system", "0"], labels: true });
+      await ev(`document.querySelector('input[name="pref-theme"][value="dark"]').click(); document.querySelector('input[name="pref-text"][value="2"]').click()`);
+      const chosen = { theme: "dark", text: "2", scheme: "dark", px: "20px", checked: ["dark", "2"], labels: true };
+      assert.deepEqual(await shown(), chosen);
+      await visit("three");
+      assert.deepEqual(await shown(), chosen);
+      assert.deepEqual(await problems("three"), []);
+      await ev(`document.querySelector('input[name="pref-theme"][value="system"]').click(); document.querySelector('input[name="pref-text"][value="0"]').click()`);
+      assert.equal(await ev("localStorage.length"), 0);
+    });
+  });
 });

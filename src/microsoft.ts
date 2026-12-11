@@ -1,3 +1,7 @@
+// Microsoft identity platform: scopes, the consent URL, token exchange and refresh, and who owns a mailbox (Graph /me).
+// It mirrors google.ts. The mail calls are in graph.ts and the browser flow is in microsoft-link.ts.
+// The app's client id and secret are passed in; hub.ts decides whether they come from env or from the owner's saved values.
+
 import type { Env } from "./env";
 import type { TokenResponse } from "./google";
 
@@ -6,6 +10,7 @@ export const DEFAULT_GRAPH_BASE = "https://graph.microsoft.com";
 // "common" signs in work, school and personal Microsoft accounts with one app registration.
 const TENANT = "common";
 
+/** Graph permission names that Postie asks for. */
 export const MS_SCOPES = {
   user: "User.Read",
   read: "Mail.Read",
@@ -17,13 +22,16 @@ export const MS_SCOPES = {
 
 // Status "ok" needs all of these. MailboxSettings.Read lists categories (labels) and inbox rules.
 export const MS_BASE_SCOPES: string[] = [MS_SCOPES.user, MS_SCOPES.readWrite, MS_SCOPES.send, MS_SCOPES.settingsRead];
+/** OpenID scopes for sign-in. offline_access is what makes Microsoft issue a refresh token. */
 export const MS_SIGN_IN_SCOPES = ["openid", "email", "offline_access"];
 
+/** The owner's Microsoft app registration credentials. */
 export interface MicrosoftClient {
   clientId: string;
   clientSecret: string;
 }
 
+/** `code` is Microsoft's error code (for example invalid_grant) or one of this file's own codes such as no_identity. */
 export class MicrosoftAuthError extends Error {
   constructor(
     message: string,
@@ -34,6 +42,7 @@ export class MicrosoftAuthError extends Error {
 }
 
 const loginBase = (env: Env) => (env.MICROSOFT_LOGIN_BASE || DEFAULT_LOGIN_BASE).replace(/\/$/, "");
+/** Base URL of Microsoft Graph. Env can override it (tests); a trailing slash is removed. */
 export const graphBase = (env: Env) => (env.GRAPH_API_BASE || DEFAULT_GRAPH_BASE).replace(/\/$/, "");
 
 // Graph may answer with full resource URLs (https://graph.microsoft.com/Mail.Read) or short names; keep short names.
@@ -44,23 +53,27 @@ export function normaliseScopes(scope: string | undefined): string[] {
     .map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//i, ""));
 }
 
+// A write permission includes the matching read permission, so Mail.ReadWrite satisfies a need for Mail.Read.
 const IMPLIED: Record<string, string> = {
   [MS_SCOPES.read.toLowerCase()]: MS_SCOPES.readWrite.toLowerCase(),
   [MS_SCOPES.settingsRead.toLowerCase()]: MS_SCOPES.settingsWrite.toLowerCase(),
 };
 
+/** True when `required` was granted, or a permission that includes it was. Compared without case. */
 export function hasMsScope(granted: string[], required: string): boolean {
   const have = new Set(granted.map((s) => s.toLowerCase()));
   const need = required.toLowerCase();
   return have.has(need) || (IMPLIED[need] !== undefined && have.has(IMPLIED[need]));
 }
 
+/** Builds the consent URL. The caller supplies redirect_uri, scope, state and the other parameters. */
 export function microsoftAuthUrl(env: Env, clientId: string, params: Record<string, string>): string {
   const url = new URL(`${loginBase(env)}/${TENANT}/oauth2/v2.0/authorize`);
   url.search = new URLSearchParams({ client_id: clientId, response_type: "code", response_mode: "query", ...params }).toString();
   return url.toString();
 }
 
+/** Posts to the token endpoint. A refusal throws MicrosoftAuthError carrying only Microsoft's error code. */
 async function tokenRequest(env: Env, client: MicrosoftClient, form: Record<string, string>): Promise<TokenResponse> {
   const res = await fetch(`${loginBase(env)}/${TENANT}/oauth2/v2.0/token`, {
     method: "POST",
@@ -93,6 +106,10 @@ export interface MicrosoftIdentity {
 }
 
 // The access token came straight from the token endpoint over TLS; /me says whose mailbox it opens.
+/**
+ * Throws MicrosoftAuthError (no_identity) when Graph refuses or gives no usable address.
+ * `sub` is the Graph user id with an ms: prefix, which isMicrosoftSub uses to tell the providers apart.
+ */
 export async function microsoftIdentity(env: Env, accessToken: string): Promise<MicrosoftIdentity> {
   const res = await fetch(`${graphBase(env)}/v1.0/me?$select=id,mail,userPrincipalName`, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw new MicrosoftAuthError(`Microsoft Graph answered ${res.status} for the signed-in user`, "no_identity");

@@ -1,13 +1,21 @@
+// JSON API for the accounts page, under /api/. index.ts routes here; this file calls the Hub.
+// Only /api/setup works before sign-in. Everything else needs an owner session, and any change needs a same-origin request.
+// Access rules are not decided here: switches are stored through the Hub, which enforces them (gate() in hub.ts).
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import type { Group } from "./tools";
 import { GROUPS, TOOLS } from "./tools";
 import { originAllowed, readSession, withSecurityHeaders } from "./session";
 import { MS_LINK_SCOPES } from "./microsoft-link";
+import { readCapped } from "./events";
 import { SETUP_SCOPES, forgetWorkerConfig, registrableDomain, setupCodeUsable, setupState } from "./setup";
+
+/** Largest setup POST body read, in bytes. The page sends far less. */
+const SETUP_BODY_MAX = 8192;
 
 const json = (data: unknown, status = 200) =>
   withSecurityHeaders(Response.json(data, { status, headers: { "cache-control": "no-store" } }));
 
+/** Routes /api/* in order: open setup routes first, then the owner session check, then owner-only routes. */
 export async function handleApi(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -29,14 +37,17 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     });
   }
 
+  // signedIn needs a valid session cookie and an address that is still an owner, as the owner list can change after a cookie is issued.
   const session = await readSession(env, request);
   const signedIn = !!session && ownerEmails(env).includes(session.email);
 
   if (path === "/api/setup" && request.method === "POST") {
     if (!originAllowed(env, request)) return json({ error: "bad_origin" }, 403);
+    // No session is needed here: the setup code is the credential, checked in hub.saveSetup, which also wants a session once an owner has signed in.
     if (!setupCodeUsable(env)) return json({ error: "setup_unavailable" }, 404);
-    const raw = await request.text();
-    if (raw.length > 8192) return json({ error: "bad_request" }, 400);
+    if (Number(request.headers.get("content-length") ?? 0) > SETUP_BODY_MAX) return json({ error: "bad_request" }, 400);
+    const { text: raw, over } = await readCapped(request.body, SETUP_BODY_MAX);
+    if (over) return json({ error: "bad_request" }, 400);
     let body: Record<string, unknown> = {};
     try {
       body = (JSON.parse(raw) ?? {}) as Record<string, unknown>;
@@ -47,10 +58,12 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
       signedIn,
       (request.headers.get("cf-connecting-ip") ?? "").slice(0, 64),
     );
+    // Drop this isolate's cached config so the new values apply at once.
     if ("ok" in result) forgetWorkerConfig();
     return "ok" in result ? json({ ok: true }) : json({ error: result.error }, result.status);
   }
 
+  // Everything below is owner-only.
   if (!session || !signedIn) return json({ error: "sign_in_required" }, 401);
   if (!originAllowed(env, request)) return json({ error: "bad_origin" }, 403);
   const hub = hubStub(env);

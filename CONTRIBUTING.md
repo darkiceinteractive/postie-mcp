@@ -12,7 +12,7 @@ npm install
 npm run check
 ```
 
-That runs the type check, the server tests and the installer tests. Everything runs against a fake Google in `test/fake-google.ts`, so you don't need a Google project or a mailbox.
+That runs the type check, the server tests and the installer tests. Everything runs against a fake Google in `test/fake-google.ts` and a fake Microsoft Graph in `test/fake-microsoft.ts`, so you don't need a Google project, a Microsoft app or a mailbox.
 
 To see the account page without deploying:
 
@@ -22,11 +22,16 @@ node test/ui/stub-server.mjs
 
 ## Where things are
 
-- `src/`: the server. `tools.ts` has one row per tool. `hub.ts` is the Durable Object that stores accounts and decides whether a tool may run.
-- `public/`: the account page. Plain HTML, CSS and JavaScript.
+[docs/architecture.md](docs/architecture.md) explains how a request moves through the code and where to make common changes. In short:
+
+- `src/`: the server. `tools.ts` has one row per tool, with the Microsoft version of each in `outlook-tools.ts`. `hub.ts` is the Durable Object that stores accounts and decides whether a tool may run.
+- `public/`: the account page. Plain HTML, CSS and JavaScript. Styles are written in `ui/app.css` and built with `npm run build:css`.
 - `cli/`: the installer behind `npx postie-mcp`. Node built-ins only.
+- `install-link/`: a small separate Worker that serves `AI-AUTO-SETUP.md` to coding agents and counts fetches by source.
+- `plugins/postie-skills/`: the skills for Claude, packed into `skills-zips/` with `npm run build:skills`.
 - `site/`: the product page and guide.
-- `test/`: server tests. `cli/test/`: installer tests.
+- `docs/`: the setup guide, events and architecture.
+- `test/`: server tests. `test/ui/`: account page tests in headless Chrome. `cli/test/`: installer tests.
 
 ## Rules
 
@@ -39,7 +44,6 @@ node test/ui/stub-server.mjs
 
 ## Ideas that would help
 
-- Telling the client when new mail arrives.
 - Calendar and Drive for the same linked accounts.
 - Other mail providers.
 - Testing the Docker path and writing it up.

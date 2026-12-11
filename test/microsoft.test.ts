@@ -305,6 +305,23 @@ describe("mail tools on a Microsoft account", () => {
     expect(graphCalls().some((c) => c.path.endsWith("/send"))).toBe(false);
   });
 
+  it("sends html_body to Graph as an HTML body, keeping the quoted original on replies", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
+    const d = (await call("create_draft", { account: "pat", to: ["ann@example.test"], subject: "Hi", body: "Plain", html_body: "<p>Rich</p>" })).json;
+    expect(graphCalls().find((c) => c.method === "POST" && c.path === "messages")!.body.body).toEqual({ contentType: "html", content: "<p>Rich</p>" });
+    expect((await call("update_draft", { account: "pat", draft_id: d.draft_id, body: "Plain", html_body: "<p>New</p>" })).ok).toBe(true);
+    expect(graphCalls().find((c) => c.method === "PATCH" && c.path === `messages/${d.draft_id}`)!.body.body).toEqual({ contentType: "html", content: "<p>New</p>" });
+
+    const r = await call("reply_draft", { account: "pat", thread_id: "conv1", body: "Plain", html_body: "<p>Thanks</p>" });
+    expect(r.ok).toBe(true);
+    expect(graphCalls().find((c) => c.path.endsWith("/createReply"))!.body).toEqual({});
+    const patch = graphCalls().find((c) => c.method === "PATCH" && c.path === `messages/${r.json.draft_id}`)!;
+    expect(patch.body.body.contentType).toBe("html");
+    expect(patch.body.body.content).toMatch(/^<html><body><p>Thanks<\/p><div id="quote">/);
+    expect(graphCalls().some((c) => c.path.endsWith("/send"))).toBe(false);
+  });
+
   it("keeps Send off by default and only sends, updates or deletes real drafts", async () => {
     const acct = await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");

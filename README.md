@@ -191,7 +191,7 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 
 ## Other ways to run it
 
-There is a `Dockerfile` that runs the same server on your own machine with `workerd`. It is experimental. You need a public HTTPS address for claude.ai to reach it.
+There is a `Dockerfile` that runs the same server on your own machine with `workerd`. It is experimental. You need a public HTTPS address for claude.ai to reach it, set as `PUBLIC_URL`; the server refuses requests until it is set.
 
 ## Is there something better?
 
@@ -236,6 +236,8 @@ npm run check
 ```
 
 `npm run check` runs the type check, the server tests against a fake Google and a fake Microsoft Graph, and the installer tests. Nothing in the tests touches a real mailbox.
+
+New to the code? [docs/architecture.md](docs/architecture.md) shows how a request moves through it and where to make common changes, and [CONTRIBUTING.md](CONTRIBUTING.md) has the rules.
 
 ## Licence
 

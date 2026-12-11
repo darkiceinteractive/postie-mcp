@@ -1,7 +1,12 @@
+// Input checks, secret handling and redaction for the installer. Every secret passes through here.
+// A ValidationError never contains the bad value, and redact() runs before any text is clipped or printed.
 import { randomBytes } from "node:crypto";
 
+/** The Worker secrets the installer manages. */
 export const SECRET_NAMES = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"];
+/** Secrets a person must supply on first setup. */
 export const REQUIRED_FROM_USER = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS"];
+/** Secrets the installer creates itself when they are not set. */
 export const GENERATED = ["TOKEN_KEY"];
 
 /** Thrown for bad user input. The message never contains the offending value. */
@@ -9,6 +14,7 @@ export class ValidationError extends Error {}
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/** Returns the origin of an https URL (http only for localhost). Throws ValidationError for a path, query, fragment, credentials or odd characters. */
 export function normUrl(input) {
   const raw = String(input ?? "").trim();
   const msg = "url must be an https origin such as https://name.account.workers.dev (http only for localhost), with no path, query, fragment or credentials";
@@ -27,6 +33,7 @@ export function normUrl(input) {
   return url.origin;
 }
 
+/** Rejects line breaks, control and other non-printable characters in a secret. A plain space is allowed. */
 export function assertPrintable(name, value) {
   for (const ch of value) {
     if (ch !== " " && /[\p{C}\p{Z}]/u.test(ch)) {
@@ -35,6 +42,7 @@ export function assertPrintable(name, value) {
   }
 }
 
+/** Lowercases, de-duplicates and re-joins a comma-separated list. Throws unless every entry looks like an address. */
 export function normOwnerEmails(value) {
   const emails = value.split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
   if (!emails.length || !emails.every((e) => /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(e))) {
@@ -43,6 +51,7 @@ export function normOwnerEmails(value) {
   return [...new Set(emails)].join(",");
 }
 
+/** Accepts only canonical base64 that decodes to exactly 32 bytes. */
 export function checkTokenKey(value) {
   const ok = /^[A-Za-z0-9+/]+={0,2}$/.test(value) && Buffer.from(value, "base64").length === 32 &&
     Buffer.from(value, "base64").toString("base64") === value;
@@ -50,6 +59,7 @@ export function checkTokenKey(value) {
   return value;
 }
 
+/** Validates one secret by name and returns the value to store (owner addresses are normalised). */
 export function validateValue(name, value) {
   assertPrintable(name, value);
   if (name === "OWNER_EMAILS") return normOwnerEmails(value);
@@ -58,6 +68,7 @@ export function validateValue(name, value) {
   return value;
 }
 
+/** A new random 32-byte key as base64, the shape checkTokenKey accepts. */
 export function genKey() {
   return randomBytes(32).toString("base64");
 }
@@ -92,6 +103,7 @@ export function collectSecretValues(env, stdinText) {
   return [...out];
 }
 
+/** Secrets from the environment, then from a JSON object on stdin (stdin wins), validated. Throws ValidationError on bad stdin or values. */
 export function readInputs(env, stdinText) {
   const raw = {};
   for (const n of SECRET_NAMES) if (typeof env?.[n] === "string" && env[n]) raw[n] = tidy(n, env[n]);
@@ -143,10 +155,12 @@ export function redact(text, values = []) {
   return out + src.slice(pos);
 }
 
+/** Redacts, then keeps the last `n` characters, for error text in a result. */
 export function clip(text, values, n = 300) {
   return redact(text, values).trim().slice(-n);
 }
 
+/** True for a Worker name wrangler accepts here: letters, digits, hyphens and underscores, not starting with a hyphen. */
 export function validWorkerName(name) {
   return typeof name === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/.test(name);
 }
