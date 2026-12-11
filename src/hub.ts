@@ -721,7 +721,7 @@ export class Hub extends DurableObject<Env> {
 
   // New mail for one account since its position, oldest first, at most `cap` new messages.
   // `gap` means more mail sat in the window than could be listed, so some was skipped.
-  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean }> {
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; skipTo?: number }> {
     const env = await this.live();
     // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
     const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
@@ -729,6 +729,7 @@ export class Hub extends DurableObject<Env> {
     const items: Item[] = [];
     let more = false;
     let gap = false;
+    let skipTo: number | undefined;
     budget.left -= 1; // token refresh, when one is needed
     if (r.provider === "microsoft") {
       const g = this.graphFor(r, env);
@@ -746,9 +747,15 @@ export class Hub extends DurableObject<Env> {
         listed.push(...value);
         if (value.length < 100) break;
         if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
-        if (page === pages - 1) gap = true;
+        if (page === pages - 1) more = true;
       }
       const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
+      // A full window of mail already seen leaves nothing to take, and the next look would list the same
+      // window again. Everything up to its last mail is done, so the next look starts there.
+      if (more && listed.every((m) => seen.has(m.id))) {
+        const last = Date.parse(listed[listed.length - 1].receivedDateTime ?? "");
+        if (Number.isFinite(last)) skipTo = last;
+      }
       let fresh = 0;
       for (const m of listed) {
         const t = Date.parse(m.receivedDateTime ?? "");
@@ -793,7 +800,7 @@ export class Hub extends DurableObject<Env> {
       for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
     }
     items.sort((a, b) => a.t - b.t);
-    return { items, more, gap };
+    return { items, more, gap, skipTo };
   }
 
   private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def?: ToolDef) {
@@ -824,7 +831,7 @@ export class Hub extends DurableObject<Env> {
       if (s.value.more) hasMore = true;
       if (s.value.gap) gap = true;
       // Mail listed from before the start is kept as seen. Left unseen it would take the cap on every look.
-      next.a[r.sub] = { ...start.a[r.sub], s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
+      next.a[r.sub] = { ...start.a[r.sub], ...(s.value.skipTo ? { f: Math.max(from, s.value.skipTo) } : {}), s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
     });
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);
@@ -1162,7 +1169,7 @@ function rpcError(e: unknown): RpcOut {
 // What one account may spend in a look for new mail: a token refresh, list pages, then one call per
 // new Gmail message. A share of 6 or more gives 4 pages and the rest to messages. A smaller share
 // (many accounts, or a webhook round where earlier subscriptions spent the budget) gives 1 page, as
-// most looks need no more, so a gap is reported from 100 mails in the window instead of 400. Null
+// most looks need no more, so a Gmail gap is reported from 100 mails in the window instead of 400. Null
 // when the share cannot cover one page and one message.
 function eventShare(left: number, accounts: number): { pages: number; cap: number } | null {
   const share = Math.floor(left / Math.max(1, accounts));

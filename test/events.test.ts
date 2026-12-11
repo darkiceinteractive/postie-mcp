@@ -458,6 +458,51 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     expect(new Set(seen).size).toBe(12);
   });
 
+  it("works through a burst of more than 100 Microsoft mails on six mailboxes without stalling", async () => {
+    for (const n of ["a", "b", "c"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const base = Date.now() + 1000;
+    const box = (msFake.mailboxes["x@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    for (let i = 0; i < 150; i++) box.push(msMessage({ id: `b${String(i).padStart(3, "0")}`, conv: "c", from: "c@example.test", to: "x@example.test", subject: `S${i}`, body: "b", date: new Date(base + i).toISOString() }));
+    const seen: string[] = [];
+    let cursor = first.json.cursor;
+    let more = true;
+    for (let round = 0; round < 200 && more; round++) {
+      const r = await check({ cursor });
+      expect(r.ok).toBe(true);
+      seen.push(...r.json.messages.map((m) => m.message_id));
+      cursor = r.json.cursor;
+      more = r.json.has_more;
+    }
+    expect(more).toBe(false);
+    expect(seen).toHaveLength(150);
+    expect(new Set(seen).size).toBe(150);
+    box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "x@example.test", subject: "After", body: "b", date: new Date(base + 1000).toISOString() }));
+    expect((await check({ cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
+  });
+
+  it("works through a burst of more than 100 Gmail mails on six mailboxes without stalling", async () => {
+    for (const n of ["a", "b", "c", "d", "e", "f"]) await seed(`${n}@example.test`);
+    const first = await check();
+    for (let i = 0; i < 120; i++) addGmail("a@example.test", `g${String(i).padStart(3, "0")}`, `S${i}`, { msAgo: -1000 - i });
+    const seen: string[] = [];
+    let cursor = first.json.cursor;
+    let more = true;
+    for (let round = 0; round < 200 && more; round++) {
+      const r = await check({ cursor });
+      expect(r.ok).toBe(true);
+      seen.push(...r.json.messages.map((m) => m.message_id));
+      cursor = r.json.cursor;
+      more = r.json.has_more;
+    }
+    expect(more).toBe(false);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(seen.length).toBeGreaterThanOrEqual(100);
+    addGmail("a@example.test", "after", "After", { msAgo: -5000 });
+    expect((await check({ cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
+  });
+
   it("says so when there are more accounts than one call can check", async () => {
     for (let i = 0; i < 12; i++) await seed(`u${i}@example.test`);
     const first = await check();
