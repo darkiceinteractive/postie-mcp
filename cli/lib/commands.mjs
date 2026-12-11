@@ -5,6 +5,7 @@ import { googleSteps, GOOGLE_SCOPES, GCLOUD_NOTE } from "./google.mjs";
 import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES } from "./microsoft.mjs";
 import { applySecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
+import { listClients } from "./clients.mjs";
 
 export const KV_BINDING = "OAUTH_KV";
 
@@ -127,8 +128,10 @@ export function connectInfo(ctx, url) {
 export function cmdConnect(ctx, args) {
   const url = normUrl(args.url);
   const { claude_code_args, ...info } = connectInfo(ctx, url);
-  return [{ ok: true, ...info, human_only: ["Every sign-in and consent click above is done by the person."],
-    next_action: "Person adds the connector and signs in, then asks the agent to run list_accounts" }, 0];
+  // normUrl allows http on localhost for local testing. Client commands are only built for an https address.
+  const clients = url.startsWith("https://") ? listClients(ctx.detect, ctx.workerName, info.mcp_url) : [];
+  return [{ ok: true, ...info, clients, human_only: ["Every sign-in and consent click above is done by the person."],
+    next_action: "Show the person the detected clients and ask which to connect. Run each add command they approve; they do every sign-in with the owner address. Then call list_accounts" }, 0];
 }
 
 export const COMMANDS = {

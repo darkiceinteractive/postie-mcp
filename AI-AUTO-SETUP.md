@@ -96,19 +96,20 @@ npx postie-mcp microsoft-steps --url <address>
 
 Read the Entra steps out one at a time. They paste the client ID and the secret Value on their accounts page under **Add a Microsoft account**, then add each mailbox.
 
-## 7. Connect the client
+## 7. Connect every AI tool on this machine
 
 ```bash
 npx postie-mcp connect --url <address>
 ```
 
-The connector address is `<address>/mcp`. Use the entry for the client they use:
+The connector address is `<address>/mcp`. `clients` has one entry for each AI tool the installer knows, command line tools and apps, with `detected` true for the ones on this machine. The installer only looks. It runs none of these commands and changes no other tool's settings.
 
-- Claude Code: run the `claude_code` command, then they run `/mcp` and authenticate.
-- Codex: run `codex.command`, then `codex.login`.
-- claude.ai and Claude Desktop: they do the `claude_ai` steps themselves in Customize, Connectors.
+1. Show the person the detected tools and ask which to connect.
+2. For each one they choose, run its `add_command`, then its `login_command` if it has one. `add_args` and `login_args` hold the same commands as argument lists, so nothing has to go through a shell. A command can open the browser, so say so first.
+3. Read out its `manual_steps`. Those are done by hand in the tool or app, as some have no command for adding a connector or for signing in. Edit another tool's settings file only if the person says yes to that edit.
+4. The person does each browser sign-in and picks the owner address again.
 
-At the sign-in they pick the owner address again.
+For claude.ai on the web, they do the `claude_ai` steps.
 
 ## 8. Check it
 
