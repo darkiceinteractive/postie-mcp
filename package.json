@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "description": "One Claude connector for all of your Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes. Self-hosted on Cloudflare Workers.",
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/darkiceinteractive/postie.git" },
+  "repository": { "type": "git", "url": "git+https://github.com/darkiceinteractive/postie-mcp.git" },
   "bin": { "postie-mcp": "cli/bin.mjs" },
   "type": "module",
   "scripts": {

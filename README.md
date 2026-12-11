@@ -4,7 +4,7 @@
 
 Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, or one command.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
 
 ```bash
 npx postie-mcp
@@ -156,10 +156,10 @@ Postie comes with 6 skills, written for its tools, that turn common mail jobs in
 In Claude Code, add them with:
 
 ```text
-/plugin install postie-skills --marketplace darkiceinteractive/postie
+/plugin install postie-skills --marketplace darkiceinteractive/postie-mcp
 ```
 
-On older versions of Claude Code, run `/plugin marketplace add darkiceinteractive/postie`, then `/plugin install postie-skills@postie`.
+On older versions of Claude Code, run `/plugin marketplace add darkiceinteractive/postie-mcp`, then `/plugin install postie-skills@postie`.
 
 In claude.ai and Claude Desktop, download a skill's zip from [skills-zips](skills-zips), then go to Customize, Skills, choose +, then Upload a skill. Code execution needs to be on. The skills are in [plugins/postie-skills/skills](plugins/postie-skills/skills) if you want to change them first. Run `npm run build:skills` to rebuild the zips.
 
@@ -186,7 +186,7 @@ There is a `Dockerfile` that runs the same server on your own machine with `work
 
 ## Is there something better?
 
-I looked before building this and didn't find a tool that handled personal and work Gmail accounts together, with a page to manage them, that also works in claude.ai. If there's something more mature, [tell me](https://github.com/darkiceinteractive/postie/issues) and I'll point people to it.
+I looked before building this and didn't find a tool that handled personal and work Gmail accounts together, with a page to manage them, that also works in claude.ai. If there's something more mature, [tell me](https://github.com/darkiceinteractive/postie-mcp/issues) and I'll point people to it.
 
 ## Help
 
@@ -208,11 +208,11 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
 
-Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie/issues/new?template=bug_report.yml) with what you did and what you saw. Leave out email addresses, tokens and secrets.
+Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw. Leave out email addresses, tokens and secrets.
 
 ## Ask for a feature
 
-If there's something you'd like Postie to do, [ask for it here](https://github.com/darkiceinteractive/postie/issues/new?template=feature_request.yml). Say what you're trying to get done, not only the feature, as there may be a simpler way to get there. Add a thumbs-up reaction to an existing request rather than adding a new one, as that's how I'll decide what comes next.
+If there's something you'd like Postie to do, [ask for it here](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=feature_request.yml). Say what you're trying to get done, not only the feature, as there may be a simpler way to get there. Add a thumbs-up reaction to an existing request rather than adding a new one, as that's how I'll decide what comes next.
 
 On the list already: Calendar, and more mail providers. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
 

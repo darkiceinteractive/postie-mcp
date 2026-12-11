@@ -1,6 +1,6 @@
 # Set up Postie: instructions for a coding agent
 
-You are a coding agent and a person has asked you to set up Postie. Postie is a small mail server they run in their own Cloudflare account. It puts every Gmail, Google Workspace, Outlook.com and Microsoft 365 mailbox they have behind one MCP connector. Follow this page from top to bottom. The guide written for people is at https://github.com/darkiceinteractive/postie/blob/main/docs/setup.md.
+You are a coding agent and a person has asked you to set up Postie. Postie is a small mail server they run in their own Cloudflare account. It puts every Gmail, Google Workspace, Outlook.com and Microsoft 365 mailbox they have behind one MCP connector. Follow this page from top to bottom. The guide written for people is at https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md.
 
 ## Rules
 
@@ -28,7 +28,7 @@ If you have a browser or computer-use tool, ask the person to turn it on. With i
 
 Ask which mailboxes they want (Gmail, Google Workspace, Outlook.com, Microsoft 365) and whether they have a Cloudflare account. It is free at https://dash.cloudflare.com/sign-up. They need a Google account even if every mailbox is Microsoft, as they sign in to their server with a Google address.
 
-If you have a terminal with Node.js 22.12 or newer, take the terminal route. If not, send them to the **Deploy to Cloudflare** button at https://github.com/darkiceinteractive/postie and walk through Part 1 of the guide with them, then carry on from step 4 below.
+If you have a terminal with Node.js 22.12 or newer, take the terminal route. If not, send them to the **Deploy to Cloudflare** button at https://github.com/darkiceinteractive/postie-mcp and walk through Part 1 of the guide with them, then carry on from step 4 below.
 
 ## 2. Check and deploy
 

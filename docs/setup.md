@@ -23,7 +23,7 @@ Wherever you see `<your address>`, use the address of your server, for example `
 
 No terminal needed.
 
-1. Open [github.com/darkiceinteractive/postie](https://github.com/darkiceinteractive/postie) and choose **Deploy to Cloudflare**.
+1. Open [github.com/darkiceinteractive/postie-mcp](https://github.com/darkiceinteractive/postie-mcp) and choose **Deploy to Cloudflare**.
 
    <img src="images/deploy-button.png" alt="The Postie repository on GitHub with the Deploy to Cloudflare button under the octopus picture" width="600">
 
@@ -136,7 +136,7 @@ Results say which account each message came from. To add another mailbox later, 
 | A work account is refused | The organisation's administrator has to allow your Google or Entra app. |
 | Claude does not offer a tool, such as sending | Switch it on for at least one mailbox, then start a new chat. |
 
-More in the [README](../README.md#help). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.
+More in the [README](../README.md#help). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.
 
 ## Updating later
 
