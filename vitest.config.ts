@@ -16,6 +16,13 @@ export default defineConfig({
           GOOGLE_AUTH_URL: "https://accounts.test/auth",
           MICROSOFT_LOGIN_BASE: "https://mslogin.test",
           GRAPH_API_BASE: "https://graph.test",
+          // The pool always loads a developer's .dev.vars. Blank the optional settings so a
+          // real value there cannot reach the tests; each test sets what it needs.
+          MICROSOFT_CLIENT_ID: "",
+          MICROSOFT_CLIENT_SECRET: "",
+          SETUP_CODE: "",
+          PUBLIC_URL: "",
+          SUBREQUEST_BUDGET: "",
         },
       },
     }),
