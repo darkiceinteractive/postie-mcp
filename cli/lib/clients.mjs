@@ -26,7 +26,7 @@ const CLI_TOOLS = [
     steps: (n) => [`Start agy and run /mcp, choose ${n}, then ${SIGN_IN}.`] },
   { id: "opencode", name: "OpenCode", bin: "opencode",
     login: (n) => ["opencode", "mcp", "auth", n],
-    steps: (n, u) => [`Run opencode mcp add in a terminal and answer its questions with the name ${n} and the URL ${u}. It has no one-line form.`] },
+    steps: (n, u) => [`Do this before the sign-in command: run opencode mcp add in a terminal and answer its questions with the name ${n} and the URL ${u}. It has no one-line form.`] },
   { id: "kimi", name: "Kimi Code", bin: "kimi",
     steps: (n, u) => [
       `Start kimi, run /mcp-config and add a server named ${n} with the URL ${u}. The same entry can be written by hand in ~/.kimi-code/mcp.json, under mcpServers: "${n}": {"url": "${u}"}`,
@@ -59,8 +59,12 @@ const APPS = [
 ];
 
 /** The address goes into command lines, so it must be an https /mcp URL made only of shell-inert characters. */
+export function isConnectorUrl(mcpUrl) {
+  return typeof mcpUrl === "string" && /^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?\/mcp$/.test(mcpUrl);
+}
+
 export function checkConnectorUrl(mcpUrl) {
-  if (typeof mcpUrl !== "string" || !/^https:\/\/[a-z0-9.-]+(:[0-9]{1,5})?\/mcp$/.test(mcpUrl)) {
+  if (!isConnectorUrl(mcpUrl)) {
     throw new ValidationError("the connector address must be an https URL ending in /mcp, with no spaces or shell characters");
   }
   return mcpUrl;

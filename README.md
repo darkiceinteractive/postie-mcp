@@ -131,7 +131,7 @@ Your connector address is your server address plus `/mcp`.
 - Claude Code: `claude mcp add --transport http postie https://<your-address>/mcp`, then run `/mcp` and authenticate.
 - claude.ai and Claude Desktop: Customize, Connectors, Add, Add custom connector. Give it a name and that address, Continue, Add, then Connect and sign in with your owner address.
 - Codex: `codex mcp add postie --url https://<your-address>/mcp`, then `codex mcp login postie`.
-- Everything else: `npx postie-mcp connect --url https://<your-address>` lists each AI tool it finds on this machine, command line tools and apps, with the command or the steps to connect it. It only prints them. Nothing is run or changed until you do it.
+- Everything else: `npx postie-mcp connect --url https://<your-address>` lists each AI tool it finds on this machine, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them. Nothing is run or changed until you do it.
 
 Then open the account page at your server address and add each mailbox.
 

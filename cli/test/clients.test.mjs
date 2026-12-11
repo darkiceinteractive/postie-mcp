@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { listClients, checkConnectorUrl, realDetect } from "../lib/clients.mjs";
@@ -116,11 +116,50 @@ test("a bad connector address or name is refused before any command is built, wi
   for (const ok of ["https://x.example.test/mcp", "https://x.example.test:8443/mcp", "https://my-hub.me.workers.dev/mcp"]) assert.equal(checkConnectorUrl(ok), ok);
 });
 
-test("connect on an http localhost address builds no client commands and keeps the rest", async () => {
-  const r = await call(["connect", "--url", "http://localhost:8787"], { detect: fakeDetect([...ALL_BINS, ...ALL_APPS]) });
-  assert.equal(r.code, 0);
-  assert.deepEqual(r.json.clients, []);
-  assert.equal(r.json.mcp_url, "http://localhost:8787/mcp");
+test("connect on a local test address builds no client commands, keeps the rest and says why the list is empty", async () => {
+  for (const url of ["http://localhost:8787", "http://[::1]:8787", "https://[::1]:8443"]) {
+    const detect = fakeDetect([...ALL_BINS, ...ALL_APPS]);
+    const r = await call(["connect", "--url", url], { detect });
+    assert.equal(r.code, 0, url);
+    assert.equal(r.json.ok, true, url);
+    assert.deepEqual(r.json.clients, [], url);
+    assert.equal(r.json.mcp_url, `${url}/mcp`);
+    assert.equal(r.json.claude_code, `claude mcp add --transport http gmail-accounts ${url}/mcp`);
+    assert.equal(detect.asked.length, 0, url);
+    assert.match(r.json.next_action, /clients is empty: .*local test address/, url);
+    assert.match(r.json.next_action, /Use claude_ai, claude_code and codex instead/, url);
+    assert.doesNotMatch(r.json.next_action, /detected clients|ask which to connect/, url);
+  }
+});
+
+test("a tool with a sign-in command and no add command has its steps first, in its own text and in next_action", async () => {
+  const r = await call(["connect", "--url", WORKER_URL], { detect: fakeDetect(ALL_BINS) });
+  const addedByHand = r.json.clients.filter((c) => c.login_command && !c.add_command);
+  assert.deepEqual(addedByHand.map((c) => c.id), ["opencode"]);
+  for (const c of addedByHand) assert.match(c.manual_steps[0], /^Do this before the sign-in command/, c.id);
+  assert.match(r.json.next_action, /add_command, then its login_command, then read out its manual_steps/);
+  assert.match(r.json.next_action, /no add_command, the person does the manual_steps first/);
+});
+
+test("connect says to use clients and not the older claude_code and codex fields as well", async () => {
+  const r = await call(["connect", "--url", WORKER_URL], { detect: fakeDetect(["claude", "codex"]) });
+  assert.match(r.json.next_action, /use clients and do not also run claude_code or codex/);
+});
+
+test("the setup pages say what connect does", () => {
+  const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
+  const step7 = read("AI-AUTO-SETUP.md").split(/^## 7\. .*$/m)[1].split(/^## 8\. /m)[0];
+  assert.match(step7, /no `add_command` is added by hand: the person does its `manual_steps` first, and you run its `login_command` only after that/);
+  assert.match(step7, /no `clients`.*run the `claude_code` command.*`codex\.command`, then `codex\.login`/);
+  assert.match(step7, /Use `clients` and do not run those as well/);
+  assert.match(step7, /Apps are only looked for on a Mac/);
+  assert.match(step7, /This command only looks/);
+  assert.doesNotMatch(step7, /installer only looks/);
+  for (const file of ["README.md", "docs/setup.md", "site/guide.html"]) {
+    const lines = read(file).split("\n").filter((l) => l.includes("postie-mcp connect --url"));
+    assert.equal(lines.length, 1, file);
+    assert.match(lines[0], /on a Mac, apps in the Applications folder/, file);
+  }
 });
 
 test("connect only looks: it starts no process, whatever is detected", async () => {
