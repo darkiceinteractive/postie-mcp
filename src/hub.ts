@@ -14,6 +14,7 @@ import {
   MAX_SEEN,
   MAX_CARRIED,
   MAX_TIE_SKIP,
+  tieStart,
   ROTATION_GRACE_MS,
   canonical,
   decodeCursor,
@@ -769,7 +770,9 @@ export class Hub extends DurableObject<Env> {
       // the window, where the oldest of it is all that a look can reach.
       const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
       if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
-        start = { f: last, k: (last === since ? base : 0) + listed.filter((m) => timeOf(m) === last).length };
+        const t = tieStart(last, (last === since ? base : 0) + listed.filter((m) => timeOf(m) === last).length);
+        start = { f: t.f, k: t.k };
+        if (t.skipped) gap = true;
       }
       let fresh = 0;
       for (const m of listed) {

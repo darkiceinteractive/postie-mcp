@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OWNER, fake, gmailMessage, installFake, useHandlers } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
-import { encodeCursor, sign } from "../src/events";
+import { MAX_TIE_SKIP, encodeCursor, sign, tieStart } from "../src/events";
 
 const SECRET = `whsec_${btoa("0123456789abcdef0123456789abcdef")}`;
 const SECRET_BYTES = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
@@ -722,5 +722,37 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     expect(r.json.messages).toHaveLength(18);
     expect(r.json.has_more).toBe(false);
     expect(fake.calls.length).toBeLessThanOrEqual(36);
+  });
+
+  describe("a crafted cursor", () => {
+    const bad: [string, Record<string, unknown>][] = [
+      ["f of 1e300", { f: 1e300 }],
+      ["a negative f", { f: -5 }],
+      ["an f in the future", { f: Date.now() + 2 * 86_400_000 }],
+      ["a string f and k", { f: "x", k: "y" }],
+      ["a fractional f", { f: 1.5 }],
+      ["k of 1e9", { f: Date.now() - 1000, k: 1e9 }],
+      ["a negative k", { f: Date.now() - 1000, k: -3 }],
+    ];
+    for (const [label, fields] of bad) {
+      it(`still returns new Microsoft mail with ${label}, by tool and by events/poll`, async () => {
+        await seedMs("m@example.test");
+        const first = await check();
+        const c = JSON.parse(atob(first.json.cursor.replace(/-/g, "+").replace(/_/g, "/")));
+        for (const p of Object.values(c.a) as Record<string, unknown>[]) Object.assign(p, fields);
+        const crafted = btoa(JSON.stringify(c)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+        msFake.mailboxes["m@example.test"] = [msMessage({ id: "new1", conv: "c", from: "c@example.test", to: "m@example.test", subject: "New", body: "b", date: new Date(Date.now() + 1000).toISOString() })];
+        const viaTool = await check({ cursor: crafted });
+        expect(viaTool.ok).toBe(true);
+        expect(viaTool.json.messages.map((m) => m.message_id)).toEqual(["new1"]);
+        const viaPoll = await poll({ name: "email.received", arguments: {}, cursor: crafted });
+        expect(viaPoll.events.map((e) => e.data.messageId)).toEqual(["new1"]);
+      });
+    }
+  });
+
+  it("moves the start just past a tie group larger than the skip cap, and says mail was skipped", () => {
+    expect(tieStart(5000, MAX_TIE_SKIP)).toEqual({ f: 5000, k: MAX_TIE_SKIP, skipped: false });
+    expect(tieStart(5000, MAX_TIE_SKIP + 1)).toEqual({ f: 5001, k: 0, skipped: true });
   });
 });

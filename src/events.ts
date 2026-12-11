@@ -18,6 +18,8 @@ export const REPLAY_GRACE_MS = 3_600_000;
 export const MAX_SEEN = 500;
 // Seen ids carried over a Microsoft listing that was cut short, in case a late mail pushed them past its end.
 export const MAX_CARRIED = 100;
+// A start time may sit this far ahead of this clock, as the provider's clock can differ.
+const CLOCK_SKEW_MS = 86_400_000;
 // Largest tie-group offset taken from a cursor.
 export const MAX_TIE_SKIP = 100_000;
 export const DEFAULT_TTL_MS = 86_400_000;
@@ -173,11 +175,28 @@ export function decodeCursor(raw: unknown, name: EventName): Cursor | null {
   try {
     const c = JSON.parse(new TextDecoder().decode(fromB64(raw.replace(/-/g, "+").replace(/_/g, "/")))) as Cursor;
     if (c.v !== 1 || c.n !== name || typeof c.a !== "object" || !c.a) throw new Error();
-    for (const p of Object.values(c.a)) if (typeof p.w !== "number" || !Array.isArray(p.s)) throw new Error();
+    const now = Date.now();
+    for (const p of Object.values(c.a)) {
+      if (typeof p.w !== "number" || !Number.isFinite(p.w) || !Array.isArray(p.s)) throw new Error();
+      // `f` and `k` are only hints: a bad one is dropped, not an error, and `f` goes into a date that throws when out of range.
+      const f = Number.isSafeInteger(p.f) && p.f! >= 0 && p.f! <= now + CLOCK_SKEW_MS ? p.f : undefined;
+      const k = f !== undefined && Number.isSafeInteger(p.k) && p.k! >= 0 && p.k! <= MAX_TIE_SKIP ? p.k : undefined;
+      delete p.f;
+      delete p.k;
+      if (f !== undefined) p.f = f;
+      if (k !== undefined) p.k = k;
+    }
     return c;
   } catch {
     throw new EventError(ERR.InvalidParams, "Invalid cursor");
   }
+}
+
+// New start after a listing of seen mail ending at time `last`, with `tied` mails at that time already done.
+// `k` is read back only up to MAX_TIE_SKIP, so past it the start moves just after `last` instead of
+// growing: the rest of that one tie group is skipped, which is reported as `skipped`.
+export function tieStart(last: number, tied: number): { f: number; k: number; skipped: boolean } {
+  return tied > MAX_TIE_SKIP ? { f: last + 1, k: 0, skipped: true } : { f: last, k: tied, skipped: false };
 }
 
 export function grantTtl(ttlMs: unknown, now: number): string | null {
