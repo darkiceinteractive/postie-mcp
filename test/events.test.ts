@@ -503,6 +503,129 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     expect((await check({ cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
   });
 
+  // Graph times are coarse, so a bulk delivery can put more mails at one time than a look lists.
+  const drain = async (first: string, rounds: number, budgeted = true) => {
+    const seen: string[] = [];
+    let cursor = first;
+    let more = true;
+    for (let round = 0; round < rounds && more; round++) {
+      fake.calls = [];
+      msFake.calls = [];
+      const r = await check({ cursor });
+      expect(r.ok).toBe(true);
+      expect(r.json.truncated).toBeUndefined();
+      if (budgeted) expect(fake.calls.length + msFake.calls.length).toBeLessThanOrEqual(36);
+      seen.push(...r.json.messages.map((m) => m.message_id));
+      cursor = r.json.cursor;
+      more = r.json.has_more;
+    }
+    return { seen, cursor, more };
+  };
+  const tied = (box: ReturnType<typeof msMessage>[], n: number, at: number, to: string, prefix = "t") => {
+    for (let i = 0; i < n; i++) box.push(msMessage({ id: `${prefix}${String(i).padStart(3, "0")}`, conv: "c", from: "c@example.test", to, subject: `S${i}`, body: "b", date: new Date(at).toISOString() }));
+  };
+
+  it("works through more than 100 Microsoft mails with one identical time, then gets later mail, on six mailboxes", async () => {
+    for (const n of ["a", "b", "c"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const at = Date.now() + 1000;
+    const box = (msFake.mailboxes["x@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    tied(box, 250, at, "x@example.test");
+    const done = await drain(first.json.cursor, 300);
+    expect(done.more).toBe(false);
+    expect(done.seen).toHaveLength(250);
+    expect(new Set(done.seen).size).toBe(250);
+    box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "x@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
+    const next = await check({ cursor: done.cursor });
+    expect(next.json.messages.map((m) => m.message_id)).toEqual(["after"]);
+    expect(next.json.has_more).toBe(false);
+    expect((await check({ cursor: next.json.cursor })).json.messages).toEqual([]);
+  });
+
+  it("works through more than 100 Microsoft mails with one identical time on eleven mailboxes", async () => {
+    for (const n of ["a", "b", "c", "d", "e", "f", "g", "h"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const at = Date.now() + 1000;
+    const box = (msFake.mailboxes["y@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    tied(box, 130, at, "y@example.test");
+    addGmail("a@example.test", "g1", "Gmail while draining", { msAgo: -500 });
+    const done = await drain(first.json.cursor, 400);
+    expect(done.more).toBe(false);
+    expect(done.seen.filter((id) => id !== "g1")).toHaveLength(130);
+    expect(new Set(done.seen).size).toBe(131);
+    box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "y@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
+    expect((await check({ cursor: done.cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
+  });
+
+  it("works through a tie of more than four pages of one Microsoft mailbox in events/poll without saying mail was skipped", async () => {
+    await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
+    await stub().upsertAccount({ sub: "ms:id-m@example.test", email: "m@example.test", refreshToken: "msrt-m@example.test", scopes: ["Mail.ReadWrite", "Mail.Send", "MailboxSettings.ReadWrite", "User.Read", "offline_access"], provider: "microsoft" });
+    let cursor = (await poll({ name: "email.received", arguments: {}, cursor: null })).cursor;
+    const at = Date.now() + 1000;
+    const box = (msFake.mailboxes["m@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    tied(box, 450, at, "m@example.test");
+    const seen: string[] = [];
+    let more = true;
+    for (let round = 0; round < 60 && more; round++) {
+      const r = await poll({ name: "email.received", arguments: {}, cursor });
+      expect(r.truncated).toBe(false);
+      seen.push(...r.events.map((e) => e.data.messageId));
+      cursor = r.cursor;
+      more = r.hasMore;
+    }
+    expect(more).toBe(false);
+    expect(seen).toHaveLength(450);
+    expect(new Set(seen).size).toBe(450);
+    box.push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "m@example.test", subject: "After", body: "b", date: new Date(at + 1000).toISOString() }));
+    expect((await poll({ name: "email.received", arguments: {}, cursor })).events.map((e) => e.data.messageId)).toEqual(["after"]);
+  });
+
+  it("still takes a mail indexed late inside the overlap window, once, on six mailboxes", async () => {
+    for (const n of ["a", "b", "c"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const at = Date.now() + 1000;
+    const box = (msFake.mailboxes["x@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    const put = (id: string, t: number) => box.push(msMessage({ id, conv: "c", from: "c@example.test", to: "x@example.test", subject: id, body: "b", date: new Date(t).toISOString() }));
+    put("m1", at);
+    put("m2", at + 60_000);
+    const one = await check({ cursor: first.json.cursor });
+    expect(one.json.messages.map((m) => m.message_id)).toEqual(["m1", "m2"]);
+    put("late", at + 30_000);
+    const two = await check({ cursor: one.json.cursor });
+    expect(two.json.messages.map((m) => m.message_id)).toEqual(["late"]);
+    expect((await check({ cursor: two.json.cursor })).json.messages).toEqual([]);
+  });
+
+  it("does not report a Microsoft mail twice when a late mail pushes it past the end of a full listing", async () => {
+    for (const n of ["a", "b", "c"]) await seed(`${n}@example.test`);
+    for (const n of ["x", "y", "z"]) await seedMs(`${n}@example.test`);
+    const first = await check();
+    const at = Date.now() + 1000;
+    const box = (msFake.mailboxes["x@example.test"] = [] as ReturnType<typeof msMessage>[]);
+    for (let i = 0; i < 100; i++) box.push(msMessage({ id: `m${String(i).padStart(3, "0")}`, conv: "c", from: "c@example.test", to: "x@example.test", subject: `S${i}`, body: "b", date: new Date(at + i * 10).toISOString() }));
+    // Everything in the one full listing is reported, and the check says there may be more.
+    const seen: string[] = [];
+    let cursor = first.json.cursor;
+    for (let round = 0; round < 40; round++) {
+      const r = await check({ cursor });
+      seen.push(...r.json.messages.map((m) => m.message_id));
+      cursor = r.json.cursor;
+      if (seen.length === 100) break;
+    }
+    expect(seen).toHaveLength(100);
+    // A late mail sorts ahead of the last one, which falls out of the listing.
+    box.push(msMessage({ id: "late", conv: "c", from: "c@example.test", to: "x@example.test", subject: "Late", body: "b", date: new Date(at + 505).toISOString() }));
+    const done = await drain(cursor, 20);
+    seen.push(...done.seen);
+    expect(done.more).toBe(false);
+    expect(seen).toHaveLength(101);
+    expect(new Set(seen).size).toBe(101);
+    expect(done.seen).toEqual(["late"]);
+  });
+
   it("says so when there are more accounts than one call can check", async () => {
     for (let i = 0; i < 12; i++) await seed(`u${i}@example.test`);
     const first = await check();

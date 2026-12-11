@@ -12,6 +12,8 @@ import {
   OVERLAP_MS,
   POLL_MS,
   MAX_SEEN,
+  MAX_CARRIED,
+  MAX_TIE_SKIP,
   ROTATION_GRACE_MS,
   canonical,
   decodeCursor,
@@ -714,14 +716,16 @@ export class Hub extends DurableObject<Env> {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
         out.a[r.sub] = { w, s: [], f: w };
         truncated = true;
-      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}) };
+      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}), ...(typeof p.k === "number" ? { k: p.k } : {}) };
     }
     return { cursor: out, truncated };
   }
 
   // New mail for one account since its position, oldest first, at most `cap` new messages.
-  // `gap` means more mail sat in the window than could be listed, so some was skipped.
-  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; skipTo?: number }> {
+  // `gap` (Gmail) means more mail sat in the window than could be listed, so some was skipped. Microsoft
+  // never skips: a backlog is worked through over several looks, and `more` says there is still some.
+  // `start` is a new start point for the account, with `k` mails at exactly that time already done.
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: { f: number; k: number } }> {
     const env = await this.live();
     // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
     const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
@@ -729,7 +733,7 @@ export class Hub extends DurableObject<Env> {
     const items: Item[] = [];
     let more = false;
     let gap = false;
-    let skipTo: number | undefined;
+    let start: { f: number; k: number } | undefined;
     budget.left -= 1; // token refresh, when one is needed
     if (r.provider === "microsoft") {
       const g = this.graphFor(r, env);
@@ -737,28 +741,39 @@ export class Hub extends DurableObject<Env> {
       // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
       // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
       type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
+      // When the window starts at `f`, the first `k` mails at that time are done and are skipped.
+      const base = since === pos.f && Number.isSafeInteger(pos.k) && pos.k! > 0 && pos.k! <= MAX_TIE_SKIP ? pos.k! : 0;
       const listed: GMsg[] = [];
+      let complete = false;
       for (let page = 0; page < pages; page++) {
         budget.left -= 1;
         const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
-          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
+          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: base + page * 100 },
         });
         const value = list.value ?? [];
         listed.push(...value);
-        if (value.length < 100) break;
+        if (value.length < 100) {
+          complete = true;
+          break;
+        }
         if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
         if (page === pages - 1) more = true;
       }
       const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
-      // A full window of mail already seen leaves nothing to take, and the next look would list the same
-      // window again. Everything up to its last mail is done, so the next look starts there.
-      if (more && listed.every((m) => seen.has(m.id))) {
-        const last = Date.parse(listed[listed.length - 1].receivedDateTime ?? "");
-        if (Number.isFinite(last)) skipTo = last;
+      const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
+      // A full listing of mail already seen leaves nothing to take, and the next look would list the same
+      // mail again, so move the start to its last mail, which is how a burst of more than a listing is
+      // passed. Mail at that exact time is counted in `k`, because many mails can share one time. This
+      // gives up the overlap guard for the mail before the new start: one that is indexed late with a
+      // time in there is not seen. It only happens with a listing's worth (100 mails or more) of mail in
+      // the window, where the oldest of it is all that a look can reach.
+      const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
+      if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
+        start = { f: last, k: (last === since ? base : 0) + listed.filter((m) => timeOf(m) === last).length };
       }
       let fresh = 0;
       for (const m of listed) {
-        const t = Date.parse(m.receivedDateTime ?? "");
+        const t = timeOf(m);
         if (!Number.isFinite(t)) continue;
         // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
         if (!seen.has(m.id) && ++fresh > cap) {
@@ -766,6 +781,12 @@ export class Hub extends DurableObject<Env> {
           continue;
         }
         items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
+      }
+      // A listing cut short can leave out seen mail: a late mail listed ahead of it pushes it past the end,
+      // and it would come back as new. Keep the latest ids from before, sorted last so the next look keeps them too.
+      if (!complete) {
+        const listedIds = new Set(listed.map((m) => m.id));
+        for (const id of pos.s.slice(-MAX_CARRIED)) if (!listedIds.has(id)) items.push({ id, t: Number.MAX_SAFE_INTEGER, account: "", accountEmail: "", messageId: id, threadId: "", from: "", to: "", subject: "", date: "" });
       }
     } else {
       const gm = this.clientFor(r, env);
@@ -800,7 +821,7 @@ export class Hub extends DurableObject<Env> {
       for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
     }
     items.sort((a, b) => a.t - b.t);
-    return { items, more, gap, skipTo };
+    return { items, more, gap, start };
   }
 
   private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def?: ToolDef) {
@@ -831,7 +852,7 @@ export class Hub extends DurableObject<Env> {
       if (s.value.more) hasMore = true;
       if (s.value.gap) gap = true;
       // Mail listed from before the start is kept as seen. Left unseen it would take the cap on every look.
-      next.a[r.sub] = { ...start.a[r.sub], ...(s.value.skipTo ? { f: Math.max(from, s.value.skipTo) } : {}), s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
+      next.a[r.sub] = { ...start.a[r.sub], ...(s.value.start ?? {}), s: s.value.items.filter((x) => seen.has(x.id) || x.t < from).map((x) => x.id) };
     });
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);
