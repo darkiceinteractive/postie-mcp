@@ -2,9 +2,31 @@
   "name": "postie-mcp",
   "version": "0.2.0",
   "description": "One Claude connector for all of your Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes. Self-hosted on Cloudflare Workers.",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "gmail",
+    "outlook",
+    "microsoft-365",
+    "google-workspace",
+    "email",
+    "cloudflare-workers",
+    "claude",
+    "codex"
+  ],
+  "homepage": "https://github.com/darkiceinteractive/postie-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/darkiceinteractive/postie-mcp/issues"
+  },
   "license": "MIT",
-  "repository": { "type": "git", "url": "git+https://github.com/darkiceinteractive/postie-mcp.git" },
-  "bin": { "postie-mcp": "cli/bin.mjs" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/darkiceinteractive/postie-mcp.git"
+  },
+  "bin": {
+    "postie-mcp": "cli/bin.mjs"
+  },
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
