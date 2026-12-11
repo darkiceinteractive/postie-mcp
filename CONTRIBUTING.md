@@ -42,6 +42,16 @@ node test/ui/stub-server.mjs
 - The account page works under a strict Content Security Policy: no inline styles or scripts.
 - Add or change a test with every behaviour change, and run `npm run check` before you open a pull request.
 
+## Contributor agreement
+
+Postie is licensed under the AGPL-3.0 and is owned by Dark Ice Interactive Pty Ltd. By opening a pull request you agree that:
+
+- The contribution is your own work, or you have the right to submit it.
+- You keep the copyright in your contribution.
+- You grant Dark Ice Interactive Pty Ltd a perpetual, worldwide, non-exclusive, royalty-free, irrevocable licence to use, copy, modify, distribute, sublicense and relicense your contribution under any terms, including the AGPL-3.0 and other licences.
+
+Sign off each commit with `git commit -s` to confirm this. Pull requests without a sign-off can't be merged.
+
 ## Ideas that would help
 
 - Calendar and Drive for the same linked accounts.

@@ -241,4 +241,8 @@ New to the code? [docs/architecture.md](docs/architecture.md) shows how a reques
 
 ## Licence
 
-MIT. See [LICENSE](LICENSE).
+Copyright Dark Ice Interactive Pty Ltd. Licensed under the GNU Affero General Public License v3.0 only (AGPL-3.0). See [LICENSE](LICENSE).
+
+You can use, change and self-host Postie freely. If you change it and let other people use your changed version over a network, you must offer them its source under the same licence.
+
+Releases up to and including 0.1.1 were published under the MIT licence and stay under it.

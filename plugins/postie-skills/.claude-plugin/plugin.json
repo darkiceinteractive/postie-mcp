@@ -5,5 +5,5 @@
   "author": { "name": "Dark Ice Interactive" },
   "homepage": "https://github.com/darkiceinteractive/postie-mcp",
   "repository": "https://github.com/darkiceinteractive/postie-mcp",
-  "license": "MIT"
+  "license": "AGPL-3.0-only"
 }
