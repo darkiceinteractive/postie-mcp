@@ -1,0 +1,143 @@
+# Set up Postie
+
+This is the full walkthrough for getting every Gmail and Microsoft mailbox you have into Claude through one connector. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order.
+
+<p align="center"><img src="images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from several pigeonholes into one inbox" width="700"></p>
+
+## What you end up with
+
+- A small server running in your own Cloudflare account, at an address ending in `.workers.dev`.
+- An accounts page at that address, where you add mailboxes and choose what Claude may do in each one.
+- One connector in Claude that covers every mailbox you add, now and later.
+
+## Before you start
+
+- A Cloudflare account. It is free to create at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up) and the free Workers plan is enough for a few mailboxes.
+- A GitHub account, for the Deploy button.
+- A Google account to own a free Google Cloud project. This is needed even if most of your mailboxes are Microsoft, as you sign in to your server with a Google address.
+- About half an hour.
+
+Wherever you see `<your address>`, use the address of your server, for example `https://postie.<your-subdomain>.workers.dev`.
+
+## Part 1: Deploy it
+
+No terminal needed.
+
+1. Open [github.com/darkiceinteractive/postie](https://github.com/darkiceinteractive/postie) and choose **Deploy to Cloudflare**.
+
+   <img src="images/deploy-button.png" alt="The Postie repository on GitHub with the Deploy to Cloudflare button under the octopus picture" width="600">
+
+2. Sign in to Cloudflare and GitHub when asked. Cloudflare copies the repository into your GitHub account and deploys it to your Cloudflare account.
+3. The form asks for one value, `SETUP_CODE`. Make up a passphrase of 12 characters or more and keep it, as you type it once in Part 3. Leave the other fields as they are.
+
+   <img src="images/deploy-form.png" alt="The Cloudflare form, with the project name, the KV namespace and the SETUP_CODE field" width="450">
+
+4. Choose **Deploy**. When it finishes, open your server address. It ends in `.workers.dev`.
+
+If you would rather use a terminal, `npx postie-mcp` does the same job and walks you through the rest. It needs Node.js 22.12 or newer.
+
+## Part 2: The Google console
+
+Your server's first page shows these steps with the exact values for your address, each with a Copy button. Do them in this order, as Google will not let you skip ahead.
+
+<img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
+
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable.
+2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
+3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
+   - Application home page: `<your address>`
+   - Privacy policy link: `<your address>/privacy`
+   - Authorised domain: `<your-subdomain>.workers.dev`
+4. **Publish the app.** Under Audience choose Publish app, then Confirm. The status should read "In production". If it is left in Testing, Google expires every sign-in after 7 days.
+5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list from the setup page. A "verification required" notice appears. For your own use you do not need to submit for verification.
+6. **Create the client.** Under Clients choose Create client, set the type to Web application, and add 2 authorised redirect URIs:
+   - `<your address>/login/callback`
+   - `<your address>/google/callback`
+
+   Google then shows the Client ID and the Client secret. The secret is shown once, so copy both before you leave the page.
+
+## Part 3: Finish setup and add mailboxes
+
+1. Go back to your server address. Paste the Client ID and secret, the Google address you will sign in with (the owner address), and your setup code.
+2. Sign in with the owner address.
+3. Choose **Add a Google account** and sign in to the mailbox. Google shows "Google hasn't verified this app", which is expected as it is your own app. Choose Advanced, then continue, and tick every permission.
+4. Give the mailbox a short name, such as `personal` or `work`. This is the name you use in Claude.
+5. Repeat for each Gmail or Google Workspace mailbox.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/accounts-dark.png">
+  <img alt="The accounts page, with linked mailboxes, a switch for each permission, and panels to add Google and Microsoft accounts" src="images/accounts-light.png" width="700">
+</picture>
+
+Each mailbox has its own switches:
+
+| Switch | What it allows | Default |
+|---|---|---|
+| Read | Search, open threads, attachments, labels | on |
+| Organise | Archive, mark read, star, label, trash | on |
+| Draft | Write, reply and forward as drafts | on |
+| Send | Send a draft you have reviewed | off |
+| Settings | Filters or inbox rules, send-as | off |
+
+Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
+
+## Part 4: Microsoft mailboxes (optional)
+
+Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your Gmail accounts in the same connector. You register one app in Microsoft Entra, once.
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), go to App registrations, then New registration. Use any plain name and set:
+   - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
+   - Redirect URI (Web): `<your address>/microsoft/callback`
+2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Settings switch.
+4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
+
+A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
+
+## Part 5: Connect Claude
+
+The connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button.
+
+**claude.ai and Claude Desktop**
+
+1. Open Customize, then Connectors.
+2. Choose Add, then Add custom connector.
+3. Enter a name and the connector address, then choose Continue, then Add.
+4. Choose Connect and sign in with the owner address.
+
+**Claude Code**
+
+```bash
+claude mcp add --transport http postie <your address>/mcp
+```
+
+Then run `/mcp` in Claude Code and authenticate.
+
+## Part 6: Check it
+
+Start a new chat and ask:
+
+- "Which accounts do I have linked?"
+- "What came in today across all my inboxes?"
+- "Find the invoice from Acme in work."
+- "Draft a reply to that from personal."
+
+Results say which account each message came from. To add another mailbox later, open your server address and add it. It is available in Claude straight away and there is nothing to change in Claude.
+
+## If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| "Google hasn't verified this app" | Expected, as it is your own app. Choose Advanced, then continue. |
+| `redirect_uri_mismatch` | A redirect URI does not match your address exactly. Check both in the Google client. |
+| Publish app is greyed out | Fill in all 3 Branding fields first. |
+| A mailbox shows "Sign in again" after about a week | The Google app is still in Testing. Publish it, then add the mailbox again. |
+| A mailbox shows "Needs permissions" | A box was left unticked on the consent screen. Add it again and tick them all. |
+| A work account is refused | The organisation's administrator has to allow your Google or Entra app. |
+| Claude does not offer a tool, such as sending | Switch it on for at least one mailbox, then start a new chat. |
+
+More in the [README](../README.md#help). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.
+
+## Updating later
+
+Sync your copy of the repository on GitHub and Cloudflare redeploys it. Your settings and linked mailboxes stay.
