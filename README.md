@@ -95,11 +95,13 @@ The steps that are yours: signing in to Cloudflare, the Google console clicks, s
 
 ### Let a coding agent drive it
 
-Paste this into Claude Code or another coding agent:
+Copy this prompt into Claude Code, Codex or another coding agent:
 
 ```text
-Set up Postie for me. Run `npx postie-mcp check` and follow each next_action it prints (the subcommands check, deploy, google-steps, secrets, verify and connect all print JSON). Stop for anything I must do by hand, such as the Cloudflare login, Google console clicks and sign-ins, and tell me exactly what to click. Ask me before you deploy. Never print the Google client secret.
+Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme and follow it. If you can't fetch it, run `npx postie-mcp check` and follow each next_action it prints. Stop for anything I must do by hand, such as sign-ins and Google console clicks, and tell me exactly what to click. Ask me before you deploy. Never read or print the Google client secret.
 ```
+
+The link serves [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) from this repository. It counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
 
 ## Add Microsoft mailboxes
 

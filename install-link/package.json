@@ -1,0 +1,15 @@
+{
+  "name": "postie-install-link",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "tsc --noEmit && vitest run && wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.171.0"
+  }
+}

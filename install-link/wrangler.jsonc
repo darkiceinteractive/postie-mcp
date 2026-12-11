@@ -1,0 +1,10 @@
+{
+  "name": "postie-install-link",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "rules": [{ "type": "Text", "globs": ["**/*.md"], "fallthrough": true }],
+  "analytics_engine_datasets": [{ "binding": "FETCHES", "dataset": "postie_install_fetches" }],
+  "vars": {
+    "SOURCE_URL": "https://raw.githubusercontent.com/darkiceinteractive/postie/main/AI-AUTO-SETUP.md"
+  }
+}
