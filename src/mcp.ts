@@ -34,7 +34,7 @@ function registerPrompts(server: McpServer, baseUrl: string) {
   server.registerPrompt(
     "add-account",
     { title: "Add a mail account", description: "Get the link to add another account." },
-    () => say(`I want to link another Google or Microsoft account. Give me this link and tell me to choose Add a Google account or Add a Microsoft account there: ${baseUrl}/`),
+    () => say(`I want to link another Google, Microsoft or Zoho account. Give me this link and tell me to choose Add a Google account, Add a Microsoft account or Add a Zoho account there: ${baseUrl}/`),
   );
 }
 
@@ -56,7 +56,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
           { name: "postie", title: "Postie", version: "0.2.0", websiteUrl: `${baseUrl}/`, icons: [{ src: `${baseUrl}/icons/postie.svg`, mimeType: "image/svg+xml" }, { src: `${baseUrl}/icons/postie-192.png`, mimeType: "image/png", sizes: ["192x192"] }] },
           {
             capabilities: { extensions: { [EVENTS_EXT]: {} } },
-            instructions: `Postie gives access to every mail account the user has linked, Gmail and Microsoft, through this one connector. Call list_accounts to see them, and use account "all" to search every account at once. Accounts are added, removed and given permissions on the accounts page at ${baseUrl}/ and not in this chat. When the user wants to add another account, change what is allowed for an account, or fix one that needs signing in again, give them that link.`,
+            instructions: `Postie gives access to every mail account the user has linked, Gmail, Microsoft and Zoho, through this one connector. Call list_accounts to see them, and use account "all" to search every account at once. Accounts are added, removed and given permissions on the accounts page at ${baseUrl}/ and not in this chat. When the user wants to add another account, change what is allowed for an account, or fix one that needs signing in again, give them that link.`,
           },
         );
         // Only tools some account allows are registered. That shapes what clients see; hub.callTool checks again on every call.

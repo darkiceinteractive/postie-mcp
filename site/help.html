@@ -133,6 +133,14 @@
             <dt>Fix</dt><dd>In Clients, check that they match your address exactly: <code>&lt;your address&gt;/login/callback</code> and <code>&lt;your address&gt;/google/callback</code>.</dd>
           </dl>
         </div>
+
+        <div class="trouble" id="t-zoho">
+          <h3>Zoho says the redirect URI is invalid, or will not add a mailbox</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>The client in the Zoho API Console is not a Server-based Application, its redirect URI does not match your address, or the mailbox is in a Zoho data centre that is not switched on for the client or not supported.</dd>
+            <dt>Fix</dt><dd>Check the redirect URI is exactly <code>&lt;your address&gt;/zoho/callback</code>. For a mailbox in another data centre, turn that data centre on in the client's Settings and tick the shared credentials box. Supported data centres are US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</dd>
+          </dl>
+        </div>
       </section>
 
       <section class="part" id="faq">

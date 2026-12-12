@@ -1,5 +1,5 @@
 // Worker entry point. The OAuth provider wraps everything: it sends /mcp to mcp.ts after checking the token, and every other path to defaultHandler.
-// defaultHandler routes sign-in (authorize.ts), account linking (google-link.ts, microsoft-link.ts), /api/* (api.ts) and static files.
+// defaultHandler routes sign-in (authorize.ts), account linking (google-link.ts, microsoft-link.ts, zoho-link.ts), /api/* (api.ts) and static files.
 // Env is resolved first (setup.ts resolveEnv) so values saved on the setup page reach every handler.
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { handleApi } from "./api";
@@ -9,6 +9,7 @@ import { publicOrigin } from "./env";
 import { handleGoogleCallback, handleGoogleStart } from "./google-link";
 import { handleMicrosoftCallback, handleMicrosoftStart } from "./microsoft-link";
 import { mcpApiHandler } from "./mcp";
+import { handleZohoCallback, handleZohoStart } from "./zoho-link";
 import { originAllowed, withSecurityHeaders } from "./session";
 import { resolveEnv } from "./setup";
 
@@ -30,6 +31,8 @@ const defaultHandler: ExportedHandler<Env> = {
     if (pathname === "/google/callback" && request.method === "GET") return handleGoogleCallback(request, env);
     if (pathname === "/microsoft/start" && request.method === "GET") return handleMicrosoftStart(request, env);
     if (pathname === "/microsoft/callback" && request.method === "GET") return handleMicrosoftCallback(request, env);
+    if (pathname === "/zoho/start" && request.method === "GET") return handleZohoStart(request, env);
+    if (pathname === "/zoho/callback" && request.method === "GET") return handleZohoCallback(request, env);
     if (pathname.startsWith("/api/")) return handleApi(request, env);
     // Anything left over is a static file from public/. A missing file gets a plain 404; found files get the security headers.
     if (request.method === "GET" || request.method === "HEAD") {

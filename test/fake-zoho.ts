@@ -1,0 +1,521 @@
+// Fake Zoho for tests, registered with useHandlers() from fake-google.ts so one fetch replacement serves all three providers.
+// State lives on `zohoFake`: call zohoFake.reset() between tests and read zohoFake.calls to see what the server sent. All values are fake.
+// Shapes follow the live probe of 13 Dec 2026: string ids, HTML-escaped addresses, "Not Provided" for an empty Cc, no threadId on a
+// message outside a conversation, reads only through the folder, no draft update or send in place, forward as a draft answers 500.
+import { HttpResponse, http } from "msw";
+import { useHandlers } from "./fake-google";
+
+// Hosts for ZOHO_ACCOUNTS_BASE and ZOHO_MAIL_BASE in vitest.config.ts. They stand in for every data centre.
+export const ZOHO_ACCOUNTS = "https://zohoaccounts.test";
+export const ZOHO_MAIL = "https://zohomail.test";
+export const ZOHO_CLIENT_ID = "1000.FAKEZOHOCLIENTID0000000000000";
+export const ZOHO_CLIENT_SECRET = "fake-zoho-secret-value";
+
+export const ZOHO_FOLDER_IDS = {
+  inbox: "1001",
+  drafts: "1002",
+  templates: "1003",
+  snoozed: "1004",
+  sent: "1005",
+  spam: "1006",
+  trash: "1007",
+  outbox: "1008",
+  archive: "1009",
+  // User folders report folderType "Inbox" too.
+  projects: "1101",
+  clients: "1102",
+} as const;
+export type ZohoFolderName = keyof typeof ZOHO_FOLDER_IDS;
+
+const FOLDER_LIST = [
+  { folderId: ZOHO_FOLDER_IDS.inbox, folderName: "Inbox", folderType: "Inbox" },
+  { folderId: ZOHO_FOLDER_IDS.drafts, folderName: "Drafts", folderType: "Drafts" },
+  { folderId: ZOHO_FOLDER_IDS.templates, folderName: "Templates", folderType: "Templates" },
+  { folderId: ZOHO_FOLDER_IDS.snoozed, folderName: "Snoozed", folderType: "Snoozed" },
+  { folderId: ZOHO_FOLDER_IDS.sent, folderName: "Sent", folderType: "Sent" },
+  { folderId: ZOHO_FOLDER_IDS.spam, folderName: "Spam", folderType: "Spam" },
+  { folderId: ZOHO_FOLDER_IDS.trash, folderName: "Trash", folderType: "Trash" },
+  { folderId: ZOHO_FOLDER_IDS.outbox, folderName: "Outbox", folderType: "Outbox" },
+  { folderId: ZOHO_FOLDER_IDS.projects, folderName: "Projects", folderType: "Inbox" },
+  { folderId: ZOHO_FOLDER_IDS.clients, folderName: "Clients", folderType: "Inbox" },
+  { folderId: ZOHO_FOLDER_IDS.archive, folderName: "Archive", folderType: "Archive" },
+].map((f) => ({ ...f, path: `/${f.folderName}`, isArchived: 0, imapAccess: true, VW: false, HIDE: false, folderIcon: "default", URI: `${ZOHO_MAIL}/api/accounts/x/folders/${f.folderId}` }));
+
+export type FakeZohoAttachment = { attachmentId: string; attachmentName: string; attachmentSize: number; data: string };
+
+export type FakeZohoMsg = {
+  messageId: string;
+  folderId: string;
+  threadId?: string;
+  subject: string;
+  summary: string;
+  sender: string;
+  fromAddress: string;
+  toAddress: string;
+  ccAddress: string;
+  receivedTime: string;
+  sentDateInGMT: string;
+  // "0" unread, "1" read.
+  status: string;
+  flagid: string;
+  hasAttachment: string;
+  priority: string;
+  size: string;
+  content: string;
+  mailFormat: "html" | "plaintext";
+  archived: boolean;
+  labelIds: string[];
+  attachments: FakeZohoAttachment[];
+  // Extra headers for the header call, such as In-Reply-To, References and Bcc.
+  headers: Record<string, string>;
+};
+
+// Zoho lists addresses as "Name"&lt;a@b&gt; and an empty list as "Not Provided".
+function escapeList(list: string): string {
+  const items = list.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!items.length) return "Not Provided";
+  return items
+    .map((item) => {
+      const m = /^(.*?)\s*<([^<>]+)>$/.exec(item);
+      return m ? `"${m[1].replace(/"/g, "")}"&lt;${m[2]}&gt;` : `&lt;${item}&gt;`;
+    })
+    .join(",");
+}
+const bare = (s: string) => (/<([^<>]+)>/.exec(s)?.[1] ?? s).trim();
+const nameOf = (s: string) => (/^(.*?)\s*<[^<>]+>$/.exec(s)?.[1] ?? "").replace(/"/g, "").trim();
+
+/** A message as the fake stores it. `from`, `to` and `cc` take "Name <a@b>" or "a@b", comma separated. */
+export function zohoMessage(m: {
+  id: string;
+  folder?: ZohoFolderName;
+  thread?: string;
+  from: string;
+  to: string;
+  cc?: string;
+  subject: string;
+  body: string;
+  html?: boolean;
+  date?: string;
+  read?: boolean;
+  flag?: string;
+  labels?: string[];
+  attachments?: FakeZohoAttachment[];
+  headers?: Record<string, string>;
+  archived?: boolean;
+}): FakeZohoMsg {
+  const time = String(Date.parse(m.date ?? "2026-12-01T09:00:00Z"));
+  return {
+    messageId: m.id,
+    folderId: ZOHO_FOLDER_IDS[m.folder ?? "inbox"],
+    ...(m.thread ? { threadId: m.thread } : {}),
+    subject: m.subject,
+    summary: m.body.replace(/<[^>]+>/g, "").slice(0, 40),
+    sender: nameOf(m.from) || bare(m.from),
+    fromAddress: bare(m.from),
+    toAddress: escapeList(m.to),
+    ccAddress: escapeList(m.cc ?? ""),
+    receivedTime: time,
+    sentDateInGMT: time,
+    status: m.read ? "1" : "0",
+    flagid: m.flag ?? "flag_not_set",
+    hasAttachment: m.attachments?.length ? "1" : "0",
+    priority: "3",
+    size: String(m.body.length),
+    content: m.body,
+    mailFormat: m.html ? "html" : "plaintext",
+    archived: m.archived ?? false,
+    labelIds: m.labels ?? [],
+    attachments: m.attachments ?? [],
+    headers: m.headers ?? {},
+  };
+}
+
+export interface FakeZohoMailbox {
+  accountId: string;
+  zuid: number;
+  email: string;
+  messages: FakeZohoMsg[];
+  labels: { labelId: string; displayName: string; color: string }[];
+}
+
+type Call = { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "mail" | "token" | "revoke" };
+
+export const zohoFake = {
+  // code -> who signs in and what they grant.
+  codes: {} as Record<string, { zuid: number; email: string; scope: string; refresh?: string }>,
+  // Keyed by address.
+  mailboxes: {} as Record<string, FakeZohoMailbox>,
+  // Refresh tokens Zoho no longer accepts (answered with invalid_code).
+  invalidCode: new Set<string>(),
+  // Mailboxes whose access tokens are refused, as an expired one is.
+  unauthorized: new Set<string>(),
+  // Answer the next token request with Zoho's "too many requests" refusal.
+  tokenLimited: false,
+  // Paths (after /api) to answer once as throttled: "429" with Retry-After 0, or "text" as a 400 that says the limit was reached.
+  throttleOnce: new Map<string, "429" | "text">(),
+  // Which revoke path accepts a token; "none" refuses both.
+  revokeAt: "token/revoke" as "token/revoke" | "revoke/token" | "none",
+  revoked: [] as string[],
+  // Mail sent through POST /messages without mode: the request body as received.
+  sent: [] as any[],
+  // Answer the next send with this HTTP status instead of sending.
+  failSend: 0,
+  // Answer draft deletes with 500.
+  failDelete: false,
+  uploads: {} as Record<string, { name: string; bytes: Uint8Array; path: string }>,
+  calls: [] as Call[],
+  tokenForms: [] as Record<string, string>[],
+  seq: 0,
+  reset() {
+    this.codes = {};
+    this.mailboxes = {};
+    this.invalidCode.clear();
+    this.unauthorized.clear();
+    this.tokenLimited = false;
+    this.throttleOnce.clear();
+    this.revokeAt = "token/revoke";
+    this.revoked = [];
+    this.sent = [];
+    this.failSend = 0;
+    this.failDelete = false;
+    this.uploads = {};
+    this.calls = [];
+    this.tokenForms = [];
+    this.seq = 0;
+  },
+  /** The mailbox for an address, made empty on first use. */
+  mailbox(email: string): FakeZohoMailbox {
+    const n = Object.keys(this.mailboxes).length + 1;
+    return (this.mailboxes[email] ??= { accountId: `5550000000000${n}`, zuid: 7770000 + n, email, messages: [], labels: [{ labelId: "4400000000001", displayName: "Clients", color: "#ffd700" }] });
+  },
+  /** Calls to the mail API, with `path` relative to /api/accounts/<accountId>. */
+  mailCalls(email?: string) {
+    return this.calls.filter((c) => c.kind === "mail" && (!email || c.mailbox === email));
+  },
+};
+
+const nextId = () => String(9_100_000_000_000 + ++zohoFake.seq);
+
+const ok = (data?: unknown, code = 200) => HttpResponse.json({ status: { code, description: "success" }, ...(data !== undefined ? { data } : {}) }, { status: code });
+const fail = (status: number, data: Record<string, string>, description = status === 500 ? "Internal Error" : "Invalid Input") => HttpResponse.json({ status: { code: status, description }, data }, { status });
+
+// Access tokens are "zat-" + the refresh token; refresh tokens are "zrt-<email>".
+const mailboxOf = (req: Request) => (req.headers.get("authorization") ?? "").replace(/^Zoho-oauthtoken zat-zrt-/, "");
+
+const listItem = (m: FakeZohoMsg) => {
+  const { content: _c, mailFormat: _f, archived: _a, labelIds: _l, attachments: _t, headers: _h, threadId, ...rest } = m;
+  return { ...rest, calendarType: 0, status2: "0", hasInline: "false", ...(threadId ? { threadId, threadCount: "2" } : {}) };
+};
+
+function parseDmy(s: string): number {
+  const m = /^(\d{2})-([A-Za-z]{3})-(\d{4})$/.exec(s);
+  if (!m) return NaN;
+  const month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m[2].toLowerCase());
+  return month < 0 ? NaN : Date.UTC(Number(m[3]), month, Number(m[1]));
+}
+
+// Search keys are terms joined with "::". A bare word is refused, as the live API refused it.
+function search(box: FakeZohoMailbox, key: string): FakeZohoMsg[] | null {
+  if (key === "newMails") return box.messages.filter((m) => m.status === "0");
+  if (key.includes(":or:")) return [];
+  let out = [...box.messages];
+  for (const term of key.split("::")) {
+    const i = term.indexOf(":");
+    if (i <= 0) {
+      if (term === "newMails") {
+        out = out.filter((m) => m.status === "0");
+        continue;
+      }
+      return null;
+    }
+    const op = term.slice(0, i).toLowerCase();
+    const val = term.slice(i + 1).replace(/^"|"$/g, "").toLowerCase();
+    const has = (s: string) => s.toLowerCase().includes(val);
+    if (op === "subject") out = out.filter((m) => has(m.subject));
+    else if (op === "sender") out = out.filter((m) => has(m.fromAddress) || has(m.sender));
+    else if (op === "to") out = out.filter((m) => has(m.toAddress));
+    else if (op === "cc") out = out.filter((m) => has(m.ccAddress));
+    else if (op === "entire") out = out.filter((m) => has(m.subject) || has(m.content) || has(m.fromAddress));
+    else if (op === "in") out = out.filter((m) => FOLDER_LIST.find((f) => f.folderId === m.folderId)?.folderName.toLowerCase() === val);
+    else if (op === "has" && val === "attachment") out = out.filter((m) => m.attachments.length > 0);
+    else if (op === "fromdate") out = out.filter((m) => Number(m.receivedTime) >= parseDmy(term.slice(i + 1)));
+    else if (op === "todate") out = out.filter((m) => Number(m.receivedTime) < parseDmy(term.slice(i + 1)) + 86_400_000);
+    else return null;
+  }
+  return out.sort((a, b) => Number(b.receivedTime) - Number(a.receivedTime));
+}
+
+function view(box: FakeZohoMailbox, q: URLSearchParams): FakeZohoMsg[] {
+  let out = [...box.messages];
+  const folderId = q.get("folderId");
+  const threadId = q.get("threadId");
+  if (folderId) out = out.filter((m) => m.folderId === folderId);
+  if (threadId) {
+    out = out.filter((m) => m.threadId === threadId);
+    if (!folderId && q.get("includesent") !== "true") out = out.filter((m) => m.folderId !== ZOHO_FOLDER_IDS.sent);
+  }
+  if (q.get("includearchive") !== "true") out = out.filter((m) => !m.archived);
+  const status = q.get("status");
+  if (status === "unread") out = out.filter((m) => m.status === "0");
+  if (status === "read") out = out.filter((m) => m.status === "1");
+  const label = q.get("labelid");
+  if (label) out = out.filter((m) => m.labelIds.includes(label));
+  if (q.get("flaggedMails") === "true") out = out.filter((m) => m.flagid !== "flag_not_set");
+  const asc = q.get("sortorder") === "true";
+  out.sort((a, b) => (asc ? Number(a.receivedTime) - Number(b.receivedTime) : Number(b.receivedTime) - Number(a.receivedTime)));
+  const start = Math.max(1, Number(q.get("start") ?? 1));
+  const limit = Math.min(200, Math.max(1, Number(q.get("limit") ?? 10)));
+  return out.slice(start - 1, start - 1 + limit);
+}
+
+// Applies an updatemessage body. Archived mail is left out unless isArchive is true, for the modes whose docs say so.
+function updateMessages(box: FakeZohoMailbox, body: any): Response {
+  const ids: string[] = (body.messageId ?? []).map(String);
+  const threads: string[] = (body.threadId ?? []).map(String);
+  const skipArchived = ["setFlag", "moveMessage", "applyLabel", "removeLabel"].includes(body.mode) && body.isArchive !== true;
+  const targets = box.messages.filter((m) => (ids.includes(m.messageId) || (m.threadId && threads.includes(m.threadId))) && !(skipArchived && m.archived));
+  for (const m of targets) {
+    switch (body.mode) {
+      case "markAsRead":
+        m.status = "1";
+        break;
+      case "markAsUnread":
+        m.status = "0";
+        break;
+      case "setFlag":
+        m.flagid = String(body.flagid);
+        break;
+      case "archiveMails":
+        m.archived = true;
+        break;
+      case "unArchiveMails":
+        m.archived = false;
+        break;
+      case "moveMessage":
+        if (!FOLDER_LIST.some((f) => f.folderId === String(body.destfolderId))) return fail(404, { errorCode: "INVALID_FOLDER" });
+        m.folderId = String(body.destfolderId);
+        break;
+      case "applyLabel":
+        m.labelIds = [...new Set([...m.labelIds, ...(body.labelId ?? []).map(String)])];
+        break;
+      case "removeLabel":
+        m.labelIds = m.labelIds.filter((l) => !(body.labelId ?? []).map(String).includes(l));
+        break;
+      default:
+        return fail(400, { moreInfo: `Unknown mode ${body.mode}` });
+    }
+  }
+  return ok();
+}
+
+/** Builds a stored message from a POST /messages body, with its attachments taken from earlier uploads. */
+function fromBody(box: FakeZohoMailbox, body: any, folder: ZohoFolderName): FakeZohoMsg | Response {
+  const atts: FakeZohoAttachment[] = [];
+  for (const a of body.attachments ?? []) {
+    const up = zohoFake.uploads[a.storeName];
+    if (!up || up.path !== a.attachmentPath) return fail(400, { moreInfo: "Invalid attachment" });
+    atts.push({ attachmentId: nextId(), attachmentName: a.attachmentName ?? up.name, attachmentSize: up.bytes.length, data: btoa(String.fromCharCode(...up.bytes)) });
+  }
+  const headers: Record<string, string> = {};
+  if (body.inReplyTo) headers["In-Reply-To"] = body.inReplyTo;
+  if (body.refHeader) headers.References = body.refHeader;
+  if (body.bccAddress) headers.Bcc = body.bccAddress;
+  return zohoMessage({
+    id: nextId(),
+    folder,
+    from: body.fromAddress ?? box.email,
+    to: body.toAddress ?? "",
+    cc: body.ccAddress,
+    subject: body.subject ?? "",
+    body: body.content ?? "",
+    html: body.mailFormat === "html",
+    date: new Date().toISOString(),
+    read: true,
+    attachments: atts,
+    headers,
+  });
+}
+
+const created = (m: FakeZohoMsg, body: any) => ok({ messageId: m.messageId, subject: m.subject, fromAddress: m.fromAddress, toAddress: body.toAddress ?? "", content: m.content, mailFormat: m.mailFormat, mailId: `<${m.messageId}@zohomail.test>`, ...(body.mode ? { mode: body.mode } : {}) });
+
+async function mailApi(request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  const rel = url.pathname.replace(/^\/api/, "");
+  const email = mailboxOf(request);
+  const text = request.method === "GET" || request.method === "DELETE" ? "" : request.headers.get("content-type") === "application/octet-stream" ? "" : await request.text();
+  const raw = request.headers.get("content-type") === "application/octet-stream" ? new Uint8Array(await request.arrayBuffer()) : undefined;
+  const body = text ? JSON.parse(text) : undefined;
+  const box = zohoFake.mailboxes[email];
+  const accountPath = box ? rel.replace(new RegExp(`^/accounts/${box.accountId}/?`), "") : rel;
+  zohoFake.calls.push({ method: request.method, path: box && accountPath !== rel ? accountPath : rel, query: Object.fromEntries(url.searchParams), body: raw ? `<${raw.length} bytes>` : body, mailbox: email, kind: "mail" });
+  if (!box || zohoFake.unauthorized.has(email)) return fail(401, { errorCode: "INVALID_OAUTHTOKEN" });
+  const throttle = zohoFake.throttleOnce.get(rel) ?? zohoFake.throttleOnce.get(accountPath);
+  if (throttle) {
+    zohoFake.throttleOnce.delete(rel);
+    zohoFake.throttleOnce.delete(accountPath);
+    if (throttle === "429") return HttpResponse.json({ status: { code: 429, description: "Too Many Requests" } }, { status: 429, headers: { "retry-after": "0" } });
+    return fail(400, { moreInfo: "Request limit reached for this API" });
+  }
+  if (rel === "/accounts" && request.method === "GET") {
+    return ok([
+      {
+        type: "ZOHO_ACCOUNT",
+        accountId: box.accountId,
+        zuid: box.zuid,
+        primaryEmailAddress: box.email,
+        mailboxAddress: box.email,
+        incomingUserName: box.email,
+        displayName: "Fake Owner",
+        emailAddress: [
+          { mailId: box.email, isPrimary: true, isAlias: false, isConfirmed: true },
+          { mailId: `alias-${box.email}`, isPrimary: false, isAlias: true, isConfirmed: true },
+        ],
+        enabled: true,
+        status: true,
+      },
+    ]);
+  }
+  if (accountPath === rel) return fail(404, { errorCode: "INVALID_ACCOUNT" });
+  const p = accountPath;
+  const msgs = box.messages;
+  const inFolder = (f: string, id: string) => msgs.find((m) => m.folderId === f && m.messageId === id);
+  let m: RegExpExecArray | null;
+
+  if (p === "folders" && request.method === "GET") return ok(FOLDER_LIST);
+  if (p === "labels") {
+    if (request.method === "POST") {
+      if (!body?.displayName) return fail(400, { moreInfo: "displayName is mandatory" });
+      const label = { labelId: nextId(), displayName: body.displayName, color: body.color ?? "#ffd700" };
+      box.labels.push(label);
+      return ok({ ...label, sequence: box.labels.length, tagId: label.labelId }, 201);
+    }
+    return ok(box.labels.map((l, i) => ({ ...l, sequence: i + 1, tagId: l.labelId })));
+  }
+  if (p === "messages/view" && request.method === "GET") return ok(view(box, url.searchParams).map(listItem));
+  if (p === "messages/search" && request.method === "GET") {
+    const hits = search(box, url.searchParams.get("searchKey") ?? "");
+    if (!hits) return fail(400, { moreInfo: "Invalid search query" });
+    return ok(hits.slice(0, Math.min(200, Number(url.searchParams.get("limit") ?? 10))).map(listItem));
+  }
+  if (p === "updatemessage" && request.method === "PUT") return updateMessages(box, body ?? {});
+  if (p === "messages/attachments" && request.method === "POST") {
+    const n = nextId();
+    const name = url.searchParams.get("fileName") ?? "file";
+    zohoFake.uploads[`store${n}`] = { name, bytes: raw ?? new Uint8Array(), path: `/Mail/upload/${n}` };
+    return ok({ storeName: `store${n}`, attachmentPath: `/Mail/upload/${n}`, attachmentName: name });
+  }
+  if (p === "messages" && request.method === "POST") {
+    if (!body?.fromAddress || (!body.toAddress && body.mode !== "draft")) return fail(400, { moreInfo: "Mandatory field missing" });
+    if (body.mode === "draft") {
+      const d = fromBody(box, body, "drafts");
+      if (d instanceof Response) return d;
+      msgs.push(d);
+      return created(d, body);
+    }
+    if (zohoFake.failSend) {
+      const status = zohoFake.failSend;
+      zohoFake.failSend = 0;
+      return fail(status, { moreInfo: "Send failed" });
+    }
+    const s = fromBody(box, body, "sent");
+    if (s instanceof Response) return s;
+    zohoFake.sent.push(body);
+    msgs.push(s);
+    // Mail to oneself arrives in the Inbox as a separate message with its own id and, as live, no threadId.
+    if (String(body.toAddress).toLowerCase().split(",").map(bare).includes(box.email.toLowerCase())) msgs.push({ ...s, messageId: nextId(), folderId: ZOHO_FOLDER_IDS.inbox, status: "0" });
+    return created(s, body);
+  }
+  if ((m = /^messages\/(\d+)$/.exec(p))) {
+    if (request.method === "PUT") return fail(404, { errorCode: "INVALID_INPUT" });
+    if (request.method !== "POST") return fail(404, { errorCode: "INVALID_INPUT" });
+    const orig = msgs.find((x) => x.messageId === m![1]);
+    if (!body?.action) return fail(400, { moreInfo: "Value not found for key action" });
+    if (!orig) return fail(404, { errorCode: "INVALID_MESSAGE" });
+    if (body.action === "forward") return fail(500, { moreInfo: "An internal error occurred" });
+    if (body.action !== "reply" && body.action !== "replyall") return fail(400, { moreInfo: "zoho\\-inputstream Input does not match the given pattern" });
+    if (body.mode !== "draft") return fail(400, { moreInfo: "Only drafts in this fake" });
+    orig.threadId ??= nextId();
+    const d = fromBody(box, { ...body, subject: `Re: ${orig.subject}` }, "drafts");
+    if (d instanceof Response) return d;
+    d.threadId = orig.threadId;
+    d.headers["In-Reply-To"] = `<${orig.messageId}@zohomail.test>`;
+    d.headers.References = `<${orig.messageId}@zohomail.test>`;
+    msgs.push(d);
+    return ok({ messageId: d.messageId, action: body.action, mode: "draft", fromAddress: d.fromAddress, toAddress: body.toAddress ?? "", content: d.content, mailId: `<${d.messageId}@zohomail.test>` });
+  }
+  if ((m = /^messages\/(\d+)\/details$/.exec(p))) return fail(404, { errorCode: "INVALID_MESSAGE_ID" });
+  if ((m = /^messages\/(\d+)\/originalmessage$/.exec(p))) {
+    const msg = msgs.find((x) => x.messageId === m![1]);
+    if (!msg) return fail(404, { errorCode: "INVALID_MESSAGE_ID" });
+    return ok({ messageId: Number(msg.messageId), content: `From: ${msg.fromAddress}\r\nSubject: ${msg.subject}\r\nX-Mailer: Zoho Mail\r\nUser-Agent: Zoho Mail\r\n\r\n${msg.content}` });
+  }
+  if ((m = /^folders\/(\d+)\/messages\/(\d+)(?:\/(details|content|header|attachmentinfo|attachments\/(\d+)))?$/.exec(p))) {
+    const msg = inFolder(m[1], m[2]);
+    if (!msg) return fail(404, { errorCode: "INVALID_MESSAGE_ID" });
+    const what = m[3];
+    if (!what && request.method === "DELETE") {
+      if (zohoFake.failDelete) return fail(500, { moreInfo: "Delete failed" });
+      msgs.splice(msgs.indexOf(msg), 1);
+      return ok({ cId: 1 });
+    }
+    if (request.method !== "GET") return fail(404, { errorCode: "INVALID_INPUT" });
+    if (what === "details") return ok(listItem(msg));
+    if (what === "content") return ok({ messageId: Number(msg.messageId), content: msg.content });
+    if (what === "header") {
+      const h: Record<string, string[]> = { From: [msg.fromAddress], To: [msg.toAddress], Subject: [msg.subject], "Message-ID": [`<${msg.messageId}@zohomail.test>`] };
+      for (const [k, v] of Object.entries(msg.headers)) h[k] = [v];
+      return ok({ headerContent: h, messageId: Number(msg.messageId) });
+    }
+    if (what === "attachmentinfo") return ok({ attachments: msg.attachments.map(({ data: _d, ...a }) => a), messageId: msg.messageId });
+    if (what?.startsWith("attachments/")) {
+      const att = msg.attachments.find((a) => a.attachmentId === m![4]);
+      if (!att) return fail(404, { errorCode: "INVALID_ATTACHMENT" });
+      const bytes = Uint8Array.from(atob(att.data), (c) => c.charCodeAt(0));
+      return new HttpResponse(bytes, { headers: { "content-type": "application/octet-stream" } });
+    }
+  }
+  return fail(404, { errorCode: `unhandled ${p}` });
+}
+
+const tokenAnswer = (body: Record<string, unknown>, status = 200) => HttpResponse.json(body, { status });
+
+async function revoke(request: Request, at: "token/revoke" | "revoke/token") {
+  const url = new URL(request.url);
+  const text = await request.text();
+  const token = new URLSearchParams(text).get("token") ?? url.searchParams.get("token") ?? "";
+  zohoFake.calls.push({ method: "POST", path: `oauth/v2/${at}`, query: {}, body: undefined, mailbox: token.replace(/^zrt-/, ""), kind: "revoke" });
+  if (zohoFake.revokeAt !== at) return tokenAnswer({ error: "invalid_request" }, 400);
+  zohoFake.revoked.push(token);
+  return tokenAnswer({ status: "success" });
+}
+
+const handlers = [
+  http.post(`${ZOHO_ACCOUNTS}/oauth/v2/token`, async ({ request }) => {
+    const form = Object.fromEntries(new URLSearchParams(await request.text()).entries()) as Record<string, string>;
+    zohoFake.tokenForms.push(form);
+    if (zohoFake.tokenLimited) {
+      zohoFake.tokenLimited = false;
+      return tokenAnswer({ error: "Access Denied", error_description: "You have made too many requests continuously. Please try again after some time." }, 400);
+    }
+    // Zoho answers a refused token request with HTTP 200 and an error field.
+    if (form.client_id !== ZOHO_CLIENT_ID || form.client_secret !== ZOHO_CLIENT_SECRET) return tokenAnswer({ error: "invalid_client" });
+    if (form.grant_type === "refresh_token") {
+      const rt = form.refresh_token ?? "";
+      zohoFake.calls.push({ method: "POST", path: "oauth/v2/token", query: {}, body: undefined, mailbox: rt.replace(/^zrt-/, ""), kind: "token" });
+      if (zohoFake.invalidCode.has(rt) || !rt.startsWith("zrt-")) return tokenAnswer({ error: "invalid_code" });
+      return tokenAnswer({ access_token: `zat-${rt}`, scope: "ZohoMail.messages.ALL ZohoMail.accounts.READ", api_domain: "https://www.zohoapis.test", token_type: "Bearer", expires_in: 3600 });
+    }
+    if (form.grant_type !== "authorization_code") return tokenAnswer({ error: "unsupported_grant_type" });
+    const c = zohoFake.codes[form.code ?? ""];
+    if (!c) return tokenAnswer({ error: "invalid_code" });
+    const box = zohoFake.mailbox(c.email);
+    box.zuid = c.zuid;
+    const refresh = c.refresh ?? `zrt-${c.email}`;
+    return tokenAnswer({ access_token: `zat-${refresh}`, refresh_token: refresh, scope: c.scope, api_domain: "https://www.zohoapis.test", token_type: "Bearer", expires_in: 3600 });
+  }),
+  http.post(`${ZOHO_ACCOUNTS}/oauth/v2/token/revoke`, ({ request }) => revoke(request as unknown as Request, "token/revoke")),
+  http.post(`${ZOHO_ACCOUNTS}/oauth/v2/revoke/token`, ({ request }) => revoke(request as unknown as Request, "revoke/token")),
+  http.all(/^https:\/\/zohomail\.test\/api\/.*$/, ({ request }) => mailApi(request as unknown as Request)),
+];
+
+useHandlers(...handlers);

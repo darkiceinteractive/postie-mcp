@@ -76,6 +76,20 @@ import {
   type ToolCtx,
   type ToolDef,
 } from "./tools";
+import {
+  ZohoAuthError,
+  exchangeZohoCode,
+  normaliseZohoScopes,
+  refreshZohoToken,
+  revokeZohoToken,
+  zohoDc,
+  zohoFolders,
+  zohoIdentity,
+  type ZohoClientCredentials,
+  type ZohoMeta,
+} from "./zoho";
+import { ZohoClient, ZohoError } from "./zoho-client";
+import { recentMail } from "./zoho-tools";
 
 /** Account health: usable, missing a required permission (needs_scopes), or its grant is dead and it must be linked again (reauth_needed). */
 export type Status = "ok" | "needs_scopes" | "reauth_needed";
@@ -122,6 +136,8 @@ type Row = {
   tool_switches: string;
   created_at: number;
   photo_url: string | null;
+  // JSON, Zoho only: ZohoMeta, filled when the account is linked.
+  meta: string | null;
 };
 
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
@@ -144,6 +160,20 @@ const MS_CLIENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const MS_CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
 // Additional data bound into the sealed client secret, so it cannot be swapped with a refresh token.
 const MS_SECRET_AAD = "provider-config:microsoft";
+
+/** Whether a Zoho app is set up and where it came from (ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET, or the page). Carries the client id only, never the secret. */
+export interface ZohoState {
+  configured: boolean;
+  fromEnv: boolean;
+  clientId: string;
+}
+
+// Zoho API console client ids are "1000." and an upper-case code.
+const ZOHO_CLIENT_ID_RE = /^1000\.[A-Z0-9]{20,64}$/i;
+const ZOHO_CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
+const ZOHO_SECRET_AAD = "provider-config:zoho";
+// A stored Zoho access token is bound to its account, as the refresh token is.
+const accessTokenAad = (sub: string) => `access-token:${sub}`;
 
 const defaultGroups = (): Record<Group, boolean> =>
   Object.fromEntries(Object.entries(GROUPS).map(([g, v]) => [g, v.defaultOn])) as Record<Group, boolean>;
@@ -190,6 +220,9 @@ export class Hub extends DurableObject<Env> {
     const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
     if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
+    if (!cols.some((c) => c.name === "meta")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN meta TEXT");
+    // Zoho access tokens, sealed, kept until they expire: Zoho mints only 10 in 10 minutes, and this object's memory is lost when it is evicted.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS access_tokens (sub TEXT PRIMARY KEY, token TEXT, iv TEXT, key_version INTEGER, expires INTEGER)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS photos (sub TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB, fetched_at INTEGER NOT NULL)");
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS event_subs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL, prev_secret TEXT, prev_iv TEXT, prev_key_version INTEGER, prev_until INTEGER, refresh_before INTEGER, cursor TEXT NOT NULL, next_cursor TEXT, pending TEXT NOT NULL, active INTEGER NOT NULL, last_delivery_at INTEGER, last_error TEXT, failed_since INTEGER, created_at INTEGER NOT NULL)",
@@ -257,6 +290,7 @@ export class Hub extends DurableObject<Env> {
     if (rekeyed) {
       this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed'");
       this.ctx.storage.sql.exec("DELETE FROM provider_config");
+      this.ctx.storage.sql.exec("DELETE FROM access_tokens");
       // Webhook signing secrets were sealed with the old key too, so those subscriptions cannot sign; clients subscribe again.
       this.ctx.storage.sql.exec("DELETE FROM event_subs");
     }
@@ -362,6 +396,111 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
+  // The Zoho app's client id and secret: env wins, else the values the owner saved on the page.
+  private async zohoClient(env: Env): Promise<ZohoClientCredentials | null> {
+    if (env.ZOHO_CLIENT_ID && env.ZOHO_CLIENT_SECRET) return { clientId: env.ZOHO_CLIENT_ID, clientSecret: env.ZOHO_CLIENT_SECRET };
+    const row = this.ctx.storage.sql.exec<{ client_id: string; secret: string; iv: string; key_version: number }>("SELECT * FROM provider_config WHERE provider = 'zoho'").toArray()[0];
+    if (!row) return null;
+    try {
+      return { clientId: row.client_id, clientSecret: await decryptToken(env.TOKEN_KEY, { ciphertext: row.secret, iv: row.iv, keyVersion: row.key_version }, ZOHO_SECRET_AAD) };
+    } catch {
+      return null;
+    }
+  }
+
+  async zohoState(): Promise<ZohoState> {
+    const env = await this.live();
+    const fromEnv = !!(env.ZOHO_CLIENT_ID && env.ZOHO_CLIENT_SECRET);
+    const client = await this.zohoClient(env);
+    return { configured: !!client, fromEnv, clientId: client?.clientId ?? "" };
+  }
+
+  async saveZohoClient(clientId: string, clientSecret: string): Promise<{ ok: true } | { error: string }> {
+    const env = await this.live();
+    if (env.ZOHO_CLIENT_ID && env.ZOHO_CLIENT_SECRET) return { error: "set_in_env" };
+    const id = clientId.trim();
+    const secret = clientSecret.trim();
+    if (!ZOHO_CLIENT_ID_RE.test(id)) return { error: "bad_client_id" };
+    if (!ZOHO_CLIENT_SECRET_RE.test(secret)) return { error: "bad_client_secret" };
+    const sealed = await encryptToken(env.TOKEN_KEY, secret, ZOHO_SECRET_AAD);
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO provider_config (provider, client_id, secret, iv, key_version) VALUES ('zoho', ?, ?, ?, ?)", id, sealed.ciphertext, sealed.iv, sealed.keyVersion);
+    // Access tokens, cached or stored, were issued to the old client; refresh with the new one.
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub IN (SELECT sub FROM accounts WHERE provider = 'zoho')");
+    for (const r of this.rows()) if (r.provider === "zoho") this.tokens.delete(r.sub);
+    return { ok: true };
+  }
+
+  // As linkMicrosoft. `location` is the callback's data centre; the callback's accounts-server is never used, so no host comes from the query.
+  // `scopes` are those asked for, used only when Zoho's token answer does not list the granted ones.
+  async linkZoho(code: string, redirectUri: string, scopes: string[], location: string, expectSub?: string): Promise<{ account: AccountView } | { error: string }> {
+    const dc = zohoDc(location);
+    if (!dc) return { error: "zoho_dc_unsupported" };
+    const env = await this.live();
+    const client = await this.zohoClient(env);
+    if (!client) return { error: "zoho_not_set_up" };
+    try {
+      const tokens = await exchangeZohoCode(env, client, dc, code, redirectUri);
+      const identity = await zohoIdentity(env, dc, tokens.access_token);
+      if (expectSub && identity.sub !== expectSub) return { error: "wrong_account" };
+      const folders = await zohoFolders(env, dc, tokens.access_token, identity.accountId);
+      const account = await this.upsertAccount({
+        sub: identity.sub,
+        email: identity.email,
+        refreshToken: tokens.refresh_token,
+        scopes: tokens.scope ? normaliseZohoScopes(tokens.scope) : scopes,
+        provider: "zoho",
+        meta: { dc, accountId: identity.accountId, folders },
+      });
+      // The token from the exchange is kept, so the first tool call does not spend one of Zoho's token mints.
+      await this.saveAccessToken(env, identity.sub, tokens);
+      return { account };
+    } catch (e) {
+      if (e instanceof ZohoAuthError) return { error: e.code };
+      console.error("zoho link failure", e instanceof Error ? e.message : e);
+      return { error: "failed" };
+    }
+  }
+
+  // The stored Zoho mailbox details. A row without them cannot be used until it is linked again.
+  private zohoMeta(r: Row): ZohoMeta {
+    let meta: Partial<ZohoMeta> | null = null;
+    try {
+      meta = r.meta ? (JSON.parse(r.meta) as Partial<ZohoMeta>) : null;
+    } catch {
+      meta = null;
+    }
+    const dc = zohoDc(meta?.dc);
+    const f = meta?.folders;
+    if (!dc || !meta?.accountId || !f?.inbox || !f.drafts || !f.sent || !f.spam || !f.trash) throw new ToolError("This Zoho account has no stored mailbox details; link it again");
+    return { dc, accountId: meta.accountId, folders: f };
+  }
+
+  // Seals and stores a Zoho access token until it expires. A failed save only costs a token mint later, so it never throws.
+  private async saveAccessToken(env: Env, sub: string, t: TokenResponse): Promise<void> {
+    try {
+      if (!this.row(sub)) return;
+      const sealed = await encryptToken(env.TOKEN_KEY, t.access_token, accessTokenAad(sub));
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO access_tokens (sub, token, iv, key_version, expires) VALUES (?,?,?,?,?)",
+        sub, sealed.ciphertext, sealed.iv, sealed.keyVersion, Date.now() + t.expires_in * 1000,
+      );
+    } catch (e) {
+      console.error("could not store an access token", e instanceof Error ? e.message : e);
+    }
+  }
+
+  // The stored access token while it has over two minutes left (TokenCache treats the last minute as expired), else null.
+  private async storedAccessToken(env: Env, sub: string): Promise<TokenResponse | null> {
+    const row = this.ctx.storage.sql.exec<{ token: string; iv: string; key_version: number; expires: number }>("SELECT token, iv, key_version, expires FROM access_tokens WHERE sub = ?", sub).toArray()[0];
+    const left = row ? row.expires - Date.now() : 0;
+    if (!row || left <= 120_000) return null;
+    try {
+      return { access_token: await decryptToken(env.TOKEN_KEY, { ciphertext: row.token, iv: row.iv, keyVersion: row.key_version }, accessTokenAad(sub)), expires_in: Math.floor(left / 1000) };
+    } catch {
+      return null;
+    }
+  }
+
   listAccounts(): AccountView[] {
     return this.rows().map((r) => this.view(r));
   }
@@ -378,7 +517,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Creates or updates an account by its provider `sub`. A new account needs a refresh token (throws without one); an existing one keeps its stored token if none is given. */
-  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string }): Promise<AccountView> {
+  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string; meta?: ZohoMeta }): Promise<AccountView> {
     const existing = this.row(input.sub);
     const provider: Provider = input.provider ?? "google";
     const scopesOk = baseScopesOk(provider, input.scopes);
@@ -388,6 +527,7 @@ export class Hub extends DurableObject<Env> {
     const { TOKEN_KEY } = await this.live();
     this.tokens.delete(input.sub);
     this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", input.sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", input.sub);
     if (existing) {
       const sealed = input.refreshToken ? await encryptToken(TOKEN_KEY, input.refreshToken, input.sub) : null;
       this.ctx.storage.sql.exec(
@@ -405,6 +545,7 @@ export class Hub extends DurableObject<Env> {
       );
     }
     if (input.photoUrl) this.ctx.storage.sql.exec("UPDATE accounts SET photo_url = ? WHERE sub = ?", input.photoUrl, input.sub);
+    if (input.meta) this.ctx.storage.sql.exec("UPDATE accounts SET meta = ? WHERE sub = ?", JSON.stringify(input.meta), input.sub);
     return this.view(this.row(input.sub)!);
   }
 
@@ -447,7 +588,7 @@ export class Hub extends DurableObject<Env> {
     return this.view(this.row(sub)!);
   }
 
-  /** Deletes an account and its cached photo. `revoked` is whether Google accepted the token revocation; it is always false for Microsoft. If the default was removed, the first alias takes over. */
+  /** Deletes an account and its cached photo. `revoked` is whether Google or Zoho accepted the token revocation; it is always false for Microsoft. If the default was removed, the first alias takes over. */
   async removeAccount(sub: string): Promise<{ revoked: boolean }> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
@@ -464,12 +605,21 @@ export class Hub extends DurableObject<Env> {
       case "microsoft":
         // Microsoft has no endpoint for an app to revoke one refresh token; the owner removes the app's access in their account.
         break;
+      case "zoho":
+        try {
+          const env = await this.live();
+          revoked = await revokeZohoToken(env, this.zohoMeta(r).dc, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
+        } catch {
+          revoked = false;
+        }
+        break;
       default:
         unknownProvider(r.provider);
     }
     this.tokens.delete(sub);
     this.folders.delete(sub);
     this.ctx.storage.sql.exec("DELETE FROM accounts WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", sub);
     this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", sub);
     if (r.is_default) this.ctx.storage.sql.exec("UPDATE accounts SET is_default = 1 WHERE sub = (SELECT sub FROM accounts ORDER BY alias LIMIT 1)");
     return { revoked };
@@ -483,6 +633,7 @@ export class Hub extends DurableObject<Env> {
 
   private markReauth(sub: string) {
     this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed' WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", sub);
     this.tokens.delete(sub);
   }
 
@@ -523,6 +674,26 @@ export class Hub extends DurableObject<Env> {
           const granted = normaliseScopes(cur?.scopes).filter((s) => !MS_SIGN_IN_SCOPES.includes(s.toLowerCase()) && s.toLowerCase() !== "profile");
           return refreshMicrosoftToken(env, client, refreshToken, granted.length ? granted : MS_BASE_SCOPES);
         };
+      case "zoho": {
+        // The first token a new cache asks for may be the stored one. Any later ask is a real refresh: the cached token
+        // expired or was refused, and the stored one is the same token.
+        let fromStore = true;
+        return async (refreshToken: string) => {
+          const cur = this.row(r.sub);
+          if (!cur) throw new ToolError("Account was removed");
+          const meta = this.zohoMeta(cur);
+          if (fromStore) {
+            fromStore = false;
+            const kept = await this.storedAccessToken(env, r.sub);
+            if (kept) return kept;
+          }
+          const client = await this.zohoClient(env);
+          if (!client) throw new ToolError("The Zoho app is not set up on this server");
+          const issued = await refreshZohoToken(env, client, meta.dc, refreshToken);
+          await this.saveAccessToken(env, r.sub, issued);
+          return issued;
+        };
+      }
       default:
         return unknownProvider(r.provider);
     }
@@ -538,8 +709,12 @@ export class Hub extends DurableObject<Env> {
     return new GraphClient(env, this.tokenCache(r, env), folders, retryOn401);
   }
 
+  private zohoFor(r: Row, env: Env, retryOn401 = true): ZohoClient {
+    return new ZohoClient(env, this.tokenCache(r, env), this.zohoMeta(r), retryOn401);
+  }
+
   // The API clients a handler gets for one account.
-  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph"> {
+  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph" | "zoho"> {
     switch (r.provider) {
       case "google":
         return { gmail: this.clientFor(r, env, retryOn401), graph: undefined };
@@ -547,6 +722,10 @@ export class Hub extends DurableObject<Env> {
         // A Microsoft account gets a Gmail client that throws if a handler touches it.
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
         return { gmail: none, graph: this.graphFor(r, env, retryOn401) };
+      }
+      case "zoho": {
+        const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
+        return { gmail: none, graph: undefined, zoho: this.zohoFor(r, env, retryOn401) };
       }
       default:
         return unknownProvider(r.provider);
@@ -621,6 +800,8 @@ export class Hub extends DurableObject<Env> {
     if (e instanceof GmailError) return `Gmail API error ${e.status}: ${e.message}`;
     if (e instanceof GraphError) return `Microsoft Graph error ${e.status}: ${e.message}`;
     if (e instanceof MicrosoftAuthError) return e.message;
+    // ZohoError text already reads "Zoho Mail <status>: ...".
+    if (e instanceof ZohoError || e instanceof ZohoAuthError) return e.message;
     console.error("tool failure", e instanceof Error ? e.message : e);
     return "Unexpected error";
   }
@@ -649,6 +830,9 @@ export class Hub extends DurableObject<Env> {
             if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
             else await res.body?.cancel();
           }
+          break;
+        case "zoho":
+          // No picture is fetched for Zoho accounts.
           break;
         default:
           unknownProvider(r.provider);
@@ -686,6 +870,9 @@ export class Hub extends DurableObject<Env> {
         case "google":
           await this.clientFor(r, await this.live()).request("GET", "profile");
           break;
+        case "zoho":
+          await this.zohoFor(r, await this.live()).request("mail", "GET", "/accounts");
+          break;
         default:
           unknownProvider(r.provider);
       }
@@ -698,6 +885,8 @@ export class Hub extends DurableObject<Env> {
         e instanceof GmailError ? `Gmail answered ${e.status}`
         : e instanceof GraphError && e.status === 404 ? "This Microsoft account has no mailbox"
         : e instanceof GraphError ? `Microsoft Graph answered ${e.status}`
+        : e instanceof ZohoError ? `Zoho Mail answered ${e.status}`
+        : e instanceof ZohoAuthError ? e.message
         : e instanceof ToolError ? e.message
         : `Could not reach ${PROVIDERS[r.provider].label}`;
       return { status: this.row(sub)?.status ?? r.status, error };
@@ -904,6 +1093,20 @@ export class Hub extends DurableObject<Env> {
         for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
         break;
       }
+      case "zoho": {
+        // As Gmail: listed newest first, so the window's pages are read to find the oldest unseen mail. Mail past
+        // the pages read is skipped and reported as a gap. Seen ids are Zoho's own message ids, which do not change
+        // when a message moves folder.
+        const got = await recentMail(this.zohoFor(r, env), name === "email.sent" ? "sent" : "received", since, pages);
+        budget.left -= got.calls;
+        if (!got.complete) gap = true;
+        const fresh = got.items.filter((m) => !seen.has(m.id) && Number.isFinite(m.t) && m.t > 0);
+        const take = fresh.slice(-cap);
+        more = fresh.length > take.length;
+        for (const m of take) items.push({ id: m.id, t: m.t, account: r.alias, accountEmail: r.email, messageId: m.messageId, threadId: m.threadId, from: m.from, to: m.to, subject: m.subject, date: new Date(m.t).toISOString() });
+        for (const m of got.items) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+        break;
+      }
       default:
         unknownProvider(r.provider);
     }
@@ -982,8 +1185,8 @@ export class Hub extends DurableObject<Env> {
 
   // check_new_mail: the event poll as an ordinary tool, for clients that are not sent events.
   // It runs here and not in a handler per account because one cursor and one request budget cover
-  // every account, and the Gmail and Graph code is the poll's (newMailFor). The row's two handlers
-  // are never called; the `outlook` one is there so the gate lets Microsoft accounts through.
+  // every account, and the Gmail, Graph and Zoho code is the poll's (newMailFor). The row's handlers
+  // are never called; the `outlook` and `zoho` ones are there so the gate lets those accounts through.
   private async checkNewMail(def: ToolDef, a: NewMailInput): Promise<CallResult> {
     const name: EventName = a.kind === "sent" ? "email.sent" : "email.received";
     const args: EventArgs = { account: a.account };

@@ -1,6 +1,6 @@
 # Set up Postie
 
-This is the full walkthrough for getting every Gmail and Microsoft mailbox you have into Claude through one connector. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order.
+This is the full walkthrough for getting every Gmail, Microsoft and Zoho mailbox you have into Claude through one connector. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order.
 
 <p align="center"><img src="images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from several pigeonholes into one inbox" width="700"></p>
 
@@ -14,7 +14,7 @@ This is the full walkthrough for getting every Gmail and Microsoft mailbox you h
 
 - A Cloudflare account. It is free to create at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up) and the free Workers plan is enough for a few mailboxes.
 - A GitHub account, for the Deploy button.
-- A Google account to own a free Google Cloud project. This is needed even if most of your mailboxes are Microsoft, as you sign in to your server with a Google address.
+- A Google account to own a free Google Cloud project. This is needed even if most of your mailboxes are Microsoft or Zoho, as you sign in to your server with a Google address.
 - About half an hour.
 
 Wherever you see `<your address>`, use the address of your server, for example `https://postie.<your-subdomain>.workers.dev`.
@@ -66,7 +66,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/accounts-dark.png">
-  <img alt="The accounts page, with linked mailboxes, a switch for each permission, and panels to add Google and Microsoft accounts" src="images/accounts-light.png" width="700">
+  <img alt="The accounts page, with linked mailboxes, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="images/accounts-light.png" width="700">
 </picture>
 
 Each mailbox has its own switches:
@@ -79,13 +79,15 @@ Each mailbox has its own switches:
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
 
+Zoho accounts can't use the Settings tools: `list_filters`, `create_filter` and `list_send_as` are refused with "not available for Zoho accounts".
+
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
 ### Services and permissions
 
 A service is a named bundle of extra permissions at the provider. This release has one, **Mail settings** (Google `gmail.settings.basic`, Microsoft `MailboxSettings.ReadWrite`), which the Settings tools need. You can give it in two ways:
 
-- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in.
+- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in. Zoho accounts have no extra services yet, so their Permissions panel shows Mail only.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
 
 If you sign in with a different mailbox than the one you pressed Allow on, nothing is saved and the page says so.
@@ -105,7 +107,33 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
 
-## Part 5: Connect Claude
+## Part 5: Zoho mailboxes (optional)
+
+Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same connector. You register one client in the Zoho API Console, once.
+
+1. In the [Zoho API Console](https://api-console.zoho.com/), choose Add Client, then Server-based Applications. Use any plain name and set:
+   - Homepage URL: `<your address>`
+   - Authorized Redirect URIs: `<your address>/zoho/callback`
+2. Copy the Client ID and Client Secret from the client's Client Secret tab.
+3. If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers".
+4. On your accounts page, paste the client ID and secret under **Add a Zoho account**, then add each mailbox and approve the permissions.
+
+Postie asks for `ZohoMail.accounts.READ`, `ZohoMail.folders.READ`, `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE. A mailbox in another data centre is refused with a message.
+
+How the tools map to Zoho:
+
+- Threads are Zoho conversations. A message that is not in a conversation is its own thread.
+- Labels are Zoho tags. Archive moves mail to the Archive folder, star is the important flag, and trash moves mail to Trash.
+- `list_filters`, `create_filter` and `list_send_as` are not available for Zoho accounts.
+- Search uses Zoho's search. Free text is searched anywhere in the message, and an `OR` query is refused.
+- `update_draft` makes a new draft with your changes and deletes the old one, so the draft has a new id afterwards. Zoho can't edit a draft in place.
+- `send_draft` sends a copy of the draft and then deletes the draft, as Zoho can't send an existing draft. If the send fails, the draft stays. If it is sent but the delete fails, the result says so, and the draft is still there. It never sends twice.
+- `forward_draft` makes a new draft that quotes the original and carries its attachments.
+- Zoho adds `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account. Postie can't remove them.
+
+`npx postie-mcp zoho-steps --url <your address>` prints these steps with your values filled in.
+
+## Part 6: Connect Claude
 
 The connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button.
 
@@ -128,7 +156,7 @@ Then run `/mcp` in Claude Code and authenticate.
 
 `npx postie-mcp connect --url <your address>` lists each AI tool it finds on this computer, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them, so nothing is run or changed until you do it.
 
-## Part 6: Check it
+## Part 7: Check it
 
 Start a new chat and ask:
 
@@ -149,6 +177,8 @@ Results say which account each message came from. To add another mailbox later, 
 | A mailbox shows "Sign in again" after about a week | The Google app is still in Testing. Publish it, then add the mailbox again. |
 | A mailbox shows "Needs permissions" | A box was left unticked on the consent screen. Add it again and tick them all. |
 | A work account is refused | The organisation's administrator has to allow your Google or Entra app. |
+| Zoho says the redirect URI is invalid | The client must be a Server-based Application, and its redirect URI must be exactly `<your address>/zoho/callback`. |
+| A Zoho mailbox is refused as unsupported | Its data centre isn't one of the eight listed in Part 5. |
 | Claude does not offer a tool, such as sending | Switch it on for at least one mailbox, then start a new chat. |
 
 More in the [README](../README.md#help). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.

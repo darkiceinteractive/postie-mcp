@@ -47,6 +47,7 @@
         <li><a href="#google">The Google console</a></li>
         <li><a href="#finish">Finish</a></li>
         <li><a href="#microsoft">Microsoft mailboxes</a></li>
+        <li><a href="#zoho">Zoho mailboxes</a></li>
         <li><a href="#later">Check it, then update later</a></li>
       </ul>
     </nav>
@@ -286,6 +287,40 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
               <details>
                 <summary>How the tools map to Outlook</summary>
                 <p>Threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. <code>list_send_as</code> is Gmail only. Send stays off until you switch it on.</p>
+              </details>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="part" id="zoho">
+        <h2>Add Zoho mailboxes (optional)</h2>
+        <p class="lede">Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same connector. You register one client in the Zoho API Console, once. You still sign in to the server with your Google owner address.</p>
+        <ol class="steps">
+          <li>
+            <div class="body">
+              <h3>Add the client</h3>
+              <p class="where">Zoho API Console, Add Client, then Server-based Applications.</p>
+              <p>Enter any plain name, and set:</p>
+              <ul class="vals">
+                <li><span class="k">Homepage URL</span><code class="v">&lt;your address&gt;</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Authorized Redirect URIs</span><code class="v">&lt;your address&gt;/zoho/callback</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Other data centres</h3>
+              <p>If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers". Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</p>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Paste the ID and secret and add mailboxes</h3>
+              <p>Copy the Client ID and Client Secret. Sign in to your server, fill in Add a Zoho account with them, then choose Add a Zoho account for each mailbox. Postie asks Zoho for mail read, update, create and delete, folder, tag and account read, and tag create. <code>npx postie-mcp zoho-steps --url &lt;your address&gt;</code> prints these steps with your values filled in.</p>
+              <details>
+                <summary>How the tools map to Zoho</summary>
+                <p>Threads are Zoho conversations, labels are Zoho tags, archive moves mail to the Archive folder, and star is the important flag. Filters and <code>list_send_as</code> are not available for Zoho accounts. Zoho can't edit or send an existing draft, so an edited draft gets a new id, and sending a draft sends a copy and then deletes the draft; it never sends twice. Zoho adds its own <code>X-Mailer</code> and <code>User-Agent</code> headers to sent mail. Send stays off until you switch it on.</p>
               </details>
             </div>
           </li>

@@ -22,6 +22,10 @@ export interface Env {
   MICROSOFT_CLIENT_SECRET?: string;
   MICROSOFT_LOGIN_BASE?: string;
   GRAPH_API_BASE?: string;
+  ZOHO_CLIENT_ID?: string;
+  ZOHO_CLIENT_SECRET?: string;
+  ZOHO_ACCOUNTS_BASE?: string;
+  ZOHO_MAIL_BASE?: string;
   SUBREQUEST_BUDGET?: string | number;
 }
 

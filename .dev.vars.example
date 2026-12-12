@@ -16,6 +16,10 @@ SETUP_CODE=
 # pastes them on the accounts page instead.
 # MICROSOFT_CLIENT_ID=00000000-0000-0000-0000-000000000000
 # MICROSOFT_CLIENT_SECRET=your-client-secret-value
+# Optional. Zoho API Console client (Server-based Application) for Zoho Mail mailboxes. Without these
+# the owner pastes them on the accounts page instead.
+# ZOHO_CLIENT_ID=1000.EXAMPLE0000000000000000000000
+# ZOHO_CLIENT_SECRET=your-client-secret
 # Optional. Public https URL of this server; defaults to the request origin.
 # PUBLIC_URL=https://example.com
 # Optional overrides, used by tests and local fakes.
@@ -24,3 +28,5 @@ SETUP_CODE=
 # GOOGLE_AUTH_URL=https://accounts.google.com/o/oauth2/v2/auth
 # MICROSOFT_LOGIN_BASE=https://login.microsoftonline.com
 # GRAPH_API_BASE=https://graph.microsoft.com
+# ZOHO_ACCOUNTS_BASE=https://accounts.zoho.com
+# ZOHO_MAIL_BASE=https://mail.zoho.com

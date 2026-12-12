@@ -1,4 +1,4 @@
-// One handler per JSON subcommand (check, deploy, google-steps, microsoft-steps, secrets, verify, doctor, connect).
+// One handler per JSON subcommand (check, deploy, google-steps, microsoft-steps, zoho-steps, secrets, verify, doctor, connect).
 // Each handler returns [result, exitCode]; main.mjs prints the result as the one JSON object. next_action tells the agent or person what to do next.
 // No secret value may appear in a result. wizard.mjs reuses runChecks, deployPlan and connectInfo for the guided setup.
 import { normUrl, readInputs, collectSecretValues, clip } from "./validate.mjs";
@@ -6,6 +6,7 @@ import { MIN_NODE, nodeVersionOk, nodeVersionMessage } from "../node-check.mjs";
 import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
 import { googleSteps, GOOGLE_SCOPES, GCLOUD_NOTE } from "./google.mjs";
 import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES } from "./microsoft.mjs";
+import { zohoSteps, ZOHO_SCOPES, ZOHO_OPTIONAL_SCOPES } from "./zoho.mjs";
 import { applySecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { listClients, isConnectorUrl } from "./clients.mjs";
@@ -71,6 +72,20 @@ export function cmdMicrosoftSteps(ctx, args) {
   return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES], steps: all,
     human_only_steps: all.map((s) => s.n),
     next_action: "Person completes the steps, then adds Microsoft accounts on the accounts page" }, 0];
+}
+
+/** `zoho-steps`: every step is for the person. The Zoho client details go in on the accounts page, not through this CLI. */
+export function cmdZohoSteps(ctx, args) {
+  const url = normUrl(args.url);
+  const { redirect, steps } = zohoSteps(url);
+  const all = [...steps.map((s) => ({ ...s, who: "human" })),
+    { n: steps.length + 1, who: "human", title: "Paste the client ID and secret on the accounts page",
+      console: `${url}/`,
+      detail: "Sign in as the owner, then fill in Add a Zoho account. To keep them as server secrets instead, set ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET " +
+        "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
+  return [{ ok: true, url, redirect_uri: redirect, scopes: [...ZOHO_SCOPES], optional_scopes: [...ZOHO_OPTIONAL_SCOPES], steps: all,
+    human_only_steps: all.map((s) => s.n),
+    next_action: "Person completes the steps, then adds Zoho accounts on the accounts page" }, 0];
 }
 
 /** `secrets`: validates values from the environment and stdin, then sets them with applySecrets. */
@@ -154,6 +169,6 @@ export function cmdConnect(ctx, args) {
 
 /** Handlers by subcommand name. `setup` is not here: main.mjs runs the wizard for it. */
 export const COMMANDS = {
-  check: cmdCheck, "google-steps": cmdGoogleSteps, "microsoft-steps": cmdMicrosoftSteps, secrets: cmdSecrets, deploy: cmdDeploy,
+  check: cmdCheck, "google-steps": cmdGoogleSteps, "microsoft-steps": cmdMicrosoftSteps, "zoho-steps": cmdZohoSteps, secrets: cmdSecrets, deploy: cmdDeploy,
   verify: cmdVerify, doctor: cmdDoctor, connect: cmdConnect,
 };

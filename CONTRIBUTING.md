@@ -12,7 +12,7 @@ npm install
 npm run check
 ```
 
-That runs the type check, the server tests and the installer tests. Everything runs against a fake Google in `test/fake-google.ts` and a fake Microsoft Graph in `test/fake-microsoft.ts`, so you don't need a Google project, a Microsoft app or a mailbox.
+That runs the type check, the server tests and the installer tests. Everything runs against a fake Google in `test/fake-google.ts` and a fake Microsoft Graph in `test/fake-microsoft.ts` and a fake Zoho in `test/fake-zoho.ts`, so you don't need a Google project, a Microsoft app, a Zoho client or a mailbox.
 
 To see the account page without deploying:
 
@@ -24,7 +24,7 @@ node test/ui/stub-server.mjs
 
 [docs/architecture.md](docs/architecture.md) explains how a request moves through the code and where to make common changes. In short:
 
-- `src/`: the server. `tools.ts` has one row per tool, with the Microsoft version of each in `outlook-tools.ts`. `hub.ts` is the Durable Object that stores accounts and decides whether a tool may run.
+- `src/`: the server. `tools.ts` has one row per tool, with the Microsoft version of each in `outlook-tools.ts` and the Zoho version in `zoho-tools.ts`. `hub.ts` is the Durable Object that stores accounts and decides whether a tool may run.
 - `public/`: the account page. Plain HTML, CSS and JavaScript. Styles are written in `ui/app.css` and built with `npm run build:css`.
 - `cli/`: the installer behind `npx postie-mcp`. Node built-ins only.
 - `install-link/`: a small separate Worker that serves `AI-AUTO-SETUP.md` to coding agents and counts fetches by source.

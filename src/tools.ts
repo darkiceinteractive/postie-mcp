@@ -1,6 +1,7 @@
-// The tool catalogue. Every tool is one row in TOOLS: its Gmail handler here, and its Microsoft Graph version as the row's `outlook` handler (outlook-tools.ts).
+// The tool catalogue. Every tool is one row in TOOLS: its Gmail handler here, its Microsoft Graph version as the row's `outlook` handler (outlook-tools.ts),
+// and its Zoho Mail version as the row's `zoho` handler (zoho-tools.ts).
 // Whether a tool may run is decided in hub.ts from the row's group and scope and the per-account switches, never here and never by the client.
-// providers.ts says which handler and scope of a row each provider uses. A row with no `outlook` handler is refused for Microsoft accounts. Message bodies and attachment text go through untrusted(); subjects, senders and snippets do not.
+// providers.ts says which handler and scope of a row each provider uses. A row with no `outlook` or `zoho` handler is refused for that provider's accounts. Message bodies and attachment text go through untrusted(); subjects, senders and snippets do not.
 
 import { z } from "zod";
 import { fromB64, toB64 } from "./crypto";
@@ -10,6 +11,9 @@ import { MS_SCOPES } from "./microsoft";
 import * as outlook from "./outlook-tools";
 import { buildMessage, toRaw } from "./mime";
 import { MAX_ATTACHMENT_BYTES, ToolError, bareAddress, splitAddresses, untrusted } from "./tool-common";
+import { ZOHO_SCOPES } from "./zoho";
+import type { ZohoClient } from "./zoho-client";
+import * as zoho from "./zoho-tools";
 
 /** Gmail OAuth scopes. Each tool row names the one it needs. */
 export const SCOPES = {
@@ -39,7 +43,7 @@ export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
 export const MAX_FAN_OUT = 10;
 export { MAX_ATTACHMENT_BYTES, ToolError, untrusted };
 
-export type Provider = "google" | "microsoft";
+export type Provider = "google" | "microsoft" | "zoho";
 
 export interface AccountSummary {
   alias: string;
@@ -50,13 +54,15 @@ export interface AccountSummary {
 }
 
 /**
- * What a handler receives for one account. For a Microsoft account `gmail` is a stand-in that throws, and `graph` is set;
- * for a Google account `graph` is unset.
+ * What a handler receives for one account. For a Microsoft or Zoho account `gmail` is a stand-in that throws, and `graph`
+ * or `zoho` is set; for a Google account both are unset.
  */
 export interface ToolCtx {
   gmail: GmailClient;
   // Set for Microsoft accounts only.
   graph?: GraphClient;
+  // Set for Zoho accounts only.
+  zoho?: ZohoClient;
   provider: Provider;
   alias: string;
   email: string;
@@ -80,6 +86,10 @@ export interface ToolDef {
   outlook?: (ctx: ToolCtx, args: any) => Promise<unknown>;
   // Graph permission the tool needs, when it differs from the one mapped from `scope` (see PROVIDERS.microsoft.scopeFor in providers.ts).
   msScope?: string;
+  // Zoho Mail version of the tool. A tool without one is refused for Zoho accounts.
+  zoho?: (ctx: ToolCtx, args: any) => Promise<unknown>;
+  // Zoho scope the tool needs, when it differs from the one mapped from `scope` (see PROVIDERS.zoho.scopeFor).
+  zohoScope?: string;
   noAccount?: boolean;
   allowAll?: boolean;
   // Fan-out lowers `max_results` per account to fit the subrequest budget.
@@ -89,10 +99,11 @@ export interface ToolDef {
 }
 
 // Typed wrapper types: tool() infers the arguments from `input`, so handlers are checked, then widens the row to ToolDef.
-type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "input" | "outlook"> & {
+type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "input" | "outlook" | "zoho"> & {
   input: S;
   handler: (ctx: ToolCtx, args: z.infer<S>) => Promise<unknown>;
   outlook?: (ctx: ToolCtx, args: z.infer<S>) => Promise<unknown>;
+  zoho?: (ctx: ToolCtx, args: z.infer<S>) => Promise<unknown>;
 };
 const tool = <S extends z.ZodObject<z.ZodRawShape>>(def: Def<S>): ToolDef => def as unknown as ToolDef;
 
@@ -209,20 +220,21 @@ export const TOOLS: ToolDef[] = [
     scope: null,
     noAccount: true,
     readOnly: true,
-    description: "List the linked Gmail and Microsoft accounts with alias, address, provider, default flag and status, and the link to the page where accounts are managed. Use the alias as `account` in other tools.",
+    description: "List the linked Gmail, Microsoft and Zoho accounts with alias, address, provider, default flag and status, and the link to the page where accounts are managed. Use the alias as `account` in other tools.",
     input: z.object({}),
     handler: async (ctx) => ({ accounts: ctx.accounts, manage_url: `${ctx.baseUrl}/` }),
   }),
   tool({
     name: "search",
     outlook: outlook.search,
+    zoho: zoho.search,
     title: "Search mail",
     group: "read",
     scope: SCOPES.read,
     allowAll: true,
     budgeted: true,
     readOnly: true,
-    description: 'Search threads with Gmail query syntax. `account` may be "all" to search every enabled account (up to 10), Gmail and Microsoft alike. For Microsoft accounts is:, in:, label:, newer_than:, older_than:, after: and before: are applied as filters and the rest goes to Outlook search.',
+    description: 'Search threads with Gmail query syntax. `account` may be "all" to search every enabled account (up to 10), Gmail, Microsoft and Zoho alike. For Microsoft accounts is:, in:, label:, newer_than:, older_than:, after: and before: are applied as filters and the rest goes to Outlook search.',
     input: z.object({
       account,
       query: z.string().describe("Search query, for example: from:alice is:unread newer_than:7d"),
@@ -255,13 +267,14 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "check_new_mail",
     outlook: outlook.checkNewMail,
+    zoho: zoho.checkNewMail,
     title: "Check for new mail",
     group: "read",
     scope: SCOPES.read,
     allowAll: true,
     readOnly: true,
     description:
-      'Check for mail that arrived, or was sent, since the last check. For clients that are not sent new-mail events: call it when asked, or on a schedule. The first call returns no mail, only a `cursor` that marks now. Pass the cursor back on the next call to get what came since, oldest first, each message once, with a new cursor. `account` may be "all" (the default) for every enabled account, Gmail and Microsoft alike. Each message has its account, ids, date and From, To and Subject, never the body: read it with get_thread. From, To and Subject are third-party text inside UNTRUSTED_EMAIL_CONTENT blocks. When `has_more` is true, call again with the new cursor.',
+      'Check for mail that arrived, or was sent, since the last check. For clients that are not sent new-mail events: call it when asked, or on a schedule. The first call returns no mail, only a `cursor` that marks now. Pass the cursor back on the next call to get what came since, oldest first, each message once, with a new cursor. `account` may be "all" (the default) for every enabled account, Gmail, Microsoft and Zoho alike. Each message has its account, ids, date and From, To and Subject, never the body: read it with get_thread. From, To and Subject are third-party text inside UNTRUSTED_EMAIL_CONTENT blocks. When `has_more` is true, call again with the new cursor.',
     input: z.object({
       account: z.string().min(1).default("all").describe('Account alias or email address, or "all" (the default) for every enabled account'),
       cursor: z.string().max(1_000_000).optional().describe("The cursor from the last call. Leave it out on the first call."),
@@ -276,6 +289,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "get_thread",
     outlook: outlook.getThread,
+    zoho: zoho.getThread,
     title: "Read thread",
     group: "read",
     scope: SCOPES.read,
@@ -308,6 +322,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "get_attachment",
     outlook: outlook.getAttachment,
+    zoho: zoho.getAttachment,
     title: "Get attachment",
     group: "read",
     scope: SCOPES.read,
@@ -329,6 +344,8 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "list_labels",
     outlook: outlook.listLabels,
+    zoho: zoho.listLabels,
+    zohoScope: ZOHO_SCOPES.tagsRead,
     msScope: MS_SCOPES.settingsRead,
     title: "List labels",
     group: "read",
@@ -346,6 +363,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "archive",
     outlook: outlook.archive,
+    zoho: zoho.archive,
     title: "Archive thread",
     group: "organise",
     scope: SCOPES.modify,
@@ -356,6 +374,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "mark_read",
     outlook: outlook.markRead,
+    zoho: zoho.markRead,
     title: "Mark read or unread",
     group: "organise",
     scope: SCOPES.modify,
@@ -366,6 +385,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "star",
     outlook: outlook.star,
+    zoho: zoho.star,
     title: "Star thread",
     group: "organise",
     scope: SCOPES.modify,
@@ -376,6 +396,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "modify_labels",
     outlook: outlook.modifyLabels,
+    zoho: zoho.modifyLabels,
     title: "Change labels",
     group: "organise",
     scope: SCOPES.modify,
@@ -386,6 +407,8 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "create_label",
     outlook: outlook.createLabel,
+    zoho: zoho.createLabel,
+    zohoScope: ZOHO_SCOPES.tagsCreate,
     msScope: MS_SCOPES.settingsWrite,
     title: "Create label",
     group: "organise",
@@ -400,6 +423,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "trash",
     outlook: outlook.trash,
+    zoho: zoho.trash,
     title: "Trash thread",
     group: "organise",
     scope: SCOPES.modify,
@@ -414,6 +438,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "untrash",
     outlook: outlook.untrash,
+    zoho: zoho.untrash,
     title: "Restore thread",
     group: "organise",
     scope: SCOPES.modify,
@@ -429,6 +454,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "create_draft",
     outlook: outlook.createDraft,
+    zoho: zoho.createDraft,
     title: "Create draft",
     group: "draft",
     scope: SCOPES.compose,
@@ -442,6 +468,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "reply_draft",
     outlook: outlook.replyDraft,
+    zoho: zoho.replyDraft,
     title: "Create reply draft",
     group: "draft",
     scope: SCOPES.compose,
@@ -469,6 +496,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "forward_draft",
     outlook: outlook.forwardDraft,
+    zoho: zoho.forwardDraft,
     title: "Create forward draft",
     group: "draft",
     scope: SCOPES.compose,
@@ -494,6 +522,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "update_draft",
     outlook: outlook.updateDraft,
+    zoho: zoho.updateDraft,
     title: "Update draft",
     group: "draft",
     scope: SCOPES.compose,
@@ -522,6 +551,8 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "delete_draft",
     outlook: outlook.deleteDraft,
+    zoho: zoho.deleteDraft,
+    zohoScope: ZOHO_SCOPES.delete,
     title: "Delete draft",
     group: "draft",
     scope: SCOPES.compose,
@@ -538,6 +569,7 @@ export const TOOLS: ToolDef[] = [
   tool({
     name: "send_draft",
     outlook: outlook.sendDraft,
+    zoho: zoho.sendDraft,
     msScope: MS_SCOPES.send,
     title: "Send draft",
     group: "send",
@@ -609,9 +641,9 @@ export const TOOLS: ToolDef[] = [
     group: "accounts",
     scope: null,
     noAccount: true,
-    description: "Return the link where the owner adds another Google or Microsoft account. Accounts cannot be added from chat.",
+    description: "Return the link where the owner adds another Google, Microsoft or Zoho account. Accounts cannot be added from chat.",
     input: z.object({}),
-    handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add a Google account or Add a Microsoft account." }),
+    handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add a Google account, Add a Microsoft account or Add a Zoho account." }),
   }),
 ];
 

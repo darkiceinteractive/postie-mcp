@@ -132,6 +132,21 @@ test("microsoft-steps: exact values for the URL", async () => {
   assert.equal((await call(["microsoft-steps", "--url", "http://example.com"])).code, 1);
 });
 
+test("zoho-steps: exact values for the URL", async () => {
+  const r = await call(["zoho-steps", "--url", "https://x.me.workers.dev/"]);
+  assert.equal(r.code, 0);
+  assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/zoho/callback");
+  assert.equal(r.json.scopes.length, 8);
+  for (const s of ["ZohoMail.accounts.READ", "ZohoMail.messages.CREATE", "ZohoMail.messages.DELETE"]) assert.ok(r.json.scopes.includes(s), s);
+  assert.deepEqual(r.json.optional_scopes, []);
+  assert.deepEqual(r.json.human_only_steps, r.json.steps.map((s) => s.n));
+  const text = JSON.stringify(r.json);
+  for (const s of ["Server-based Applications", "api-console.zoho.com", "https://x.me.workers.dev", "same OAuth credentials for all data centers", "ZOHO_CLIENT_ID"]) assert.ok(text.includes(s), s);
+  assert.ok(!text.includes("accounts-server"));
+  assert.equal((await call(["zoho-steps", "--url", "http://example.com"])).code, 1);
+  assert.equal((await call(["zoho-steps"])).code, 2);
+});
+
 test("google-steps: bad URL is exit 1 with next_action", async () => {
   const r = await call(["google-steps", "--url", "http://example.com"]);
   assert.equal(r.code, 1);
@@ -285,7 +300,7 @@ test("usage errors exit 2: a JSON command prints exactly one JSON object on stdo
 });
 
 test("--help on a JSON command is one JSON object with the help text; top-level --help and --version stay plain text", async () => {
-  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "secrets", "verify", "doctor", "connect"]) {
+  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "zoho-steps", "secrets", "verify", "doctor", "connect"]) {
     const r = await call([command, "--help"]);
     assert.equal(r.code, 0, command);
     assert.deepEqual([r.json.command, r.json.ok], [command, true]);

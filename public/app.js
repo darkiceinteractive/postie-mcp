@@ -71,6 +71,8 @@ function el(tag, props, ...kids) {
   return node;
 }
 
+const PROVIDER_NAMES = { google: "Google", microsoft: "Microsoft", zoho: "Zoho" };
+const providerName = (p) => PROVIDER_NAMES[p] || "Google";
 const vh = (text) => el("span", { class: "vh" }, text);
 const brand = (name) => el("img", { class: "brand-icon", src: `/icons/${name}.svg`, alt: "", width: 16, height: 16 });
 
@@ -288,23 +290,44 @@ function addSection(count, services) {
   );
 }
 
-// ---- Adding accounts: Microsoft ----
-// Error codes from POST /api/microsoft as [field, text]. A null field means a message for the whole form.
-const MS_ERRORS = {
-  bad_client_id: ["clientId", "This does not look like an application (client) ID. Copy it again from the app's Overview page."],
-  bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy the Value column, not the Secret ID."],
-  set_in_env: [null, "The Microsoft app is set by server secrets, so it cannot be changed here."],
-};
-
-function microsoftForm(replacing) {
-  const fields = [
+// ---- Adding accounts: Microsoft and Zoho ----
+// Each provider needs an app the owner registers once. Both save through the same form shape: POST <endpoint> { clientId, clientSecret }.
+// Error codes from the endpoint are mapped to [field, text]. A null field means a message for the whole form.
+const MS_APP = {
+  prefix: "ms",
+  name: "Microsoft",
+  endpoint: "/api/microsoft",
+  errors: {
+    bad_client_id: ["clientId", "This does not look like an application (client) ID. Copy it again from the app's Overview page."],
+    bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy the Value column, not the Secret ID."],
+    set_in_env: [null, "The Microsoft app is set by server secrets, so it cannot be changed here."],
+  },
+  fields: [
     { name: "clientId", label: "Application (client) ID", hint: "On the app's Overview page.", type: "text" },
     { name: "clientSecret", label: "Client secret value", hint: "The Value column, shown once when you create the secret.", type: "password" },
-  ];
+  ],
+};
+const ZOHO_APP = {
+  prefix: "zoho",
+  name: "Zoho",
+  endpoint: "/api/zoho",
+  errors: {
+    bad_client_id: ["clientId", "This does not look like a Zoho client ID. Copy it again from the Client Secret tab of the client."],
+    bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy it again from the Client Secret tab of the client."],
+    set_in_env: [null, "The Zoho client is set by server secrets, so it cannot be changed here."],
+  },
+  fields: [
+    { name: "clientId", label: "Client ID", hint: "On the Client Secret tab of the client.", type: "text" },
+    { name: "clientSecret", label: "Client secret", hint: "On the same tab. Keep it private.", type: "password" },
+  ],
+};
+
+function clientForm(app, replacing) {
+  const fields = app.fields;
   const inputs = {};
   const errors = {};
   const rows = fields.map((f) => {
-    const id = `ms-${f.name}`;
+    const id = `${app.prefix}-${f.name}`;
     const input = el("input", { id, name: f.name, type: f.type, autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: true, "aria-describedby": `${id}-hint ${id}-error` });
     const error = el("p", { class: "field-error", id: `${id}-error`, hidden: true });
     inputs[f.name] = input;
@@ -317,7 +340,7 @@ function microsoftForm(replacing) {
   });
   const formError = el("p", { class: "form-error", hidden: true });
   const submit = el("button", { type: "submit" }, replacing ? "Save new details" : "Save");
-  const form = el("form", { class: "setup-form", novalidate: true, "aria-label": "Microsoft app details" }, rows, formError, el("div", {}, submit));
+  const form = el("form", { class: "setup-form", novalidate: true, "aria-label": `${app.name} app details` }, rows, formError, el("div", {}, submit));
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     formError.hidden = true;
@@ -338,12 +361,12 @@ function microsoftForm(replacing) {
     }
     submit.disabled = true;
     try {
-      await call("POST", "/api/microsoft", body);
+      await call("POST", app.endpoint, body);
       await load();
-      say("Microsoft app saved. You can now add Microsoft accounts.");
+      say(`${app.name} app saved. You can now add ${app.name} accounts.`);
     } catch (err) {
       if (err.message === "Signed out") return;
-      const [field, text] = MS_ERRORS[err.message] || [null, "Could not save. Reload the page and try again."];
+      const [field, text] = app.errors[err.message] || [null, "Could not save. Reload the page and try again."];
       if (field) {
         inputs[field].setAttribute("aria-invalid", "true");
         errors[field].textContent = text;
@@ -396,7 +419,7 @@ function microsoftSection(ms, services) {
       "section",
       { class: "section", "aria-labelledby": "ms-h" },
       head,
-      el("div", {}, el("p", { class: "lede" }, "First register an app in Microsoft Entra, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Microsoft Entra steps" }, microsoftSteps(ms)), microsoftForm(false)),
+      el("div", {}, el("p", { class: "lede" }, "First register an app in Microsoft Entra, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Microsoft Entra steps" }, microsoftSteps(ms)), clientForm(MS_APP, false)),
     );
   }
   const link = el("a", { class: "button", href: "/microsoft/start" }, brand("microsoft"), "Add a Microsoft account");
@@ -408,7 +431,7 @@ function microsoftSection(ms, services) {
         el("summary", {}, "Change the Microsoft app or its secret"),
         stepNote("A new secret for the same app keeps every Microsoft account working. A different client ID does not: each Microsoft account must then be added again."),
         microsoftSteps(ms),
-        microsoftForm(true),
+        clientForm(MS_APP, true),
       );
   return el(
     "section",
@@ -422,6 +445,59 @@ function microsoftSection(ms, services) {
       change,
     ),
   );
+}
+
+// ---- Adding accounts: Zoho ----
+// state.zoho.scopes may be a list or { required, optional }.
+const zohoScopes = (z) => (Array.isArray(z.scopes) ? z.scopes : [...(z.scopes?.required || []), ...(z.scopes?.optional || [])]);
+
+function zohoSteps(z) {
+  return el(
+    "ol",
+    { class: "steps" },
+    setupStep(
+      "Sign in to the Zoho API Console with the Zoho account that will own the app, and choose Add Client.",
+      copyField("https://api-console.zoho.com", "API Console"),
+      stepNote("Zoho keeps each region separate. If your mail is in another region, use that region's console instead, for example api-console.zoho.eu or api-console.zoho.com.au."),
+    ),
+    setupStep("Choose Server-based Applications, then enter any plain client name."),
+    setupStep(
+      "Paste this address as the Homepage URL, and this one as the Authorized Redirect URI, then create the client.",
+      copyField(location.origin, "Homepage URL"),
+      copyField(z.redirectUri, "Authorized Redirect URI"),
+    ),
+    setupStep("Open the client's Client Secret tab and copy the Client ID and Client secret into the form below."),
+    setupStep(
+      "To use mailboxes in other Zoho regions, open the client's Settings tab, turn on those data centres, and tick Use the same OAuth credentials for all data centers.",
+      stepNote("Without this, only mailboxes in the region where you made the client can be linked."),
+    ),
+    setupStep("This server asks for these permissions when you add an account. There is nothing to enter for them in Zoho.", copyField(zohoScopes(z).join(" "), "Permissions")),
+  );
+}
+
+function zohoSection(z) {
+  if (!z) return "";
+  const head = el("div", {}, el("h2", { id: "zoho-h" }, "Add a Zoho account"), el("p", { class: "aside" }, "Zoho Mail mailboxes, personal or for an organisation."));
+  if (!z.configured) {
+    return el(
+      "section",
+      { class: "section", "aria-labelledby": "zoho-h" },
+      head,
+      el("div", {}, el("p", { class: "lede" }, "First register a client in the Zoho API Console, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Zoho API Console steps" }, zohoSteps(z)), clientForm(ZOHO_APP, false)),
+    );
+  }
+  const link = el("a", { class: "button", href: "/zoho/start" }, brand("zoho"), "Add a Zoho account");
+  const change = z.fromEnv
+    ? el("p", { class: "aside muted" }, "The Zoho client is set by server secrets.")
+    : el(
+        "details",
+        { class: "ms-change" },
+        el("summary", {}, "Change the Zoho client or its secret"),
+        stepNote("A new secret for the same client keeps every Zoho account working. A different client ID does not: each Zoho account must then be added again."),
+        zohoSteps(z),
+        clientForm(ZOHO_APP, true),
+      );
+  return el("section", { class: "section", "aria-labelledby": "zoho-h" }, head, el("div", { class: "add-form" }, link, change));
 }
 
 // ---- Connecting an AI client ----
@@ -706,7 +782,7 @@ function accountCell(a) {
             "div",
             { class: "status-line" },
             lamp(a.status),
-            el("span", { class: "provider-tag" }, brand(a.provider === "microsoft" ? "microsoft" : "google"), a.provider === "microsoft" ? "Microsoft" : "Google"),
+            el("span", { class: "provider-tag" }, brand(Object.hasOwn(PROVIDER_NAMES, a.provider) ? a.provider : "google"), providerName(a.provider)),
             a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
           ),
           msg,
@@ -745,11 +821,14 @@ function toolsRow(state, a, i, span) {
   return row;
 }
 
+// Zoho offers no services yet (every SERVICES entry has no Zoho scopes), so its panel lists Mail only.
+const servicesFor = (state, a) => (a.provider === "zoho" ? [] : state.services);
+
 // What this account may be asked for beyond mail. Allow goes back through the provider's sign-in for this same account, asking for what it already holds plus the service.
 function permsRow(state, a, i, span) {
   const items = [
     el("li", {}, el("div", {}, el("span", { class: "perm-name" }, "Mail"), el("span", { class: "perm-desc" }, "Read, organise and draft mail")), el("span", { class: "perm-state" }, "Always included")),
-    ...state.services.map((s) => {
+    ...servicesFor(state, a).map((s) => {
       const granted = a.services[s.id] === true;
       const href = `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(s.id)}`;
       return el(
@@ -798,11 +877,10 @@ function berthBody(state, a, i, cols) {
   const main = role("row", el("tr", { class: "main" }, berthCell(a, i), accountCell(a), cols.map((g) => switchCell(state, a, i, g)), actions));
   const rows = [main];
   if (a.status !== "ok") {
-    const ms = a.provider === "microsoft";
-    const again = el("a", { href: ms ? "/microsoft/start" : "/google/start" }, "Add it again");
+    const again = el("a", { href: `/${Object.hasOwn(PROVIDER_NAMES, a.provider) ? a.provider : "google"}/start` }, "Add it again");
     const sentence =
       a.status === "reauth_needed"
-        ? [`${ms ? "Microsoft" : "Google"} stopped accepting this account's access. `, again, " to restore it."]
+        ? [`${providerName(a.provider)} stopped accepting this account's access. `, again, " to restore it."]
         : ["Some permissions were not granted. ", again, " and allow every permission."];
     rows.push(role("row", el("tr", { class: "note" }, role("cell", el("td", { colspan: span }, el("p", { class: "note-text" }, sentence))))));
   }
@@ -836,11 +914,12 @@ async function runCheck(a, btn) {
   }
 }
 
-// Google access is revoked by the server. Microsoft gives the server no way to revoke, so the person is told where to remove the app themselves.
+// Google and Zoho access is revoked by the server. Microsoft gives the server no way to revoke, so the person is told where to remove the app themselves.
 // The row that had focus is gone, so focus moves to the page heading.
 async function removeAccount(a) {
   const ms = a.provider === "microsoft";
-  if (!confirm(ms ? `Remove ${a.email} from this server?` : `Remove ${a.email} and revoke its access at Google?`)) return;
+  const zoho = a.provider === "zoho";
+  if (!confirm(ms ? `Remove ${a.email} from this server?` : `Remove ${a.email} and revoke its access at ${providerName(a.provider)}?`)) return;
   say("");
   try {
     const revoked = (await call("DELETE", acct(a.sub))).revoked !== false;
@@ -848,6 +927,7 @@ async function removeAccount(a) {
     await load();
     titleEl.focus();
     if (ms) say(`${a.email} was removed here. Microsoft does not let this server revoke its own access, so also remove the app at account.microsoft.com/privacy/app-access (personal account) or myapps.microsoft.com (work or school account).`, "warn");
+    else if (!revoked && zoho) say(`${a.email} was removed here, but Zoho did not confirm the revoke. Remove the app under Connected Apps in the Zoho account's security settings (accounts.zoho.com, or your region's accounts address).`, "warn");
     else if (!revoked) say(`${a.email} was removed here, but Google did not confirm the revoke. Remove access at myaccount.google.com/permissions.`, "warn");
   } catch (e) {
     if (e.message !== "Signed out") say(e.message, "error");
@@ -865,7 +945,7 @@ function board(state, cols) {
   ];
   const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));
   const bodies = state.accounts.map((a, i) => berthBody(state, a, i, cols));
-  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Add a Google or Microsoft account on this page and it will appear here.")))));
+  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Add a Google, Microsoft or Zoho account on this page and it will appear here.")))));
   return role("table", el("table", { class: "board" }, el("caption", {}, "Linked accounts and what the assistant may do with each"), thead, state.accounts.length ? bodies : role("rowgroup", empty)));
 }
 
@@ -879,7 +959,7 @@ function legend(cols) {
 }
 
 // Every group except `accounts` gets a switch column. While secrets are missing the setup checklist comes first; once all is set but no account is linked it comes last.
-// The Microsoft section sits under the board until the Microsoft app is set up, then moves to the side column.
+// The Microsoft and Zoho sections sit under the board until their app is set up, then move to the side column.
 function renderSignedIn(setup, state) {
   setLayout("app");
   titleEl.textContent = "Mail accounts";
@@ -894,6 +974,7 @@ function renderSignedIn(setup, state) {
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
   const msReady = !!state.microsoft?.configured;
+  const zohoReady = !!state.zoho?.configured;
   const mainCol = el(
     "div",
     { class: "dash-main" },
@@ -905,8 +986,9 @@ function renderSignedIn(setup, state) {
       legend(cols),
     ),
     msReady ? null : microsoftSection(state.microsoft, state.services),
+    zohoReady ? null : zohoSection(state.zoho),
   );
-  const side = el("div", { class: "dash-side" }, addSection(n, state.services), msReady ? microsoftSection(state.microsoft, state.services) : null, connectSection(state.mcpUrl));
+  const side = el("div", { class: "dash-side" }, addSection(n, state.services), msReady ? microsoftSection(state.microsoft, state.services) : null, zohoReady ? zohoSection(state.zoho) : null, connectSection(state.mcpUrl));
   parts.push(el("div", { class: "dash" }, mainCol, side));
   if (!setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
   app.replaceChildren(...parts);

@@ -4,6 +4,7 @@
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
+import { ZOHO_BASE_SCOPES, ZOHO_SCOPES, hasZohoScope } from "./zoho";
 
 export interface ProviderInfo {
   // Shown in messages, for example "Google has not granted ...".
@@ -31,6 +32,13 @@ const MS_FOR_GOOGLE: Record<string, string> = {
   [SCOPES.settings]: MS_SCOPES.settingsWrite,
 };
 
+// Zoho scope for a tool: its own zohoScope, else the one that matches its Gmail scope. Zoho has no settings scope Postie uses.
+const ZOHO_FOR_GOOGLE: Record<string, string> = {
+  [SCOPES.read]: ZOHO_SCOPES.read,
+  [SCOPES.modify]: ZOHO_SCOPES.update,
+  [SCOPES.compose]: ZOHO_SCOPES.create,
+};
+
 export const PROVIDERS: Record<Provider, ProviderInfo> = {
   google: {
     label: "Google",
@@ -45,6 +53,13 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
     hasScope: hasMsScope,
     scopeFor: (def) => def.msScope ?? (def.scope ? MS_FOR_GOOGLE[def.scope] ?? def.scope : null),
     handlerFor: (def) => def.outlook,
+  },
+  zoho: {
+    label: "Zoho",
+    baseScopes: ZOHO_BASE_SCOPES,
+    hasScope: hasZohoScope,
+    scopeFor: (def) => def.zohoScope ?? (def.scope ? ZOHO_FOR_GOOGLE[def.scope] ?? def.scope : null),
+    handlerFor: (def) => def.zoho,
   },
 };
 
@@ -65,7 +80,7 @@ export const SERVICES: Record<ServiceId, ServiceInfo> = {
   settings: {
     label: "Mail settings",
     description: "Filters, inbox rules and send-as addresses. Needed for the Settings switch.",
-    scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite] },
+    scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite], zoho: [] },
   },
 };
 
@@ -73,10 +88,13 @@ export const SERVICE_IDS = Object.keys(SERVICES) as ServiceId[];
 
 const isServiceId = (id: string): id is ServiceId => Object.hasOwn(SERVICES, id);
 
-/** True for each service whose every scope for the provider is among the granted scopes. */
+/** True for each service whose every scope for the provider is among the granted scopes. A service with no scopes for the provider is not offered there, so it is false. */
 export function servicesGranted(provider: Provider, granted: string[]): Record<ServiceId, boolean> {
   const p = PROVIDERS[provider];
-  return Object.fromEntries(SERVICE_IDS.map((id) => [id, SERVICES[id].scopes[provider].every((s) => p.hasScope(granted, s))])) as Record<ServiceId, boolean>;
+  return Object.fromEntries(SERVICE_IDS.map((id) => {
+    const need = SERVICES[id].scopes[provider];
+    return [id, need.length > 0 && need.every((s) => p.hasScope(granted, s))];
+  })) as Record<ServiceId, boolean>;
 }
 
 /** The provider's scopes for the given services, without repeats. */

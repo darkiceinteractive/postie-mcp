@@ -37,5 +37,9 @@ const mainWorker :Workerd.Worker = (
     (name = "GMAIL_API_BASE", fromEnvironment = "GMAIL_API_BASE"),
     (name = "GOOGLE_OAUTH_BASE", fromEnvironment = "GOOGLE_OAUTH_BASE"),
     (name = "GOOGLE_AUTH_URL", fromEnvironment = "GOOGLE_AUTH_URL"),
+    (name = "ZOHO_CLIENT_ID", fromEnvironment = "ZOHO_CLIENT_ID"),
+    (name = "ZOHO_CLIENT_SECRET", fromEnvironment = "ZOHO_CLIENT_SECRET"),
+    (name = "ZOHO_ACCOUNTS_BASE", fromEnvironment = "ZOHO_ACCOUNTS_BASE"),
+    (name = "ZOHO_MAIL_BASE", fromEnvironment = "ZOHO_MAIL_BASE"),
   ],
 );

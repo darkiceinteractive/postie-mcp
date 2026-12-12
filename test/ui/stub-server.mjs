@@ -14,7 +14,8 @@
 // Extra: /google/start adds a stub account and redirects with ?linked=..., /google/start?fail=1 redirects with ?link_error=...
 // Start routes also take services=<id>,<id> (settings=1 means services=settings) and account=<sub>, which grants the services to that account instead of adding one; wrong=1 answers link_error=wrong_account.
 // Two stub services are listed, "settings" and "calendar", to show the page draws whatever the server lists.
-// The Microsoft app starts saved in "three" and not saved in "zero"; /microsoft/start adds a stub Microsoft account.
+// The Microsoft and Zoho apps start saved in "three" and not saved in "zero"; /microsoft/start and /zoho/start add a stub account of that provider.
+// Zoho offers no services: /zoho/start ignores services and account.
 // Reset all state: /__reset
 
 import { createServer } from "node:http";
@@ -32,8 +33,10 @@ const SCENARIOS = ["signedout", "missing", "zero", "three", "twelve", "error", "
 export const STUB_SETUP_CODE = "stub-setup-code-0001";
 export const STUB_TOO_MANY = "stub-too-many-0001";
 export const STUB_SIGN_IN = "stub-sign-in-0001";
+export const STUB_ZOHO_CLIENT_ID = "1000.FAKECLIENTID0000000000001";
 export const STUB_MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
 const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite"] };
+const ZOHO_SCOPES = ["ZohoMail.accounts.READ", "ZohoMail.folders.READ", "ZohoMail.tags.READ", "ZohoMail.tags.CREATE", "ZohoMail.messages.READ", "ZohoMail.messages.UPDATE", "ZohoMail.messages.CREATE", "ZohoMail.messages.DELETE"];
 const SERVICES = [
   { id: "settings", label: "Mail settings", description: "Filters or inbox rules, send-as addresses" },
   { id: "calendar", label: "Calendar", description: "Read and change calendar events" },
@@ -123,7 +126,7 @@ function fixtures(name) {
 
 const stores = new Map();
 const store = (name) => {
-  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), added: 0, checks: new Map(), msClientId: name === "three" ? STUB_MS_CLIENT_ID : "" });
+  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), added: 0, checks: new Map(), msClientId: name === "three" ? STUB_MS_CLIENT_ID : "", zohoClientId: name === "three" ? STUB_ZOHO_CLIENT_ID : "" });
   return stores.get(name);
 };
 
@@ -217,7 +220,8 @@ async function api(req, res, url, name) {
   if (path === "/api/state" && req.method === "GET") {
     if (name === "error") return json(res, { error: "boom" }, 500);
     const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
-    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, services: SERVICES, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
+    const zoho = { configured: !!st.zohoClientId, fromEnv: false, clientId: st.zohoClientId, redirectUri: `http://${req.headers.host}/zoho/callback`, scopes: ZOHO_SCOPES };
+    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
   }
   if (path === "/api/microsoft" && req.method === "POST") {
     const body = await readBody(req);
@@ -225,6 +229,14 @@ async function api(req, res, url, name) {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.clientId || "").trim())) return json(res, { error: "bad_client_id" }, 400);
     if (String(body.clientSecret || "").trim().length < 10) return json(res, { error: "bad_client_secret" }, 400);
     st.msClientId = String(body.clientId).trim();
+    return json(res, { ok: true });
+  }
+  if (path === "/api/zoho" && req.method === "POST") {
+    const body = await readBody(req);
+    requests.push({ method: "POST", path, body: { clientId: body.clientId } });
+    if (!/^1000\.[A-Z0-9]{20,}$/i.test(String(body.clientId || "").trim())) return json(res, { error: "bad_client_id" }, 400);
+    if (String(body.clientSecret || "").trim().length < 10) return json(res, { error: "bad_client_secret" }, 400);
+    st.zohoClientId = String(body.clientId).trim();
     return json(res, { ok: true });
   }
   const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check|photo))?$/.exec(path);
@@ -312,14 +324,16 @@ const server = createServer(async (req, res) => {
     }
     if (path === "/login") return redirect(res, "/", setScenario("three"));
     if (path === "/logout" && req.method === "POST") return redirect(res, "/", setScenario("signedout"));
-    if (path === "/google/start" || path === "/microsoft/start") {
+    if (path === "/google/start" || path === "/microsoft/start" || path === "/zoho/start") {
       const microsoft = path === "/microsoft/start";
+      const zoho = path === "/zoho/start";
       const st = store(name);
       if (url.searchParams.get("fail")) return redirect(res, "/?link_error=access_denied");
       if (microsoft && !st.msClientId) return redirect(res, "/?link_error=microsoft_not_set_up");
+      if (zoho && !st.zohoClientId) return redirect(res, "/?link_error=zoho_not_set_up");
       const asked = (url.searchParams.get("services") || "").split(",").filter(Boolean);
       if (url.searchParams.get("settings") === "1") asked.push("settings");
-      const services = SERVICES.map((x) => x.id).filter((id) => asked.includes(id));
+      const services = zoho ? [] : SERVICES.map((x) => x.id).filter((id) => asked.includes(id));
       const account = url.searchParams.get("account");
       starts.push({ path, services, account });
       if (account) {
@@ -330,9 +344,9 @@ const server = createServer(async (req, res) => {
         return redirect(res, `/?linked=${target.alias}`);
       }
       st.added += 1;
-      const alias = microsoft ? `outlook-${st.added}` : `added-${st.added}`;
-      const email = microsoft ? `${alias}@contoso.example.test` : `${alias}@example.test`;
-      st.accounts.push(makeAccount(900 + st.added, email, alias, "ok", { ...(microsoft ? { provider: "microsoft" } : {}), services }));
+      const alias = microsoft ? `outlook-${st.added}` : zoho ? `zoho-${st.added}` : `added-${st.added}`;
+      const email = microsoft ? `${alias}@contoso.example.test` : zoho ? `${alias}@zoho.example.test` : `${alias}@example.test`;
+      st.accounts.push(makeAccount(900 + st.added, email, alias, "ok", { ...(microsoft ? { provider: "microsoft" } : zoho ? { provider: "zoho" } : {}), services }));
       return redirect(res, `/?linked=${alias}`);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 404, "Not found");

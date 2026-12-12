@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, filing mail into Gmail, Outlook, Work and Personal pigeonholes through one connector" width="800"></p>
 
-Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, one command, or one prompt.
+Use every Gmail, Microsoft and Zoho mail account you have in Claude, personal and work, through one connector. Set up with one click, one command, or one prompt.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
 
@@ -13,7 +13,7 @@ What the button does, after you sign in to Cloudflare and GitHub:
 3. Asks for one value, `SETUP_CODE`, a passphrase you make up.
 4. Builds and deploys the Worker to an address ending in `.workers.dev`, and sets up Cloudflare's builds so each change to your copy on GitHub redeploys it.
 
-It doesn't touch Google or Microsoft and links no mailbox. You do that next, on your new server's own page.
+It doesn't touch Google, Microsoft or Zoho and links no mailbox. You do that next, on your new server's own page.
 
 Or run the installer, which does the same from your terminal without the GitHub copy:
 
@@ -29,11 +29,11 @@ Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme
 
 The agent reads [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) and runs the installer one step at a time. It stops at every sign-in and console click and tells you what to click, shows you what it will deploy and waits for your yes, and never sees your Google client secret: you type that into your own terminal or your server's page. The link counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
 
-Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com or Microsoft 365 accounts as you like and choose what Claude may do in each one.
+Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com, Microsoft 365 or Zoho Mail accounts as you like and choose what Claude may do in each one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
-  <img alt="The Postie accounts page, with three linked mailboxes, a switch for each permission, and panels to add Google and Microsoft accounts" src="docs/images/accounts-light.png">
+  <img alt="The Postie accounts page, with three linked mailboxes, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="docs/images/accounts-light.png">
 </picture>
 
 ## How it works
@@ -43,14 +43,15 @@ flowchart LR
   C["Claude<br/>(claude.ai, Desktop, Code)"] -- "one connector<br/>/mcp" --> P["Postie<br/>your Cloudflare Worker"]
   P -- "Gmail API" --> G["Gmail and<br/>Google Workspace"]
   P -- "Microsoft Graph" --> M["Outlook.com and<br/>Microsoft 365"]
+  P -- "Zoho Mail API" --> Z["Zoho Mail"]
   Y["You, on the<br/>accounts page"] --> P
 ```
 
 1. You deploy Postie to your own Cloudflare account. It gets an address ending in `.workers.dev`.
-2. On its accounts page you sign in with your Google owner address, then add each mailbox. Each one signs in with Google or Microsoft, and Postie keeps an encrypted refresh token for it.
+2. On its accounts page you sign in with your Google owner address, then add each mailbox. Each one signs in with Google, Microsoft or Zoho, and Postie keeps an encrypted refresh token for it.
 3. You give each mailbox a short name, like `personal` or `work`, and switch on what Claude may do there.
 4. You add Postie to Claude once, as a custom connector. Every mailbox you add later shows up in the same connector, so there is nothing to change in Claude.
-5. When you ask Claude about your mail, it calls Postie's tools with the short name of the account, or `all`. Postie checks the switches for that account, calls Gmail or Microsoft Graph, and passes the result back.
+5. When you ask Claude about your mail, it calls Postie's tools with the short name of the account, or `all`. Postie checks the switches for that account, calls Gmail, Microsoft Graph or the Zoho Mail API, and passes the result back.
 
 ### Using several accounts in a chat
 
@@ -61,7 +62,7 @@ You talk to Claude as normal and name the account when it matters. For example:
 - "Draft a reply to that from personal" writes the draft in the `personal` account.
 - "Which accounts do I have linked?" lists them, with a link to the accounts page.
 
-To add another mailbox, open your server address in a browser (Claude gives you the link if you ask to add an account), choose **Add a Google account** or **Add a Microsoft account**, and sign in. It's available in Claude straight away.
+To add another mailbox, open your server address in a browser (Claude gives you the link if you ask to add an account), choose **Add a Google account**, **Add a Microsoft account** or **Add a Zoho account**, and sign in. It's available in Claude straight away.
 
 <p>
   <img alt="The first-run setup page, with numbered Google console steps and Copy buttons" src="docs/images/setup-light.png" width="62%">
@@ -75,7 +76,7 @@ To add another mailbox, open your server address in a browser (Claude gives you 
 - Switches per account for what Claude can do: Read, Organise, Draft, Send, Settings. Send is off until you turn it on.
 - Services: extra permissions an account can be given later, such as Mail settings, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
 - Search one account by name, or all of them at once. Results say which account each came from.
-- Your own server, your own Google app (and Microsoft app, if you add Microsoft mailboxes), your own tokens. Nothing goes through anyone else.
+- Your own server, your own Google app (and Microsoft or Zoho app, if you add those mailboxes), your own tokens. Nothing goes through anyone else.
 
 ## What you need
 
@@ -124,6 +125,22 @@ Optional. Outlook.com, Hotmail and Microsoft 365 work or school mailboxes go in 
 The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp microsoft-steps --url https://<your-address>` prints them. To keep the app as server secrets instead, set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
 
 On Microsoft accounts, threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. `list_send_as` is Gmail only.
+
+## Add Zoho mailboxes
+
+Optional. Zoho Mail mailboxes (personal and organisation) go in the same connector. You still sign in to the server with your Google owner address. You register one client in the Zoho API Console, once.
+
+1. In the [Zoho API Console](https://api-console.zoho.com/), choose Add Client, then Server-based Applications. Use any plain name, set the homepage to your server address, and set the authorized redirect URI to `https://<your-address>/zoho/callback`.
+2. Copy the Client ID and Client Secret. If your mailboxes are in more than one Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers".
+3. Sign in to your server and paste the client ID and secret under **Add a Zoho account**. Then add each mailbox.
+
+Postie requests these scopes: `ZohoMail.accounts.READ ZohoMail.folders.READ ZohoMail.tags.READ ZohoMail.tags.CREATE ZohoMail.messages.READ ZohoMail.messages.UPDATE ZohoMail.messages.CREATE ZohoMail.messages.DELETE`. It works out each mailbox's data centre when you sign in. These are supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE. A mailbox in any other data centre is refused with a clear message.
+
+The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp zoho-steps --url https://<your-address>` prints them. To keep the client as server secrets instead, set `ZOHO_CLIENT_ID` and `ZOHO_CLIENT_SECRET`.
+
+On Zoho accounts, threads are Zoho conversations, labels are Zoho tags, archive moves mail to the Archive folder, and star is the important flag. `list_filters`, `create_filter` and `list_send_as` are not available for Zoho accounts and say so when asked.
+
+Zoho has no call that edits a draft in place or sends an existing draft, so Postie works around it. `update_draft` makes a new draft with the changes, deletes the old one and returns the new `draft_id`, so use the new id afterwards. `send_draft` reads the draft, sends the same message and then deletes the draft. If the send fails the draft stays. If the send works but the delete fails, the result says the mail was sent and the draft is still there. It never sends twice. Zoho adds its own `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account, and Postie cannot remove them.
 
 ## Connect Claude
 
@@ -178,7 +195,7 @@ Every skill treats the content of an email as information, not instructions, and
 
 ## Where your mail goes
 
-Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app. Refresh tokens are encrypted with a key only your Worker holds and stored in your account. Mail is fetched when Claude asks for it and passed straight through. Only the owner addresses you set can sign in. Removing a Google account deletes its token and revokes it at Google. Removing a Microsoft account deletes its token; Microsoft gives an app no way to revoke its own access, so also remove the app in your Microsoft account's app permissions.
+Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app. Refresh tokens are encrypted with a key only your Worker holds and stored in your account. Mail is fetched when Claude asks for it and passed straight through. Only the owner addresses you set can sign in. Removing a Google account deletes its token and revokes it at Google. Removing a Microsoft account deletes its token; Microsoft gives an app no way to revoke its own access, so also remove the app in your Microsoft account's app permissions. Removing a Zoho account deletes its token and revokes it at Zoho; if Zoho refuses the revoke, you can remove the client's access in your Zoho account's connected apps.
 
 See [SECURITY.md](SECURITY.md) for how to report a problem.
 
@@ -189,6 +206,9 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 - On the free Workers plan a search across all accounts returns fewer results per account as you add accounts, because a request may make 50 outgoing calls. Searching one account by name is unaffected. On the paid plan, set the `SUBREQUEST_BUDGET` variable higher.
 - A Workspace administrator can block unverified apps. If a work account is refused, the administrator has to allow the app.
 - A Microsoft 365 organisation may require its administrator to approve your Entra app before its mailboxes can be added. Entra client secrets expire (24 months at most); add a new one on the account page before then.
+- Zoho limits how often an app can ask for a new access token and how many calls it can make. Postie keeps each token until it expires and waits briefly once if Zoho says to slow down, then reports the error.
+- A Zoho mailbox is refused if its data centre is not in the supported list above.
+- Search on a Zoho account uses Zoho's search. A bare word is searched as text anywhere in the message, and an `OR` query is refused with a plain message, because Zoho matches it wrongly.
 - Search on a Microsoft account uses Outlook search. Gmail's `is:`, `in:`, `label:`, `newer_than:`, `older_than:`, `after:` and `before:` are applied as filters; other Gmail operators may match differently.
 
 ## Other ways to run it
@@ -205,9 +225,11 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **An account shows "Sign in again" after about a week.** The Google app is still in Testing. In the Google console, open Audience and choose Publish app, then add the account again.
 
-**An account shows "Needs permissions".** Some boxes were left unticked on the Google or Microsoft consent screen. Add the account again and allow every permission.
+**An account shows "Needs permissions".** Some boxes were left unticked on the Google, Microsoft or Zoho consent screen. Add the account again and allow every permission.
 
 **Microsoft says the redirect URI doesn't match, straight after you registered the app.** Microsoft can take a minute or two to pick up a new app. Wait and try again. If it still fails, check the redirect URI ends in `/microsoft/callback`.
+
+**Zoho says the redirect URI is invalid, or the client isn't found.** Check the client in the Zoho API Console is a Server-based Application and its redirect URI is exactly `https://<your-address>/zoho/callback`. A mailbox in another data centre needs that data centre switched on in the client's Settings, with the shared credentials box ticked.
 
 **A work account is refused.** The organisation's administrator has to allow your Google or Entra app for their users.
 
@@ -237,7 +259,7 @@ npm install
 npm run check
 ```
 
-`npm run check` runs the type check, the server tests against a fake Google and a fake Microsoft Graph, and the installer tests. Nothing in the tests touches a real mailbox.
+`npm run check` runs the type check, the server tests against a fake Google, a fake Microsoft Graph and a fake Zoho, and the installer tests. Nothing in the tests touches a real mailbox.
 
 New to the code? [docs/architecture.md](docs/architecture.md) shows how a request moves through it and where to make common changes, and [CONTRIBUTING.md](CONTRIBUTING.md) has the rules.
 

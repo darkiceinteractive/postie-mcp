@@ -549,6 +549,60 @@ describe("account page in headless Chrome", { skip }, () => {
     });
   });
 
+  describe("Zoho accounts", () => {
+    const fillZoho = (values) =>
+      ev(`(() => { const v = ${JSON.stringify(values)}; for (const [k, x] of Object.entries(v)) { const i = document.getElementById('zoho-' + k); i.value = x; i.dispatchEvent(new Event('input', { bubbles: true })); } document.querySelector('#zoho-clientId').form.querySelector('button[type="submit"]').click(); })()`);
+
+    test("before the client is saved, shows the API Console steps with homepage, redirect URI, scopes and the form", async () => {
+      await visit("zero");
+      const r = await ev(`JSON.stringify({
+        heading: document.getElementById('zoho-h')?.textContent,
+        codes: [...document.querySelectorAll('section[aria-labelledby="zoho-h"] code')].map((c) => c.textContent),
+        text: document.querySelector('section[aria-labelledby="zoho-h"]').textContent,
+        add: !!document.querySelector('#app a.button[href="/zoho/start"]'),
+        boxes: document.querySelectorAll('section[aria-labelledby="zoho-h"] input[type="checkbox"]').length,
+        fields: !!document.getElementById('zoho-clientId') && document.getElementById('zoho-clientSecret').type,
+      })`).then(JSON.parse);
+      assert.equal(r.heading, "Add a Zoho account");
+      assert.ok(r.codes.some((c) => c.endsWith("/zoho/callback")), r.codes.join(" | "));
+      assert.ok(r.codes.some((c) => c.startsWith("http://127.0.0.1")), "homepage URL is shown");
+      assert.ok(r.codes.some((c) => c.includes("ZohoMail.messages.READ") && c.includes("ZohoMail.messages.DELETE")));
+      assert.match(r.text, /Server-based Applications/);
+      assert.match(r.text, /same OAuth credentials for all data centers/);
+      assert.equal(r.add, false);
+      assert.equal(r.boxes, 0);
+      assert.equal(r.fields, "password");
+      assert.deepEqual(await problems("zero"), []);
+    });
+
+    test("a wrong client ID is flagged on its field; a good one turns the form into an Add button without tick boxes", async () => {
+      await visit("zero");
+      await fillZoho({ clientId: "not-a-zoho-id", clientSecret: "fake-secret-value-0002" });
+      await waitFor("document.getElementById('zoho-clientId-error').hidden === false", "client id error");
+      assert.equal(await ev("document.getElementById('zoho-clientId').getAttribute('aria-invalid')"), "true");
+      await fillZoho({ clientId: "1000.FAKECLIENTID0000000000001", clientSecret: "fake-secret-value-0002" });
+      await waitFor("!!document.querySelector('#app a.button[href=\"/zoho/start\"]')", "Add a Zoho account button");
+      assert.match(await ev("document.getElementById('notice').textContent"), /Zoho app saved/);
+      assert.equal(await ev("document.querySelector('a.button[href=\"/zoho/start\"]').closest('.add-form').querySelectorAll('input[type=\"checkbox\"]').length"), 0);
+      assert.ok(!requests.some((r) => JSON.stringify(r).includes("fake-secret-value-0002")), "stub never records the secret");
+    });
+
+    test("an added Zoho account shows a Zoho tag, a Permissions panel with Mail only, and removal is confirmed", async () => {
+      await visit("three");
+      await send("Page.navigate", { url: `${base}/zoho/start` });
+      await waitFor("location.pathname === '/' && [...document.querySelectorAll('tbody.berth')].length === 4", "Zoho row");
+      await ev(PAGE_HELPERS);
+      assert.equal(await ev("__t.row('zoho-1').querySelector('.provider-tag').textContent"), "Zoho");
+      assert.equal(await ev("__t.row('zoho-1').querySelector('.provider-tag img').getAttribute('src')"), "/icons/zoho.svg");
+      const names = await ev("JSON.stringify([...__t.row('zoho-1').querySelector('.perms-row').querySelectorAll('.perms li .perm-name')].map((n) => n.textContent))").then(JSON.parse);
+      assert.deepEqual(names, ["Mail"]);
+      dialogAnswer = true;
+      await ev("setTimeout(() => __t.row('zoho-1').querySelector('button.danger').click(), 0)");
+      await waitFor("__t.row('zoho-1') == null", "row removed");
+      assert.match(dialogs.at(-1), /Remove zoho-1@zoho\.example\.test and revoke its access at Zoho/);
+    });
+  });
+
   describe("services and permissions", () => {
     const hrefOf = (selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href') ?? null`);
     const tick = (id) => ev(`document.getElementById(${JSON.stringify(id)}).click()`);

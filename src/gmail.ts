@@ -1,10 +1,11 @@
-// Gmail API access. TokenCache keeps one access token per account (Google or Microsoft, so graph.ts uses it too).
+// Gmail API access. TokenCache keeps one access token per account (Google, Microsoft or Zoho, so graph.ts and zoho-client.ts use it too).
 // GmailClient has one method per Gmail endpoint that tools.ts calls. It only sends requests; what to ask for is decided in tools.ts.
 // Whether a tool may run at all is decided in hub.ts.
 
 import type { Env } from "./env";
 import { GoogleAuthError, refreshAccessToken, type TokenResponse } from "./google";
 import { DEAD_GRANT, MicrosoftAuthError } from "./microsoft";
+import { ZOHO_DEAD_GRANT, ZohoAuthError } from "./zoho";
 
 export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
 
@@ -83,6 +84,7 @@ export class TokenCache {
       // A revoked or expired grant becomes ReauthRequired. Other errors pass through unchanged.
       if (e instanceof GoogleAuthError && e.code === "invalid_grant") throw new ReauthRequired();
       if (e instanceof MicrosoftAuthError && DEAD_GRANT.has(e.code)) throw new ReauthRequired();
+      if (e instanceof ZohoAuthError && ZOHO_DEAD_GRANT.has(e.code)) throw new ReauthRequired();
       throw e;
     }
   }
