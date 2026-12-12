@@ -113,6 +113,10 @@ claude mcp add --transport http postie <your address>/mcp
 
 Then run `/mcp` in Claude Code and authenticate.
 
+**Other AI tools**
+
+`npx postie-mcp connect --url <your address>` lists each AI tool it finds on this computer, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them, so nothing is run or changed until you do it.
+
 ## Part 6: Check it
 
 Start a new chat and ask:

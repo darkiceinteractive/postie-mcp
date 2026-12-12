@@ -38,6 +38,7 @@ async function start() {
   const { realRunner } = await import("./lib/runner.mjs");
   const { loadProject, resolveWranglerCmd } = await import("./lib/project.mjs");
   const { createIo } = await import("./lib/io.mjs");
+  const { realDetect } = await import("./lib/clients.mjs");
 
   let project;
   try {
@@ -60,6 +61,7 @@ async function start() {
     nodeVersion,
     platform: process.platform,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    detect: realDetect(),
   });
 }
 
