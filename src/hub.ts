@@ -38,6 +38,7 @@ import {
 } from "./events";
 import { GmailClient, GmailError, ReauthRequired, TokenCache } from "./gmail";
 import { revokeToken, type TokenResponse } from "./google";
+import { GoogleApiClient, GoogleApiError } from "./google-api";
 import { type Folders, GraphClient, GraphError } from "./graph";
 import {
   MS_BASE_SCOPES,
@@ -149,6 +150,10 @@ const defaultGroups = (): Record<Group, boolean> =>
   Object.fromEntries(Object.entries(GROUPS).map(([g, v]) => [g, v.defaultOn])) as Record<Group, boolean>;
 
 const fail = (text: string): CallResult => ({ ok: false, text });
+
+// Provider calls a handler may make out of `share` subrequests. One goes to a token refresh; a 401 retry costs a second
+// refresh and the repeated call. The minimum budget over MAX_FAN_OUT accounts, with no retry, still leaves 2.
+const callBudget = (share: number, retryOn401: boolean) => Math.max(2, share - (retryOn401 ? 3 : 1));
 
 const SETUP_WINDOW_MS = 3600_000;
 const SETUP_MAX_FAILURES = 10;
@@ -539,14 +544,14 @@ export class Hub extends DurableObject<Env> {
   }
 
   // The API clients a handler gets for one account.
-  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph"> {
+  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "google" | "graph"> {
     switch (r.provider) {
       case "google":
-        return { gmail: this.clientFor(r, env, retryOn401), graph: undefined };
+        return { gmail: this.clientFor(r, env, retryOn401), google: new GoogleApiClient(env, this.tokenCache(r, env), retryOn401), graph: undefined };
       case "microsoft": {
         // A Microsoft account gets a Gmail client that throws if a handler touches it.
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
-        return { gmail: none, graph: this.graphFor(r, env, retryOn401) };
+        return { gmail: none, google: undefined, graph: this.graphFor(r, env, retryOn401) };
       }
       default:
         return unknownProvider(r.provider);
@@ -564,9 +569,11 @@ export class Hub extends DurableObject<Env> {
     return all.find((r) => r.alias.toLowerCase() === q) ?? all.find((r) => r.email.toLowerCase() === q);
   }
 
-  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
+  // `share` is the subrequests this account may use: the whole budget for one account, an equal part of it in a fan-out.
+  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env)): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
-    const reason = this.gate(this.view(r), def);
+    const view = this.view(r);
+    const reason = this.gate(view, def);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
     const env = await this.live();
     const ctx: ToolCtx = {
@@ -576,8 +583,13 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       accounts: this.summaries(),
       baseUrl,
+      callBudget: callBudget(share, retryOn401),
     };
     try {
+      // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
+      // (it may read the stored event to find out); the decision is made here. The read is skipped when Invites is on.
+      if (def.withAttendees && !view.groups.invite && (await def.withAttendees(ctx, args)))
+        throw new ToolError(`Refused for ${r.alias}: this event has attendees, so ${def.name} needs the ${GROUPS.invite.label} switch, which is off for this account`);
       // gate() has refused any tool without a handler for this provider.
       return await PROVIDERS[r.provider].handlerFor(def)!(ctx, args);
     } catch (e) {
@@ -619,6 +631,7 @@ export class Hub extends DurableObject<Env> {
   private describe(e: unknown): string {
     if (e instanceof ToolError || e instanceof MimeError) return e.message;
     if (e instanceof GmailError) return `Gmail API error ${e.status}: ${e.message}`;
+    if (e instanceof GoogleApiError) return `Google API error ${e.status}: ${e.message}`;
     if (e instanceof GraphError) return `Microsoft Graph error ${e.status}: ${e.message}`;
     if (e instanceof MicrosoftAuthError) return e.message;
     console.error("tool failure", e instanceof Error ? e.message : e);
@@ -734,8 +747,9 @@ export class Hub extends DurableObject<Env> {
         args = { ...(input as object), max_results: cap };
       }
     }
-    // A 401 retry costs another subrequest, so it is off for budgeted tools.
-    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, !def.budgeted)));
+    // A 401 retry costs subrequests the account's share does not cover, so fan-out never retries.
+    const share = Math.floor(subrequestBudget(this.env) / Math.max(1, eligible.length));
+    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, share)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });

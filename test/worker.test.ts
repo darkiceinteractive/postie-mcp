@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CLIENT_ID, OWNER, fake, installFake } from "./fake-google";
 import { seed, stub } from "./helpers";
 import { SCOPES } from "../src/tools";
+import { CALENDAR_SCOPES } from "../src/calendar-tools";
 import type { Env } from "../src/env";
 import { resolveEnv } from "../src/setup";
 
@@ -614,6 +615,7 @@ describe("services on Google accounts", () => {
     const held = [...BASE_GRANT, "https://www.googleapis.com/auth/userinfo.profile"];
     const acct = await seed("work@example.test", { sub: "g-111", scopes: held });
     expect(acct.services.settings).toBe(false);
+    expect(acct.services.calendar).toBe(false);
     await stub().setAlias(acct.sub, "office");
     await stub().setSwitch(acct.sub, { group: "send" }, true);
     const { jar } = await uiLogin(OWNER);
@@ -663,7 +665,10 @@ describe("services on Google accounts", () => {
     expect(state.accounts.find((x: any) => x.alias === "a").areas).toContainEqual({ id: "mail", state: "on" });
     expect(state.accounts.find((x: any) => x.alias === "a").services.settings).toBe(false);
     expect(state.accounts.find((x: any) => x.alias === "b").services.settings).toBe(true);
-    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings]);
+    expect(state.services.find((s: any) => s.id === "calendar")).toEqual({ id: "calendar", label: "Calendar", description: expect.any(String) });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.calendar).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.calendar).toBe(false);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events]));
   });
 });
 
@@ -732,7 +737,7 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(s).toMatchObject({ origin: ORIGIN, homeUrl: ORIGIN, privacyUrl: `${ORIGIN}/privacy`, authorizedDomain: "example.com" });
     expect(s.redirectUris).toEqual([`${ORIGIN}/login/callback`, `${ORIGIN}/google/callback`]);
     expect(s.scopes.required).toEqual(["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose]);
-    expect(s.scopes.optional).toEqual([SCOPES.settings]);
+    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events]));
     expect(s.setupCodeTooShort).toBeUndefined();
     expect(JSON.stringify(s)).not.toContain(CODE);
   });

@@ -62,11 +62,83 @@ export function msMessage(m: { id: string; conv: string; from: string; to: strin
   };
 }
 
+// Calendar. An event is stored as Graph returns it (start and end in UTC, as when no outlook.timezone preference is sent), plus the calendar it is in.
+export type FakeCalendar = { id: string; name: string; isDefaultCalendar: boolean; canEdit: boolean };
+export type FakeEvent = Record<string, any> & { id: string; calendarId: string; start: { dateTime: string; timeZone: string }; end: { dateTime: string; timeZone: string } };
+
+const utcWall = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}.0000000`;
+
+// Wall clock in a zone to an instant, by trying offsets until the zone agrees. Independent of the code under test.
+function wallToMs(wallTime: string, timeZone: string): number {
+  const asUtc = Date.parse(`${wallTime.slice(0, 19)}Z`);
+  if (/^utc$/i.test(timeZone)) return asUtc;
+  const offsetAt = (ms: number) => {
+    const name = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" }).formatToParts(ms).find((p) => p.type === "timeZoneName")!.value;
+    const m = /GMT(?:([+-])(\d\d):(\d\d))?/.exec(name)!;
+    return m[1] ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60_000 : 0;
+  };
+  for (const guess of [asUtc - offsetAt(asUtc), asUtc - offsetAt(asUtc - offsetAt(asUtc))]) if (guess + offsetAt(guess) === asUtc) return guess;
+  return asUtc - offsetAt(asUtc);
+}
+
+/**
+ * An event as Graph holds it. `start` and `end` are ISO 8601 with an offset, or dates for an all-day event.
+ * `localMidnight` (minutes east of UTC) stores an all-day event as the instant of its local midnight, as Exchange does for an event made in Outlook.
+ */
+export function msEvent(e: {
+  id: string;
+  calendar?: string;
+  subject: string;
+  start: string;
+  end: string;
+  allDay?: boolean;
+  localMidnight?: number;
+  zone?: string;
+  location?: string;
+  body?: string;
+  attendees?: { email: string; name?: string; response?: string }[];
+  organizer?: string;
+  isOrganizer?: boolean;
+  recurrence?: unknown;
+  type?: string;
+  seriesMasterId?: string;
+  showAs?: string;
+  cancelled?: boolean;
+  response?: string;
+}): FakeEvent {
+  const ms = (s: string) => (e.allDay ? Date.parse(`${s}T00:00:00Z`) - (e.localMidnight ?? 0) * 60_000 : Date.parse(s));
+  return {
+    id: e.id,
+    calendarId: e.calendar ?? "cal-main",
+    subject: e.subject,
+    start: { dateTime: utcWall(ms(e.start)), timeZone: "UTC" },
+    end: { dateTime: utcWall(ms(e.end)), timeZone: "UTC" },
+    isAllDay: e.allDay ?? false,
+    isCancelled: e.cancelled ?? false,
+    location: { displayName: e.location ?? "" },
+    body: { contentType: "text", content: e.body ?? "" },
+    bodyPreview: (e.body ?? "").slice(0, 255),
+    attendees: (e.attendees ?? []).map((a) => ({ type: "required", status: { response: a.response ?? "none" }, emailAddress: { name: a.name ?? a.email, address: a.email } })),
+    organizer: { emailAddress: { name: e.organizer ?? "Organiser", address: e.organizer ?? "organiser@example.test" } },
+    isOrganizer: e.isOrganizer ?? false,
+    webLink: `https://outlook.test/calendar/item/${e.id}`,
+    originalStartTimeZone: e.zone ?? "UTC",
+    recurrence: e.recurrence ?? null,
+    type: e.type ?? "singleInstance",
+    ...(e.seriesMasterId ? { seriesMasterId: e.seriesMasterId } : {}),
+    showAs: e.showAs ?? "busy",
+    responseStatus: { response: e.response ?? "notResponded" },
+  };
+}
+
 export const msFake = {
   // code -> who signs in and what they grant.
   codes: {} as Record<string, { id: string; email: string; scope: string; refresh?: string; mailNull?: boolean }>,
   users: {} as Record<string, { id: string; mail: string | null; userPrincipalName: string }>,
   mailboxes: {} as Record<string, FakeMsg[]>,
+  // Calendars and events per mailbox. A mailbox with no calendars set has one default calendar, "cal-main".
+  calendars: {} as Record<string, FakeCalendar[]>,
+  events: {} as Record<string, FakeEvent[]>,
   categories: ["Clients"],
   invalidGrant: new Set<string>(),
   unauthorized: new Set<string>(),
@@ -84,10 +156,13 @@ export const msFake = {
   attachmentSize: 16,
   tokenForms: [] as Record<string, string>[],
   drafts: 0,
+  newEvents: 0,
   reset() {
     this.codes = {};
     this.users = {};
     this.mailboxes = {};
+    this.calendars = {};
+    this.events = {};
     this.categories = ["Clients"];
     this.invalidGrant.clear();
     this.unauthorized.clear();
@@ -97,6 +172,7 @@ export const msFake = {
     this.calls = [];
     this.tokenForms = [];
     this.drafts = 0;
+    this.newEvents = 0;
     this.throttleOnce.clear();
     this.unavailableOnce.clear();
     this.attachmentSize = 16;
@@ -131,6 +207,98 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   const skip = Number(url.searchParams.get("$skip") ?? 0);
   out = out.slice(skip);
   return HttpResponse.json({ value: out.slice(0, top), ...(out.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
+}
+
+const pick = (o: Record<string, any>, select: string | null) => {
+  if (!select) return o;
+  const keep = new Set(["id", ...select.split(",")]);
+  return Object.fromEntries(Object.entries(o).filter(([k]) => keep.has(k)));
+};
+const publicEvent = (e: FakeEvent) => {
+  const { calendarId: _calendarId, ...rest } = e;
+  return rest;
+};
+
+// One page of `all`, with a next link that carries $skip as Graph's do.
+function paged(all: Record<string, any>[], url: URL, path: string) {
+  const top = Number(url.searchParams.get("$top") ?? 10);
+  const skip = Number(url.searchParams.get("$skip") ?? 0);
+  const select = url.searchParams.get("$select");
+  const next = new URL(`https://graph.test/v1.0/me/${path}`);
+  for (const [k, v] of url.searchParams) next.searchParams.set(k, v);
+  next.searchParams.set("$skip", String(skip + top));
+  return HttpResponse.json({ value: all.slice(skip, skip + top).map((o) => pick(o, select)), ...(all.length > skip + top ? { "@odata.nextLink": next.toString() } : {}) });
+}
+
+// Calendar paths of Graph under /me. Returns undefined for a path that is not a calendar one.
+function calendarRoute(request: Request, url: URL, path: string, mailbox: string, body: any) {
+  const cals = (msFake.calendars[mailbox] ??= [{ id: "cal-main", name: "Calendar", isDefaultCalendar: true, canEdit: true }]);
+  const events = (msFake.events[mailbox] ??= []);
+  const main = cals.find((c) => c.isDefaultCalendar)!;
+  let m: RegExpExecArray | null;
+  if (path === "calendars" && request.method === "GET") return paged(cals, url, path);
+  if (path === "calendar" && request.method === "GET") return HttpResponse.json(main);
+  if ((m = /^(?:calendars\/([^/]+)\/|calendar\/)?calendarView$/.exec(path)) && request.method === "GET") {
+    const cal = m[1] ? cals.find((c) => c.id === decodeURIComponent(m![1])) : main;
+    if (!cal) return err(404, "The specified object was not found in the store.");
+    const from = Date.parse(url.searchParams.get("startDateTime") ?? "");
+    const to = Date.parse(url.searchParams.get("endDateTime") ?? "");
+    if (Number.isNaN(from) || Number.isNaN(to)) return err(400, "startDateTime and endDateTime are required");
+    const inView = events
+      .filter((e) => e.calendarId === cal.id && Date.parse(`${e.start.dateTime.slice(0, 19)}Z`) < to && Date.parse(`${e.end.dateTime.slice(0, 19)}Z`) > from)
+      .sort((a, b) => a.start.dateTime.localeCompare(b.start.dateTime));
+    return paged(inView.map(publicEvent), url, path);
+  }
+  const create = /^(?:calendars\/([^/]+)\/)?events$/.exec(path);
+  if (create && request.method === "POST") {
+    const cal = create[1] ? cals.find((c) => c.id === decodeURIComponent(create[1])) : main;
+    if (!cal) return err(404, "The specified object was not found in the store.");
+    const id = `ev-new-${++msFake.newEvents}`;
+    const ev = msEvent({ id, calendar: cal.id, subject: body.subject ?? "", start: "2026-01-01T00:00:00Z", end: "2026-01-01T00:00:00Z", isOrganizer: true, organizer: mailbox });
+    applyEvent(ev, body);
+    events.push(ev);
+    return HttpResponse.json(publicEvent(ev), { status: 201 });
+  }
+  if ((m = /^(?:calendars\/([^/]+)\/)?events\/([^/]+)(?:\/(accept|tentativelyAccept|decline))?$/.exec(path))) {
+    const ev = events.find((e) => e.id === decodeURIComponent(m![2]) && (!m![1] || e.calendarId === decodeURIComponent(m![1])));
+    if (!ev) return err(404, "The specified object was not found in the store.");
+    if (m[3] && request.method === "POST") {
+      if (ev.isOrganizer) return err(400, "You can't respond to the meeting because you're the meeting organizer.");
+      ev.responseStatus = { response: { accept: "accepted", tentativelyAccept: "tentativelyAccepted", decline: "declined" }[m[3]] };
+      return new HttpResponse(null, { status: 202 });
+    }
+    if (request.method === "PATCH") {
+      applyEvent(ev, body);
+      return HttpResponse.json(publicEvent(ev));
+    }
+    if (request.method === "DELETE") {
+      events.splice(events.indexOf(ev), 1);
+      return new HttpResponse(null, { status: 204 });
+    }
+    if (request.method === "GET") {
+      const out = { ...pick(publicEvent(ev), url.searchParams.get("$select")) } as Record<string, any>;
+      if (/^calendar\b/.test(url.searchParams.get("$expand") ?? "")) out.calendar = { id: ev.calendarId };
+      return HttpResponse.json(out);
+    }
+  }
+  return undefined;
+}
+
+// What POST and PATCH on an event change. Times arrive as a wall clock plus a zone and are stored in UTC.
+function applyEvent(ev: FakeEvent, body: any) {
+  if (body.subject !== undefined) ev.subject = body.subject;
+  if (body.isAllDay !== undefined) ev.isAllDay = body.isAllDay;
+  for (const k of ["start", "end"] as const) {
+    if (!body[k]) continue;
+    ev[k] = { dateTime: utcWall(wallToMs(body[k].dateTime, body[k].timeZone)), timeZone: "UTC" };
+    if (k === "start") ev.originalStartTimeZone = body[k].timeZone;
+  }
+  if (body.location) ev.location = { displayName: body.location.displayName };
+  if (body.body) {
+    ev.body = { contentType: "text", content: body.body.content };
+    ev.bodyPreview = body.body.content.slice(0, 255);
+  }
+  if (body.attendees) ev.attendees = body.attendees.map((a: any) => ({ type: a.type, status: { response: "none" }, emailAddress: a.emailAddress }));
 }
 
 const handlers = [
@@ -249,6 +417,8 @@ const handlers = [
       if (request.method === "POST") return HttpResponse.json({ id: "rule-1", ...body }, { status: 201 });
       return HttpResponse.json({ value: [] });
     }
+    const calendar = calendarRoute(request as unknown as Request, url, path, mailbox, body);
+    if (calendar) return calendar;
     return err(404, `unhandled ${path}`);
   }),
 ];

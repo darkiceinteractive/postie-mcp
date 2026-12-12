@@ -699,15 +699,26 @@ function accountCell(a) {
   );
 }
 
-// One group switch. Send and Settings get the "careful" (amber) style.
+// The service this group needs, when the account has not been given it. Null when none is needed or it is granted.
+function missingService(state, a, g) {
+  const area = state.areas.find((entry) => !entry.included && entry.groups.some((group) => group.id === g.id));
+  if (!area || a.areas.find((entry) => entry.id === area.id)?.state !== "needs_permission") return null;
+  return state.services.find((s) => s.id === area.id) || null;
+}
+
+const allowHref = (a, id) => `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(id)}`;
+
+// One group switch. Send, Settings and Invites get the "careful" (amber) style.
 function switchCell(state, a, i, g) {
   const hintId = `hint-${i}-${g.id}`;
   const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });
   input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { group: g.id, on: input.checked }), a.sub));
   const careful = !g.defaultOn;
+  const missing = missingService(state, a, g);
+  const hint = missing ? `${g.description}. ${missing.label} is not allowed for this account yet.` : g.description;
   return role(
     "cell",
-    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, g.description)))),
+    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}${missing ? " not-granted" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, hint)))),
   );
 }
 
@@ -722,7 +733,15 @@ function toolsRow(state, a, i, span) {
         input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { tool: t.name, on: input.checked }), a.sub));
         return el("li", {}, el("label", { class: "tool", title: t.description }, input, el("span", { class: "tool-name" }, t.name)));
       });
-    return el("div", { class: `tool-group${on ? "" : " is-off"}` }, el("h3", {}, g.label, on ? "" : el("span", { class: "off" }, " (switched off)")), el("ul", {}, list));
+    const missing = missingService(state, a, g);
+    const again = missing && el("a", { class: "not-granted-link", href: allowHref(a, missing.id), "data-fk": `${a.sub}|again:${g.id}` }, `Allow ${missing.label}`, vh(` for ${a.alias}`));
+    return el(
+      "div",
+      { class: `tool-group${on ? "" : " is-off"}${missing ? " not-granted" : ""}` },
+      el("h3", {}, g.label, on ? "" : el("span", { class: "off" }, " (switched off)"), missing ? el("span", { class: "off" }, " (not granted)") : ""),
+      again ? el("p", { class: "perm-note" }, `${missing.label} is not allowed for this account yet. `, again, ".") : "",
+      el("ul", {}, list),
+    );
   });
   const row = role("row", el("tr", { class: "tools-row", id: `tools-${i}`, hidden: !open.has(a.sub) }, role("cell", el("td", { colspan: span }, el("div", { class: "tools-panel" }, el("div", { class: "tool-groups" }, groups))))));
   return row;
@@ -741,7 +760,7 @@ function permsRow(state, a, i, span) {
       const area = state.areas.find((entry) => entry.id === s.id);
       const status = area && a.areas.find((entry) => entry.id === area.id)?.state;
       const granted = area ? status === "on" : a.services[s.id] === true;
-      const href = `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(s.id)}`;
+      const href = allowHref(a, s.id);
       return el(
         "li",
         {},
@@ -851,7 +870,7 @@ function board(state, cols) {
   const heads = [
     role("columnheader", el("th", { class: "l c-berth", scope: "col" }, "Short name")),
     role("columnheader", el("th", { class: "l", scope: "col" }, "Account")),
-    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${g.id === "send" || g.id === "settings" ? " hot" : ""}`, scope: "col" }, g.label))),
+    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${!g.defaultOn ? " hot" : ""}`, scope: "col" }, g.label))),
     role("columnheader", el("th", { class: "c-act", scope: "col" }, vh("Actions"))),
   ];
   const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));

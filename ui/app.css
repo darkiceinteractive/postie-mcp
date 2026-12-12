@@ -253,7 +253,8 @@ main.narrow h1 { margin-bottom: 1.25rem; }
 .tool-group h3 { font-size: 1rem; margin-bottom: .2rem; }
 .tool-group .off { font-family: var(--body); font-size: .8125rem; font-weight: 400; color: var(--muted); }
 .tool-group ul { list-style: none; margin: 0; padding: 0; }
-.tool-group.is-off .tool-name { color: var(--muted); }
+.tool-group.is-off .tool-name, .tool-group.not-granted .tool-name { color: var(--muted); }
+.tool-group .perm-note { margin: 0 0 .35rem; }
 .tool { display: flex; align-items: center; gap: .5rem; min-height: 1.75rem; cursor: pointer; }
 .tool input { width: 1.125rem; height: 1.125rem; margin: 0; flex: none; accent-color: var(--ink); cursor: pointer; }
 .tool-name { font-family: var(--data); font-size: .8125rem; overflow-wrap: anywhere; }

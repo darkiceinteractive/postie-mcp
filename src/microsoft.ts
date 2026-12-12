@@ -57,6 +57,8 @@ export function normaliseScopes(scope: string | undefined): string[] {
 const IMPLIED: Record<string, string> = {
   [MS_SCOPES.read.toLowerCase()]: MS_SCOPES.readWrite.toLowerCase(),
   [MS_SCOPES.settingsRead.toLowerCase()]: MS_SCOPES.settingsWrite.toLowerCase(),
+  // MS_CALENDAR_SCOPES in calendar-tools.ts, written out here because that module imports this one through graph.ts.
+  "calendars.read": "calendars.readwrite",
 };
 
 /** True when `required` was granted, or a permission that includes it was. Compared without case. */
