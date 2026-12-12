@@ -13,6 +13,7 @@ import type {
   FindFreeTimeArgs,
   ListEventsArgs,
   Person,
+  Skipped,
   TimeRange,
   UpdateEventArgs,
 } from "./calendar-tools";
@@ -56,7 +57,7 @@ const LIST_FIELDS = "id,subject,start,end,isAllDay,isCancelled,location,bodyPrev
 const BUSY_FIELDS = "start,end,showAs,isCancelled,responseStatus";
 const PAGE_SIZE = 250;
 const MAX_PAGES = 5;
-// Each calendar is one request, so an account with more calendars than this must name one.
+// Each calendar is at least one request. ctx.callBudget caps the calendars and pages read as well; this is the cap when the budget is large.
 const MAX_CALENDARS = 25;
 
 // The handlers here run only for Microsoft accounts, where hub.ts sets ctx.graph.
@@ -70,29 +71,31 @@ const missing = (what: string) => (e: unknown): never => {
   throw e;
 };
 
-/** Reads every page up to `max`, keeping what `accept` lets through. Stops early once `want` items are held. */
+/** Reads every page up to `max`, keeping what `accept` lets through. Stops early once `want` items are held. `calls` is the pages read. */
 async function pages<T>(
   g: GraphClient,
   path: string,
   query: Record<string, string | number>,
   opts: { max: number; want?: number; accept?: (x: T) => boolean },
-): Promise<{ items: T[]; more: boolean }> {
+): Promise<{ items: T[]; more: boolean; calls: number }> {
   const items: T[] = [];
   let at = path;
   let q = query;
-  for (let i = 0; i < opts.max; i++) {
+  let calls = 0;
+  while (calls < opts.max) {
     const res = await g.request<Page<T>>("GET", at, { query: q, textBody: true });
+    calls++;
     for (const x of res.value ?? []) if (!opts.accept || opts.accept(x)) items.push(x);
     const next = res["@odata.nextLink"];
-    if (!next) return { items, more: false };
-    if (items.length >= (opts.want ?? Infinity)) return { items, more: true };
+    if (!next) return { items, more: false, calls };
+    if (items.length >= (opts.want ?? Infinity)) return { items, more: true, calls };
     // Only the path and query of the link are used, never its host, so a link cannot send the token elsewhere.
     const u = new URL(next);
     if (!u.pathname.startsWith("/v1.0/")) throw new ToolError("Microsoft Graph sent an unexpected next page link");
     at = u.pathname.slice("/v1.0".length);
     q = Object.fromEntries(u.searchParams);
   }
-  return { items, more: true };
+  return { items, more: true, calls };
 }
 
 // ---- Times ----
@@ -248,11 +251,13 @@ function toEvent(g: GEvent, calendar: string): CalendarEvent {
 const eventPath = (calendarId: string | undefined, id: string) => (calendarId ? `calendars/${enc(calendarId)}/events/${enc(id)}` : `events/${enc(id)}`);
 const viewPath = (calendarId: string | undefined) => (calendarId ? `calendars/${enc(calendarId)}/calendarView` : "calendar/calendarView");
 
-async function calendars(g: GraphClient): Promise<CalendarInfo[]> {
-  const { items, more } = await pages<GCalendar>(g, "calendars", { $select: "id,name,isDefaultCalendar,canEdit", $top: 50 }, { max: 2 });
-  if (more) throw new ToolError("This account has too many calendars to list");
-  return items.map((c) => ({ id: c.id, name: c.name ?? "", primary: c.isDefaultCalendar === true, can_edit: c.canEdit === true, timezone: null }));
+// At most `maxPages` calls, and never more than 2 (100 calendars). `more` says there are calendars past what was read.
+async function calendars(g: GraphClient, maxPages: number): Promise<{ items: CalendarInfo[]; more: boolean; calls: number }> {
+  const { items, more, calls } = await pages<GCalendar>(g, "calendars", { $select: "id,name,isDefaultCalendar,canEdit", $top: 50 }, { max: Math.min(2, maxPages) });
+  return { items: items.map((c) => ({ id: c.id, name: c.name ?? "", primary: c.isDefaultCalendar === true, can_edit: c.canEdit === true, timezone: null })), more, calls };
 }
+
+const budgetOf = (ctx: ToolCtx) => Math.max(2, ctx.callBudget ?? Infinity);
 
 async function fetchEvent(g: GraphClient, calendarId: string | undefined, id: string): Promise<CalendarEvent> {
   const raw = await g
@@ -267,27 +272,44 @@ async function fetchEvent(g: GraphClient, calendarId: string | undefined, id: st
   return ev;
 }
 
-async function listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<CalendarEvent[]> {
+async function listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: CalendarEvent[]; skipped?: Skipped }> {
   const g = graph(ctx);
-  const targets = a.calendar_id ? [{ id: a.calendar_id }] : await calendars(g);
-  if (targets.length > MAX_CALENDARS) throw new ToolError(`This account has ${targets.length} calendars. Name one with calendar_id.`);
+  let left = budgetOf(ctx);
+  let targets: { id: string }[] = a.calendar_id ? [{ id: a.calendar_id }] : [];
+  let notRead = 0;
+  let moreCalendars = false;
+  if (!a.calendar_id) {
+    // One call is kept back so at least the main calendar's events are read.
+    const list = await calendars(g, left - 1);
+    left -= list.calls;
+    const sorted = list.items.sort((x, y) => Number(y.primary) - Number(x.primary));
+    targets = sorted.slice(0, Math.min(MAX_CALENDARS, left));
+    notRead = sorted.length - targets.length;
+    moreCalendars = list.more;
+  }
+  // The calls left are shared out evenly, the spare ones to the first calendars, so the main calendar is read furthest.
+  const pagesFor = (i: number) => Math.min(MAX_PAGES, Math.floor(left / targets.length) + (i < left % targets.length ? 1 : 0));
   const needle = a.query?.toLowerCase();
   const matches = (x: GEvent) =>
     x.isCancelled !== true && (!needle || [x.subject, x.location?.displayName, x.bodyPreview].some((t) => t?.toLowerCase().includes(needle)));
   const perCalendar = await Promise.all(
-    targets.map(async (c) => {
+    targets.map(async (c, i) => {
       // Graph cannot search a calendar view, so a query is applied here and may need several pages. One more than
       // max_results is enough: the row uses the extra one to say there is more.
-      const { items } = await pages<GEvent>(
+      const want = a.max_results + 1;
+      const { items, more } = await pages<GEvent>(
         g,
         viewPath(c.id),
-        { startDateTime: a.start, endDateTime: a.end, $orderby: "start/dateTime", $select: LIST_FIELDS, $top: needle ? PAGE_SIZE : Math.min(PAGE_SIZE, a.max_results + 1) },
-        { max: MAX_PAGES, want: a.max_results + 1, accept: matches },
+        { startDateTime: a.start, endDateTime: a.end, $orderby: "start/dateTime", $select: LIST_FIELDS, $top: needle ? PAGE_SIZE : Math.min(PAGE_SIZE, want) },
+        { max: pagesFor(i), want, accept: matches },
       ).catch(missing("Calendar"));
-      return items.map((x) => toEvent(x, c.id));
+      return { events: items.map((x) => toEvent(x, c.id)), cutShort: more && items.length < want };
     }),
   );
-  return perCalendar.flat();
+  const cutShort = perCalendar.filter((x) => x.cutShort).length;
+  const events = perCalendar.flatMap((x) => x.events);
+  if (!notRead && !moreCalendars && !cutShort) return { events };
+  return { events, skipped: { calendars: notRead, ...(moreCalendars && { more_calendars: true }), ...(cutShort && { cut_short: cutShort }) } };
 }
 
 async function findFreeTime(ctx: ToolCtx, a: FindFreeTimeArgs): Promise<TimeRange[]> {
@@ -331,7 +353,10 @@ function times(a: { start: string; end: string; timezone?: string }) {
 const attendeeList = (list: string[]) => list.map((s) => ({ ...recipient(s), type: "required" }));
 
 export const outlookCalendar: CalendarApi = {
-  listCalendars: async (ctx) => calendars(graph(ctx)),
+  async listCalendars(ctx) {
+    const { items, more } = await calendars(graph(ctx), budgetOf(ctx));
+    return more ? { calendars: items, skipped: { calendars: 0, more_calendars: true } } : { calendars: items };
+  },
   listEvents,
   getEvent: async (ctx, a) => fetchEvent(graph(ctx), a.calendar_id, a.event_id),
   findFreeTime,

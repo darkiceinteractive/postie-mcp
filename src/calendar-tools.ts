@@ -67,6 +67,27 @@ export interface TimeRange {
   end: string;
 }
 
+/**
+ * What a list left out to stay within ctx.callBudget. `calendars`: calendars known but not read. `more_calendars`: the
+ * calendar list itself was not read to its end. `cut_short`: calendars whose events were not all read.
+ */
+export interface Skipped {
+  calendars: number;
+  more_calendars?: boolean;
+  cut_short?: number;
+}
+
+const calendarsWere = (n: number) => `${n} ${n === 1 ? "calendar was" : "calendars were"}`;
+
+function truncatedNote(s: Skipped, forEvents: boolean): string {
+  const parts: string[] = [];
+  if (s.calendars > 0) parts.push(`${calendarsWere(s.calendars)} not read`);
+  if (s.more_calendars) parts.push("the account has more calendars than were listed");
+  if (s.cut_short) parts.push(`${calendarsWere(s.cut_short)} not read to the end`);
+  const said = parts.join(", and ");
+  return `${said[0].toUpperCase()}${said.slice(1)}, to stay within request limits.${forEvents ? " Name a calendar with calendar_id to read it in full." : ""}`;
+}
+
 const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
 // Google calendar ids look like addresses (team@group.calendar.google.com) and may hold "#", so dots are allowed here,
 // but an id that is only "." or ".." is refused: those would change the path once the id is a path segment.
@@ -172,11 +193,12 @@ export type RespondEventArgs = z.infer<typeof respondEventInput>;
 /**
  * What a provider implements. Arguments arrive already validated by the row's input.
  * listEvents may return up to max_results per calendar; the row merges, sorts by start and cuts to max_results.
+ * listCalendars and listEvents make at most ctx.callBudget provider calls, primary calendar first, and report in `skipped` what that left out.
  * findFreeTime returns free ranges of at least duration_minutes inside start..end.
  */
 export interface CalendarApi {
-  listCalendars(ctx: ToolCtx, a: ListCalendarsArgs): Promise<CalendarInfo[]>;
-  listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<CalendarEvent[]>;
+  listCalendars(ctx: ToolCtx, a: ListCalendarsArgs): Promise<{ calendars: CalendarInfo[]; skipped?: Skipped }>;
+  listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: CalendarEvent[]; skipped?: Skipped }>;
   getEvent(ctx: ToolCtx, a: GetEventArgs): Promise<CalendarEvent>;
   findFreeTime(ctx: ToolCtx, a: FindFreeTimeArgs): Promise<TimeRange[]>;
   createEvent(ctx: ToolCtx, a: CreateEventArgs): Promise<CalendarEvent>;
@@ -219,7 +241,10 @@ export const CALENDAR_TOOLS: ToolDef[] = [
     readOnly: true,
     description: 'List the calendars of an account, with their ids for the other calendar tools. `account` may be "all".',
     input: listCalendarsInput,
-    run: async (api, ctx, a) => ({ calendars: await api.listCalendars(ctx, a) }),
+    run: async (api, ctx, a) => {
+      const { calendars, skipped } = await api.listCalendars(ctx, a);
+      return { calendars, ...(skipped && { truncated: truncatedNote(skipped, false) }) };
+    },
   }),
   row({
     name: "list_events",
@@ -233,8 +258,13 @@ export const CALENDAR_TOOLS: ToolDef[] = [
       'List events between start and end, soonest first, across every calendar of the account unless calendar_id is given. Repeating events are listed once per occurrence. `account` may be "all". Times carry their offset; all-day events use dates with an exclusive end.',
     input: listEventsInput,
     run: async (api, ctx, a) => {
-      const events = (await api.listEvents(ctx, a)).sort((x, y) => Date.parse(x.start) - Date.parse(y.start));
-      return { events: events.slice(0, a.max_results).map((e) => shown(ctx, e)), more: events.length > a.max_results };
+      const { events, skipped } = await api.listEvents(ctx, a);
+      events.sort((x, y) => Date.parse(x.start) - Date.parse(y.start));
+      return {
+        events: events.slice(0, a.max_results).map((e) => shown(ctx, e)),
+        more: events.length > a.max_results,
+        ...(skipped && { truncated: truncatedNote(skipped, true) }),
+      };
     },
   }),
   row({

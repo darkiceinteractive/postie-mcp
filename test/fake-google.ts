@@ -156,8 +156,8 @@ const handlers = [
     fake.revoked.push(String((await request.formData()).get("token") ?? ""));
     return HttpResponse.json({});
   }),
-  // The Calendar API lives on www.googleapis.com, which msw intercepts here; gapi.test matches a GOOGLE_API_BASE override.
-  http.all(/^https:\/\/(?:gapi\.test|www\.googleapis\.com)\/calendar\/v3\/(.*)$/, async ({ request }) => {
+  // The Calendar API. Tests set GOOGLE_API_BASE to https://gapi.test (vitest.config.ts), so requests reach it through the override.
+  http.all(/^https:\/\/gapi\.test\/calendar\/v3\/(.*)$/, async ({ request }) => {
     const url = new URL(request.url);
     const path = url.pathname.replace("/calendar/v3/", "");
     const { auth, email } = mailboxFor(request as unknown as Request);

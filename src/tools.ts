@@ -70,6 +70,9 @@ export interface ToolCtx {
   email: string;
   accounts: AccountSummary[];
   baseUrl: string;
+  // Provider calls the handler may make for this account, token refreshes not counted. Set by hub.ts from the subrequest
+  // budget; at least 2. Handlers whose call count grows with the account's data (the calendar lists) keep within it.
+  callBudget?: number;
 }
 
 /**

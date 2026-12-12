@@ -14,6 +14,7 @@ import type {
   ListCalendarsArgs,
   ListEventsArgs,
   RespondEventArgs,
+  Skipped,
   TimeRange,
   UpdateEventArgs,
 } from "./calendar-tools";
@@ -21,7 +22,7 @@ import { GoogleApiError, type GoogleApiClient } from "./google-api";
 import type { ToolCtx } from "./tools";
 import { ToolError, bareAddress } from "./tool-common";
 
-// events.list is one request per calendar. Capped so an account with many subscribed calendars cannot use up the subrequest budget.
+// events.list is one request per calendar. ctx.callBudget caps the calendars read as well; this is the cap when the budget is large.
 const MAX_CALENDARS = 25;
 const MAX_CALENDAR_PAGES = 10;
 
@@ -157,17 +158,22 @@ function timePart(value: string, zone: string | undefined, clear: boolean): Reco
   return { dateTime: rfc3339(value), ...(zone ? { timeZone: zone } : {}), ...(clear ? { date: null } : {}) };
 }
 
-async function calendarList(g: GoogleApiClient): Promise<GCalendarListEntry[]> {
-  const out: GCalendarListEntry[] = [];
+// Reads the calendar list a page per call, at most `maxPages` calls. `more` says the list goes on past what was read.
+async function calendarList(g: GoogleApiClient, maxPages: number): Promise<{ items: GCalendarListEntry[]; more: boolean; calls: number }> {
+  const items: GCalendarListEntry[] = [];
   let pageToken: string | undefined;
-  for (let page = 0; page < MAX_CALENDAR_PAGES; page++) {
+  let calls = 0;
+  while (calls < Math.min(MAX_CALENDAR_PAGES, maxPages)) {
     const res = await call<{ items?: GCalendarListEntry[]; nextPageToken?: string }>(g, "GET", "/calendar/v3/users/me/calendarList", { query: { maxResults: 250, pageToken } });
-    out.push(...(res.items ?? []));
+    calls++;
+    items.push(...(res.items ?? []));
     pageToken = res.nextPageToken;
-    if (!pageToken) break;
+    if (!pageToken) return { items, more: false, calls };
   }
-  return out;
+  return { items, more: true, calls };
 }
+
+const budgetOf = (ctx: ToolCtx) => Math.max(2, ctx.callBudget ?? Infinity);
 
 /** Free ranges of at least `minutes` inside [start, end], from busy ranges that may overlap, touch or reach outside the window. */
 function freeRanges(busy: { start: string; end: string }[], start: string, end: string, minutes: number): TimeRange[] {
@@ -190,27 +196,32 @@ function freeRanges(busy: { start: string; end: string }[], start: string, end: 
 }
 
 export const googleCalendar: CalendarApi = {
-  async listCalendars(ctx: ToolCtx, _a: ListCalendarsArgs): Promise<CalendarInfo[]> {
-    const items = await calendarList(clientOf(ctx));
-    return items.map((c) => ({
+  async listCalendars(ctx: ToolCtx, _a: ListCalendarsArgs): Promise<{ calendars: CalendarInfo[]; skipped?: Skipped }> {
+    const { items, more } = await calendarList(clientOf(ctx), budgetOf(ctx));
+    const calendars = items.map((c) => ({
       id: c.id,
       name: c.summaryOverride ?? c.summary ?? c.id,
       primary: Boolean(c.primary),
       can_edit: c.accessRole === "owner" || c.accessRole === "writer",
       timezone: c.timeZone ?? null,
     }));
+    return more ? { calendars, skipped: { calendars: 0, more_calendars: true } } : { calendars };
   },
 
-  async listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<CalendarEvent[]> {
+  async listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: CalendarEvent[]; skipped?: Skipped }> {
     const g = clientOf(ctx);
-    // A calendar shared as free/busy only cannot list events, so it is left out of the sweep.
-    const ids = a.calendar_id
-      ? [a.calendar_id]
-      : (await calendarList(g))
-          .filter((c) => c.accessRole !== "freeBusyReader")
-          .sort((x, y) => Number(Boolean(y.primary)) - Number(Boolean(x.primary)))
-          .slice(0, MAX_CALENDARS)
-          .map((c) => c.id);
+    const budget = budgetOf(ctx);
+    let ids = a.calendar_id ? [a.calendar_id] : [];
+    let skipped: Skipped | undefined;
+    if (!a.calendar_id) {
+      // One call is kept back so at least the primary calendar's events are read.
+      const list = await calendarList(g, budget - 1);
+      // A calendar shared as free/busy only cannot list events, so it is left out of the sweep.
+      const readable = list.items.filter((c) => c.accessRole !== "freeBusyReader").sort((x, y) => Number(Boolean(y.primary)) - Number(Boolean(x.primary)));
+      ids = readable.slice(0, Math.min(MAX_CALENDARS, budget - list.calls)).map((c) => c.id);
+      const notRead = readable.length - ids.length;
+      if (notRead > 0 || list.more) skipped = { calendars: notRead, ...(list.more && { more_calendars: true }) };
+    }
     const perCalendar = await Promise.all(
       ids.map(async (id) => {
         // One more than asked for, so the row can tell whether there are more events than max_results.
@@ -220,7 +231,7 @@ export const googleCalendar: CalendarApi = {
         return (res.items ?? []).filter((e) => e.status !== "cancelled").map((e) => toEvent(e, id, res.timeZone ?? null));
       }),
     );
-    return perCalendar.flat();
+    return { events: perCalendar.flat(), ...(skipped && { skipped }) };
   },
 
   async getEvent(ctx: ToolCtx, a: GetEventArgs): Promise<CalendarEvent> {

@@ -35,6 +35,7 @@ const mainWorker :Workerd.Worker = (
     (name = "GOOGLE_CLIENT_SECRET", fromEnvironment = "GOOGLE_CLIENT_SECRET"),
     (name = "PUBLIC_URL", fromEnvironment = "PUBLIC_URL"),
     (name = "GMAIL_API_BASE", fromEnvironment = "GMAIL_API_BASE"),
+    (name = "GOOGLE_API_BASE", fromEnvironment = "GOOGLE_API_BASE"),
     (name = "GOOGLE_OAUTH_BASE", fromEnvironment = "GOOGLE_OAUTH_BASE"),
     (name = "GOOGLE_AUTH_URL", fromEnvironment = "GOOGLE_AUTH_URL"),
   ],

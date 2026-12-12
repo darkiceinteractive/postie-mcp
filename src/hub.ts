@@ -151,6 +151,10 @@ const defaultGroups = (): Record<Group, boolean> =>
 
 const fail = (text: string): CallResult => ({ ok: false, text });
 
+// Provider calls a handler may make out of `share` subrequests. One goes to a token refresh; a 401 retry costs a second
+// refresh and the repeated call. The minimum budget over MAX_FAN_OUT accounts, with no retry, still leaves 2.
+const callBudget = (share: number, retryOn401: boolean) => Math.max(2, share - (retryOn401 ? 3 : 1));
+
 const SETUP_WINDOW_MS = 3600_000;
 const SETUP_MAX_FAILURES = 10;
 // Wrong codes are counted per caller address. The total across all addresses is capped as well, against guessing
@@ -565,7 +569,8 @@ export class Hub extends DurableObject<Env> {
     return all.find((r) => r.alias.toLowerCase() === q) ?? all.find((r) => r.email.toLowerCase() === q);
   }
 
-  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
+  // `share` is the subrequests this account may use: the whole budget for one account, an equal part of it in a fan-out.
+  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env)): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
     const view = this.view(r);
     const reason = this.gate(view, def);
@@ -578,6 +583,7 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       accounts: this.summaries(),
       baseUrl,
+      callBudget: callBudget(share, retryOn401),
     };
     try {
       // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
@@ -741,8 +747,9 @@ export class Hub extends DurableObject<Env> {
         args = { ...(input as object), max_results: cap };
       }
     }
-    // A 401 retry costs another subrequest, so it is off for budgeted tools.
-    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, !def.budgeted)));
+    // A 401 retry costs subrequests the account's share does not cover, so fan-out never retries.
+    const share = Math.floor(subrequestBudget(this.env) / Math.max(1, eligible.length));
+    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, share)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });

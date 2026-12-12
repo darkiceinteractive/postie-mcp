@@ -1,6 +1,7 @@
 import { abortAllDurableObjects, reset } from "cloudflare:test";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { fake, installFake, type FakeCalendarEvent } from "./fake-google";
+import { env } from "cloudflare:workers";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { fake, installFake, type FakeCalendar, type FakeCalendarEvent } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msEvent, msFake } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
 import { ALL_SCOPES } from "./scopes";
@@ -195,6 +196,23 @@ describe("calendar tools on Google", () => {
     expect(googleWrites().every((c) => c.path.includes("sendUpdates=all"))).toBe(true);
   });
 
+  it("changes only the zone of a timed event, keeping its times", async () => {
+    const r = await call("update_event", { account: "g", event_id: "solo", timezone: "Australia/Sydney" });
+    expect(r.ok).toBe(true);
+    expect(googleWrites().map((c) => c.body)).toEqual([
+      { start: { dateTime: "2026-12-15T09:00:00+10:00", timeZone: "Australia/Sydney" }, end: { dateTime: "2026-12-15T10:00:00+10:00", timeZone: "Australia/Sydney" } },
+    ]);
+    expect(r.json.event).toMatchObject({ start: "2026-12-15T09:00:00+10:00", end: "2026-12-15T10:00:00+10:00", timezone: "Australia/Sydney", all_day: false });
+  });
+
+  it("creates an all-day event and lists it with dates", async () => {
+    const made = await call("create_event", { account: "g", title: "Leave", start: "2026-12-18", end: "2026-12-19" });
+    expect(made.ok).toBe(true);
+    expect(googleWrites()[0].body).toEqual({ summary: "Leave", start: { date: "2026-12-18" }, end: { date: "2026-12-19" } });
+    const listed = (await call("list_events", { account: "g", ...WEEK })).json.events.find((e: any) => e.id === made.json.event.id);
+    expect(listed).toMatchObject({ title: "Leave", start: "2026-12-18", end: "2026-12-19", all_day: true, timezone: null });
+  });
+
   it("does not count the account's own address as an attendee", async () => {
     expect((await call("create_event", { account: "g", title: "Me", start: "2026-12-18", end: "2026-12-19", attendees: [G.toUpperCase()] })).ok).toBe(true);
   });
@@ -240,6 +258,38 @@ describe("calendar tools on Microsoft", () => {
     expect((await call("respond_event", { account: "m", event_id: "invited", response: "decline" })).ok).toBe(true);
     expect((await call("delete_event", { account: "m", event_id: "meet" })).ok).toBe(true);
   });
+
+  it("creates an event with an attendee once Invites is on, and sends Graph the invitation", async () => {
+    const [acct] = await stub().listAccounts();
+    await stub().setSwitch(acct.sub, { group: "invite" }, true);
+    const made = await call("create_event", {
+      account: "m",
+      title: "Sync",
+      start: "2026-12-18T09:00:00+10:00",
+      end: "2026-12-18T10:00:00+10:00",
+      timezone: "Australia/Brisbane",
+      attendees: ["Guest Person <guest@example.test>"],
+    });
+    expect(made.ok).toBe(true);
+    const posts = graphWrites();
+    expect(posts.map((c) => [c.method, c.path])).toEqual([["POST", "events"]]);
+    expect(posts[0].body).toEqual({
+      subject: "Sync",
+      isAllDay: false,
+      start: { dateTime: "2026-12-18T09:00:00", timeZone: "Australia/Brisbane" },
+      end: { dateTime: "2026-12-18T10:00:00", timeZone: "Australia/Brisbane" },
+      attendees: [{ emailAddress: { address: "guest@example.test", name: "Guest Person" }, type: "required" }],
+    });
+    expect(made.json.event).toMatchObject({ title: "Sync", start: "2026-12-18T09:00:00+10:00", attendees: [{ email: "guest@example.test", name: "Guest Person", response: "needs_action" }] });
+  });
+
+  it("creates an all-day event and lists it with dates", async () => {
+    const made = await call("create_event", { account: "m", title: "Leave", start: "2026-12-18", end: "2026-12-19" });
+    expect(made.ok).toBe(true);
+    expect(graphWrites()[0].body).toMatchObject({ isAllDay: true, start: { dateTime: "2026-12-18T00:00:00", timeZone: "UTC" }, end: { dateTime: "2026-12-19T00:00:00", timeZone: "UTC" } });
+    const listed = (await call("list_events", { account: "m", ...WEEK })).json.events.find((e: any) => e.id === made.json.event.id);
+    expect(listed).toMatchObject({ title: "Leave", start: "2026-12-18", end: "2026-12-19", all_day: true });
+  });
 });
 
 describe("calendar tools across providers", () => {
@@ -255,5 +305,86 @@ describe("calendar tools across providers", () => {
     expect(all.json.errors).toEqual([{ account: "mail-only", error: expect.stringMatching(/needs_scopes/) }]);
     const cals = await call("list_calendars", { account: "all" });
     expect(cals.json.results.map((r: any) => r.account).sort()).toEqual(["g", "m"]);
+  });
+});
+
+describe("calendar lists within the subrequest budget", () => {
+  const vars = env as unknown as { SUBREQUEST_BUDGET?: string };
+  beforeEach(() => {
+    vars.SUBREQUEST_BUDGET = "30";
+  });
+  afterEach(() => {
+    delete vars.SUBREQUEST_BUDGET;
+  });
+
+  // Every request the fakes saw: provider calls and token refreshes alike.
+  const googleSpent = (email?: string) => fake.calls.filter((c) => (c.kind === "calendar" || c.kind === "token") && (!email || c.auth === email)).length;
+  const graphSpent = (mailbox?: string) => msFake.calls.filter((c) => !mailbox || c.mailbox === mailbox).length;
+
+  function manyGoogleCalendars(email: string, count: number) {
+    fake.calendars[email] = Array.from({ length: count }, (_, i): FakeCalendar => ({
+      id: i === 0 ? email : `c${i}@group.calendar.test`,
+      summary: `Calendar ${i}`,
+      primary: i === 0,
+      accessRole: "reader",
+      timeZone: "Australia/Brisbane",
+      events: [gEvent(`${email}-e${i}`, "2026-12-15T09:00:00+10:00", "2026-12-15T10:00:00+10:00")],
+    }));
+  }
+
+  function manyMsCalendars(mailbox: string, count: number) {
+    msFake.calendars[mailbox] = Array.from({ length: count }, (_, i) => ({ id: `cal-${i}`, name: `Calendar ${i}`, isDefaultCalendar: i === 0, canEdit: true }));
+    msFake.events[mailbox] = Array.from({ length: count }, (_, i) =>
+      msEvent({ id: `${mailbox}-e${i}`, calendar: `cal-${i}`, subject: `Event ${i}`, start: "2026-12-15T09:00:00+10:00", end: "2026-12-15T10:00:00+10:00" }),
+    );
+  }
+
+  it("reads a Google account's calendar list and calendars only as far as the budget allows, primary first, and says what it left out", async () => {
+    await seed(G, { scopes: G_CAL });
+    manyGoogleCalendars(G, 40);
+    fake.calendarPageSize = 2;
+    const r = await call("list_events", { account: "g", ...WEEK });
+    expect(r.ok).toBe(true);
+    expect(googleSpent()).toBeLessThanOrEqual(30);
+    expect(r.json.events.map((e: any) => e.calendar)).toContain(G);
+    // 10 list pages give 20 calendars; the 17 calls left read 17 of them.
+    expect(r.json.events).toHaveLength(17);
+    expect(r.json.truncated).toMatch(/^3 calendars were not read, and the account has more calendars than were listed/);
+    const cals = await call("list_calendars", { account: "g" });
+    expect(cals.json.calendars).toHaveLength(20);
+    expect(cals.json.truncated).toMatch(/more calendars than were listed/);
+  });
+
+  it("shares an Outlook account's calls between its calendars, main calendar first, and says what it left out", async () => {
+    await seedMs(M, M_CAL);
+    manyMsCalendars(M, 30);
+    // 600 events on the main calendar that the query does not match: reading them all would take 3 pages.
+    for (let i = 0; i < 600; i++) msFake.events[M].push(msEvent({ id: `filler-${i}`, calendar: "cal-0", subject: "Filler", start: "2026-12-16T09:00:00+10:00", end: "2026-12-16T10:00:00+10:00" }));
+    const r = await call("list_events", { account: "m", ...WEEK, query: "event" });
+    expect(r.ok).toBe(true);
+    expect(graphSpent()).toBeLessThanOrEqual(30);
+    // 27 calls: 1 for the calendar list, 26 for 25 calendars, so the main calendar gets 2 pages and is cut short.
+    expect(r.json.events).toHaveLength(25);
+    expect(msFake.calls.filter((c) => c.path === "calendars/cal-0/calendarView")).toHaveLength(2);
+    expect(r.json.truncated).toMatch(/^5 calendars were not read, and 1 calendar was not read to the end/);
+  });
+
+  it('keeps account "all" across several accounts within the budget', async () => {
+    const others = ["g2@example.test", "g3@example.test"];
+    await seed(G, { scopes: G_CAL });
+    for (const email of others) await seed(email, { scopes: G_CAL });
+    await seedMs(M, M_CAL);
+    for (const email of [G, ...others]) manyGoogleCalendars(email, 40);
+    manyMsCalendars(M, 40);
+    const r = await call("list_events", { account: "all", ...WEEK });
+    expect(r.ok).toBe(true);
+    expect(r.json.errors).toEqual([]);
+    expect(googleSpent() + graphSpent()).toBeLessThanOrEqual(30);
+    // 4 accounts share 30: 7 each, less a token refresh, leaves 6 calls: the list and 5 calendars.
+    expect(r.json.results).toHaveLength(4);
+    for (const result of r.json.results) {
+      expect(result.events).toHaveLength(5);
+      expect(result.truncated).toMatch(/^35 calendars were not read/);
+    }
   });
 });

@@ -18,11 +18,8 @@ export class GoogleApiError extends Error {
   }
 }
 
-// GOOGLE_API_BASE is the test override. It is read through this type so the client works before env.ts declares it.
-type EnvWithApiBase = Env & { GOOGLE_API_BASE?: string };
-
-/** Base URL of Google's REST APIs. The env override is for tests; a trailing slash is removed. */
-export const googleApiBase = (env: EnvWithApiBase) => (env.GOOGLE_API_BASE || DEFAULT_GOOGLE_API_BASE).replace(/\/$/, "");
+/** Base URL of Google's REST APIs. The GOOGLE_API_BASE override is for tests; a trailing slash is removed. */
+export const googleApiBase = (env: Env) => (env.GOOGLE_API_BASE || DEFAULT_GOOGLE_API_BASE).replace(/\/$/, "");
 
 type Query = Record<string, string | number | string[] | undefined>;
 
