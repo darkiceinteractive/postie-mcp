@@ -365,7 +365,7 @@ function microsoftSteps(ms) {
     setupStep(
       "Open API permissions, choose Add a permission, Microsoft Graph, Delegated permissions, and add these.",
       copyField(ms.scopes.required.join(" "), "Permissions"),
-      ms.scopes.optional.length ? copyField(ms.scopes.optional.join(" "), "Optional permission, for the Settings tools") : "",
+      ...ms.scopes.optional.map((scope) => copyField(scope, "Optional permission for services")),
       stepNote("Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first."),
     ),
   );
@@ -573,7 +573,7 @@ function renderSetup(setup) {
     setupStep(
       "Open Data Access and add these scopes.",
       copyField(scopes.required.join(", "), "Scopes"),
-      scopes.optional.length ? copyField(scopes.optional.join(", "), "Optional scope, for the Settings tools") : "",
+      scopes.optional.length ? copyField(scopes.optional.join(", "), "Optional scopes for services") : "",
     ),
     setupStep(
       "Open Clients, choose Create client and pick Web application. Add these 2 authorised redirect URIs.",

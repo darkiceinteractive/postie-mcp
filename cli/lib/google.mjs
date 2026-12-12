@@ -15,6 +15,8 @@ export const CALENDAR_SCOPES = [
   "https://www.googleapis.com/auth/calendar.readonly",
   "https://www.googleapis.com/auth/calendar.events",
 ];
+/** The scope of the `files` service in SERVICES (src/providers.ts): Google Drive, asked for only when the person ticks Files or presses Allow. It needs the Drive API turned on in the project. */
+export const FILES_SCOPES = ["https://www.googleapis.com/auth/drive"];
 // Second-level labels such as the co in example.co.uk, a short list rather than the full public suffix list.
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
 
@@ -37,7 +39,7 @@ export function googleSteps(url) {
     { n: 1, title: "Create or pick a Google Cloud project and enable the Gmail API",
       console: "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
       detail: "Create a project if you have none, then click Enable on the Gmail API page. " +
-        "If you will tick Calendar on any account, also enable the Google Calendar API (https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) in the same project." },
+        "If you will tick Calendar, also enable the Google Calendar API (https://console.cloud.google.com/apis/library/calendar-json.googleapis.com). For Files, enable the Google Drive API (https://console.cloud.google.com/apis/library/drive.googleapis.com) in the same project." },
     { n: 2, title: "Set up the Google Auth Platform consent screen",
       console: "https://console.cloud.google.com/auth/overview",
       values: { "App name": "Postie", "User support email": "your address", Audience: "External", "Developer contact email": "your address" } },
@@ -52,8 +54,8 @@ export function googleSteps(url) {
     { n: 5, title: "Add data access scopes",
       console: "https://console.cloud.google.com/auth/scopes",
       values: { Scopes: [...GOOGLE_SCOPES], "Optional scope (only for the Mail settings service)": [...OPTIONAL_SCOPES],
-        "Optional scopes (only for the Calendar service)": [...CALENDAR_SCOPES] },
-      detail: "Add them on the Data access page. An unverified app is capped at 100 users, which is plenty here." },
+        "Optional scopes (only for the Calendar service)": [...CALENDAR_SCOPES], "Optional scope (only for the Files service)": [...FILES_SCOPES] },
+      detail: "Add them on the Data access page. The Drive scope is restricted and requested only for Files. An unverified app is capped at 100 users." },
     { n: 6, title: "Create an OAuth client of type Web application",
       console: "https://console.cloud.google.com/auth/clients",
       values: { "Application type": "Web application", Name: "Postie", "Authorized redirect URIs": redirects },

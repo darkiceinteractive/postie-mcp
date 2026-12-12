@@ -41,6 +41,7 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 | Add a service | Declare it in its area's `services`, or register a new area with its scopes, groups and tools in `src/areas.ts`. The link routes, accounts page and `AccountView.services` derive their entries from the registry. The Microsoft app registration and Google consent screen must list the new scopes |
 | Add a provider | Add it to `Provider` in `src/tools.ts`, then run `npx tsc --noEmit`: it reports `PROVIDERS` and every `switch` in `src/hub.ts` that needs a branch |
 | Outgoing mail | Gmail messages are built by `src/mime.ts`, which emits only the allowed headers and rejects CR or LF in any header value. Outlook drafts are Graph JSON built in `src/outlook-tools.ts` |
+| File tools | Rows and zod inputs in `src/files-tools.ts`; Google Drive calls in `src/google-drive.ts`, OneDrive calls in `src/onedrive.ts`. Groups `files`, `files_edit` and `share` in `src/tools.ts`; the `files` service in `SERVICES` |
 | Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
 | Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
 | Linking a mailbox | `src/google-link.ts` and `src/microsoft-link.ts` |

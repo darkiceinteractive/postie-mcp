@@ -13,7 +13,7 @@
 // Server-rendered sample pages (same markup as src/session.ts page()): /page/consent, /page/forbidden, /page/error
 // Extra: /google/start adds a stub account and redirects with ?linked=..., /google/start?fail=1 redirects with ?link_error=...
 // Start routes also take services=<id>,<id> (settings=1 means services=settings) and account=<sub>, which grants the services to that account instead of adding one; wrong=1 answers link_error=wrong_account.
-// Two stub services are listed, "settings" and "calendar", to show the page draws whatever the server lists.
+// The stub services show that the page draws whatever the server lists.
 // The Microsoft app starts saved in "three" and not saved in "zero"; /microsoft/start adds a stub Microsoft account.
 // Reset all state: /__reset
 
@@ -33,13 +33,14 @@ export const STUB_SETUP_CODE = "stub-setup-code-0001";
 export const STUB_TOO_MANY = "stub-too-many-0001";
 export const STUB_SIGN_IN = "stub-sign-in-0001";
 export const STUB_MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
-const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite"] };
+const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite", "Calendars.Read", "Calendars.ReadWrite", "Files.ReadWrite"] };
 const SERVICES = [
   { id: "settings", label: "Mail settings", description: "Filters or inbox rules, send-as addresses" },
   { id: "calendar", label: "Calendar", description: "Read and change calendar events" },
+  { id: "files", label: "Files", description: "Find, read and organise files" },
 ];
 const SETUP_REQUIRED_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose"];
-const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
+const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/drive"];
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const CONSENT_CSP = "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -54,6 +55,9 @@ const GROUPS = [
   { id: "calendar", label: "Calendar", defaultOn: true },
   { id: "calendar_edit", label: "Calendar changes", defaultOn: true },
   { id: "invite", label: "Invites", defaultOn: false },
+  { id: "files", label: "Files", defaultOn: true },
+  { id: "files_edit", label: "File changes", defaultOn: true },
+  { id: "share", label: "Share", defaultOn: false },
   { id: "accounts", label: "Accounts", defaultOn: true },
 ];
 const TOOLS = [
@@ -87,21 +91,27 @@ const TOOLS = [
   ["update_event", "calendar_edit", "Change an event."],
   ["delete_event", "calendar_edit", "Delete an event."],
   ["respond_event", "invite", "Accept, decline or tentatively accept an invitation."],
+  ["search_files", "files", "Search files by name or content."],
+  ["read_file", "files", "Read a file."],
+  ["upload_file", "files_edit", "Upload a file."],
+  ["trash_file", "files_edit", "Move a file to the trash."],
+  ["share_file", "share", "Share a file with named people."],
   ["add_account", "accounts", "Return the link where the owner adds another Google account."],
 ].map(([name, group, description]) => ({ name, group, scope: group === "accounts" ? null : "https://example.test/scope/" + group, description }));
 
 const AREAS = [
-  { id: "mail", label: "Mail", description: "Read, organise and draft mail", included: true, groups: GROUPS.filter((g) => !["calendar", "calendar_edit", "invite"].includes(g.id)).map((g) => ({ ...g, description: g.label, hidden: g.id === "accounts" })), tools: TOOLS.filter((t) => !["calendar", "calendar_edit", "invite"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
+  { id: "mail", label: "Mail", description: "Read, organise and draft mail", included: true, groups: GROUPS.filter((g) => !["calendar", "calendar_edit", "invite", "files", "files_edit", "share"].includes(g.id)).map((g) => ({ ...g, description: g.label, hidden: g.id === "accounts" })), tools: TOOLS.filter((t) => !["calendar", "calendar_edit", "invite", "files", "files_edit", "share"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
   { id: "calendar", label: "Calendar", description: "Read and change calendar events", groups: GROUPS.filter((g) => ["calendar", "calendar_edit", "invite"].includes(g.id)).map((g) => ({ ...g, description: g.id === "invite" ? "events with guests, and replies to invitations" : g.label })), tools: TOOLS.filter((t) => ["calendar", "calendar_edit", "invite"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
+  { id: "files", label: "Files", description: "Find, read and organise files", groups: GROUPS.filter((g) => ["files", "files_edit", "share"].includes(g.id)).map((g) => ({ ...g, description: g.id === "share" ? "Share files and folders with other people" : g.label })), tools: TOOLS.filter((t) => ["files", "files_edit", "share"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
 ];
 
 const OWNER = "owner@example.test";
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
-  const groups = { read: true, organise: true, draft: true, send: false, settings: false, calendar: true, calendar_edit: true, invite: false, accounts: true, ...(extra.groups || {}) };
+  const groups = { read: true, organise: true, draft: true, send: false, settings: false, calendar: true, calendar_edit: true, invite: false, files: true, files_edit: true, share: false, accounts: true, ...(extra.groups || {}) };
   const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
-  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, { id: "calendar", state: services.calendar ? "on" : "needs_permission" }], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
+  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, ...["calendar", "files"].map((id) => ({ id, state: services[id] ? "on" : "needs_permission" }))], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }
 
 function fixtures(name) {

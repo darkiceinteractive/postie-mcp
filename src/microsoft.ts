@@ -3,6 +3,7 @@
 // The app's client id and secret are passed in; hub.ts decides whether they come from env or from the owner's saved values.
 
 import type { Env } from "./env";
+import { FILE_SCOPES } from "./files-tools";
 import type { TokenResponse } from "./google";
 
 export const DEFAULT_LOGIN_BASE = "https://login.microsoftonline.com";
@@ -59,6 +60,7 @@ const IMPLIED: Record<string, string> = {
   [MS_SCOPES.settingsRead.toLowerCase()]: MS_SCOPES.settingsWrite.toLowerCase(),
   // MS_CALENDAR_SCOPES in calendar-tools.ts, written out here because that module imports this one through graph.ts.
   "calendars.read": "calendars.readwrite",
+  [FILE_SCOPES.microsoft.read.toLowerCase()]: FILE_SCOPES.microsoft.write.toLowerCase(),
 };
 
 /** True when `required` was granted, or a permission that includes it was. Compared without case. */

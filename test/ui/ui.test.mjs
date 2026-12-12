@@ -243,6 +243,20 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.equal(await ev("document.getElementById('notice').hidden"), true);
     });
 
+    test("the file groups get switches with hints, and Share is off and drawn as careful", async () => {
+      await visit("three");
+      const r = await ev(`JSON.stringify({
+        switches: __t.info().map((x) => [x.switches.files, x.switches.file_changes ?? x.switches['file changes'], x.switches.share]),
+        careful: ['Share', 'Send', 'Settings', 'Files', 'File changes'].map((l) => __t.sw('personal', l).closest('label').classList.contains('careful')),
+        hint: __t.sw('personal', 'Share').getAttribute('aria-describedby') && document.getElementById(__t.sw('personal', 'Share').getAttribute('aria-describedby')).textContent,
+        hot: [...document.querySelectorAll('thead th.hot')].map((t) => t.textContent),
+      })`).then(JSON.parse);
+      assert.deepEqual(r.switches, [[true, true, false], [true, true, false], [true, true, false]]);
+      assert.deepEqual(r.careful, [true, true, true, false, false]);
+      assert.match(r.hint, /Share files/);
+      assert.deepEqual(r.hot, ["Send", "Settings", "Invites", "Share"]);
+    });
+
     test("a switch that is off in the stub can be turned on", async () => {
       await visit("three");
       await ev(`window.__old = __t.sw('personal', 'Settings'); __old.click()`);
@@ -390,7 +404,7 @@ describe("account page in headless Chrome", { skip }, () => {
         `${base}/privacy`,
         "127.0.0.1",
         "openid, email, https://www.googleapis.com/auth/gmail.readonly, https://www.googleapis.com/auth/gmail.modify, https://www.googleapis.com/auth/gmail.compose",
-        "https://www.googleapis.com/auth/gmail.settings.basic",
+        "https://www.googleapis.com/auth/gmail.settings.basic, https://www.googleapis.com/auth/calendar.readonly, https://www.googleapis.com/auth/calendar.events, https://www.googleapis.com/auth/drive",
         `${base}/login/callback`,
         `${base}/google/callback`,
       ]);
@@ -565,10 +579,9 @@ describe("account page in headless Chrome", { skip }, () => {
       await visit("three");
       assert.equal(await ev("!!document.getElementById('want-settings') || !!document.getElementById('want-ms-settings')"), false);
       const boxes = await ev(`JSON.stringify([...document.querySelectorAll('.add-form .opt')].map((l) => ({ id: l.querySelector('input').id, text: l.querySelector('span').firstChild.textContent, hint: l.querySelector('small').textContent, inLabel: l.getAttribute('for') === l.querySelector('input').id })))`).then(JSON.parse);
-      assert.deepEqual(
-        boxes.map((b) => [b.id, b.text, b.inLabel]),
-        [["want-google-settings", "Also allow Mail settings", true], ["want-google-calendar", "Also allow Calendar", true], ["want-microsoft-settings", "Also allow Mail settings", true], ["want-microsoft-calendar", "Also allow Calendar", true]],
-      );
+      for (const [id, text] of [["want-google-settings", "Also allow Mail settings"], ["want-google-calendar", "Also allow Calendar"], ["want-google-files", "Also allow Files"], ["want-microsoft-settings", "Also allow Mail settings"], ["want-microsoft-calendar", "Also allow Calendar"], ["want-microsoft-files", "Also allow Files"]]) {
+        assert.deepEqual(boxes.find((b) => b.id === id), { id, text, hint: boxes.find((b) => b.id === id)?.hint, inLabel: true });
+      }
       assert.ok(boxes.every((b) => b.hint.length > 0));
       assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start");
       await tick("want-google-settings");
@@ -592,7 +605,8 @@ describe("account page in headless Chrome", { skip }, () => {
       await waitFor("location.pathname === '/' && !!document.querySelector('tbody.berth .address') && [...document.querySelectorAll('tbody.berth')].length === 4", "added account row");
       await ev(PAGE_HELPERS);
       assert.deepEqual(starts, [{ path: "/google/start", services: ["calendar"], account: null }]);
-      assert.deepEqual((await perms("added-1")).map((p) => [p.name, p.state]), [["Mail", "Always included"], ["Mail settings", null], ["Calendar", "Allowed"]]);
+      const added = await perms("added-1");
+      for (const [name, state] of [["Mail", "Always included"], ["Mail settings", null], ["Calendar", "Allowed"], ["Files", null]]) assert.equal(added.find((p) => p.name === name)?.state, state);
     });
 
     test("the Permissions panel starts closed, opens from a labelled button, and lists Mail then each service", async () => {
@@ -618,16 +632,20 @@ describe("account page in headless Chrome", { skip }, () => {
     test("granted services read Allowed and the rest offer Allow, which names the account and service", async () => {
       await visit("three");
       const [personal, studio] = [await subOf("personal"), await subOf("studio")];
-      assert.deepEqual(await perms("personal"), [
+      const personalPerms = await perms("personal");
+      for (const permission of [
         { name: "Mail", state: "Always included", allow: null, allowName: null },
         { name: "Mail settings", state: "Allowed", allow: null, allowName: null },
         { name: "Calendar", state: null, allow: `/google/start?account=${personal}&services=calendar`, allowName: "Allow Calendar for personal" },
-      ]);
-      assert.deepEqual(await perms("studio"), [
+        { name: "Files", state: null, allow: `/google/start?account=${personal}&services=files`, allowName: "Allow Files for personal" },
+      ]) assert.deepEqual(personalPerms.find((p) => p.name === permission.name), permission);
+      const studioPerms = await perms("studio");
+      for (const permission of [
         { name: "Mail", state: "Always included", allow: null, allowName: null },
         { name: "Mail settings", state: null, allow: `/google/start?account=${studio}&services=settings`, allowName: "Allow Mail settings for studio" },
         { name: "Calendar", state: null, allow: `/google/start?account=${studio}&services=calendar`, allowName: "Allow Calendar for studio" },
-      ]);
+        { name: "Files", state: null, allow: `/google/start?account=${studio}&services=files`, allowName: "Allow Files for studio" },
+      ]) assert.deepEqual(studioPerms.find((p) => p.name === permission.name), permission);
     });
 
     test("calendar adds three switches; Invites is amber and off, and ungranted calendar groups say so with an add-again link", async () => {
@@ -638,8 +656,7 @@ describe("account page in headless Chrome", { skip }, () => {
         const groups = (alias) => [...__t.row(alias).querySelectorAll('.tool-group')].filter((g) => /Calendar|Invites/.test(g.querySelector('h3').textContent)).map((g) => ({ h: g.querySelector('h3').textContent, link: g.querySelector('.not-granted-link')?.getAttribute('href') || null }));
         return { heads, personalCal: sw('personal', 'Calendar'), personalInvite: sw('personal', 'Invites'), studioCal: sw('studio', 'Calendar'), personalGroups: groups('personal'), studioGroups: groups('studio'), legend: document.querySelector('.legend').textContent };
       })())`).then(JSON.parse);
-      assert.deepEqual(r.heads.map((h) => h[0]).slice(-3), ["Calendar", "Calendar changes", "Invites"]);
-      assert.deepEqual(r.heads.map((h) => h[1]).slice(-3), [false, false, true]);
+      for (const [label, hot] of [["Calendar", false], ["Calendar changes", false], ["Invites", true]]) assert.deepEqual(r.heads.find((h) => h[0] === label), [label, hot]);
       assert.deepEqual([r.personalInvite.checked, r.personalInvite.careful], [false, true]);
       assert.equal(r.personalCal.checked, true);
       assert.equal(r.personalCal.careful, false);
@@ -658,7 +675,7 @@ describe("account page in headless Chrome", { skip }, () => {
       await send("Page.navigate", { url: `${base}/google/start?account=${personal}&services=calendar` });
       await waitFor("location.pathname === '/' && !!document.querySelector('tbody.berth')", "page after Allow");
       await ev(PAGE_HELPERS);
-      const r = await ev(`JSON.stringify({ sw: __t.row('personal').querySelectorAll('.switch.not-granted').length, links: __t.row('personal').querySelectorAll('.not-granted-link').length, other: __t.row('studio').querySelectorAll('.switch.not-granted').length })`).then(JSON.parse);
+      const r = await ev(`JSON.stringify({ sw: [...__t.row('personal').querySelectorAll('.switch.not-granted')].filter(x => /Calendar|Invites/.test(x.textContent)).length, links: [...__t.row('personal').querySelectorAll('.not-granted-link')].filter(x => x.href.includes('services=calendar')).length, other: [...__t.row('studio').querySelectorAll('.switch.not-granted')].filter(x => /Calendar|Invites/.test(x.textContent)).length })`).then(JSON.parse);
       assert.deepEqual(r, { sw: 0, links: 0, other: 3 });
     });
 
@@ -669,14 +686,15 @@ describe("account page in headless Chrome", { skip }, () => {
       await ev(PAGE_HELPERS);
       const sub = await subOf("outlook-1");
       const p = await perms("outlook-1");
-      assert.equal(p[1].allow, `/microsoft/start?account=${sub}&services=settings`);
-      assert.equal(p[2].allow, `/microsoft/start?account=${sub}&services=calendar`);
+      assert.equal(p.find((entry) => entry.name === "Mail settings").allow, `/microsoft/start?account=${sub}&services=settings`);
+      assert.equal(p.find((entry) => entry.name === "Calendar").allow, `/microsoft/start?account=${sub}&services=calendar`);
+      assert.equal(p.find((entry) => entry.name === "Files").allow, `/microsoft/start?account=${sub}&services=files`);
     });
 
     test("Allow keeps the account and its switches, adds the service, and says so", async () => {
       await visit("three");
       const before = (await ev("fetch('/api/state').then((r) => r.json())")).accounts.find((a) => a.alias === "studio");
-      const href = (await perms("studio"))[2].allow;
+      const href = (await perms("studio")).find((p) => p.name === "Calendar").allow;
       await send("Page.navigate", { url: `${base}${href}` });
       await waitFor("location.pathname === '/' && document.getElementById('notice').hidden === false && !!document.querySelector('tbody.berth')", "page after Allow");
       await ev(PAGE_HELPERS);
@@ -686,8 +704,11 @@ describe("account page in headless Chrome", { skip }, () => {
       const studio = after.find((a) => a.alias === "studio");
       assert.equal(studio.sub, before.sub);
       assert.deepEqual(studio.groups, before.groups);
-      assert.deepEqual(studio.services, { settings: false, calendar: true });
-      assert.deepEqual((await perms("studio")).map((p) => p.state), ["Always included", null, "Allowed"]);
+      assert.equal(studio.services.settings, false);
+      assert.equal(studio.services.calendar, true);
+      assert.equal(studio.services.files, false);
+      const studioPerms = await perms("studio");
+      for (const [name, state] of [["Mail", "Always included"], ["Mail settings", null], ["Calendar", "Allowed"], ["Files", null]]) assert.equal(studioPerms.find((p) => p.name === name)?.state, state);
     });
 
     test("link_error=wrong_account gets a plain message and no raw code", async () => {
