@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_SHEET_BYTES, rectangle, validateWrite } from "../src/sheets-range";
+import { boundedRead, boundedValues, MAX_SHEET_BYTES, rectangle, validateWrite } from "../src/sheets-range";
 
 describe("sheet rectangle limits", () => {
   it("counts a finite rectangle including multi-letter columns", () => {
@@ -23,5 +23,15 @@ describe("sheet rectangle limits", () => {
   it("rejects non-finite numbers and oversized values", () => {
     expect(() => validateWrite("A1:A1", [[Infinity]])).toThrow("finite");
     expect(() => validateWrite("A1:A1", [["x".repeat(MAX_SHEET_BYTES)]])).toThrow("byte limit");
+  });
+
+  it("bounds reads to a finite rectangle at the requested origin", () => {
+    expect(boundedRead("$Z$2:$AB$400")).toEqual({ range: "Z2:AB334", rows: 333, columns: 3, truncated: true });
+    expect(boundedRead("A1:B2")).toEqual({ range: "A1:B2", rows: 2, columns: 2, truncated: false });
+  });
+
+  it("bounds returned rows, columns and bytes", () => {
+    expect(boundedValues([[1, "text", false], [null, 2]], 1, 2)).toEqual({ values: [[1, "text"]], truncated: true });
+    expect(boundedValues([["x".repeat(MAX_SHEET_BYTES)]], 1, 1)).toEqual({ values: [], truncated: true });
   });
 });

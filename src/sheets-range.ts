@@ -39,3 +39,45 @@ export function validateWrite(address: string, values: Cell[][]): { rows: number
   if (new TextEncoder().encode(JSON.stringify(values)).byteLength > MAX_SHEET_BYTES) throw new ToolError("Values exceed the byte limit");
   return size;
 }
+
+function columnName(number: number): string {
+  let name = "";
+  while (number > 0) {
+    number--;
+    name = String.fromCharCode(65 + number % 26) + name;
+    number = Math.floor(number / 26);
+  }
+  return name;
+}
+
+/** Return a bounded rectangle anchored at the requested top-left cell. */
+export function boundedRead(address: string): { range: string; rows: number; columns: number; truncated: boolean } {
+  const size = rectangle(address);
+  const match = /^\$?([A-Za-z]{1,3})\$?([1-9]\d*):\$?([A-Za-z]{1,3})\$?([1-9]\d*)$/.exec(address)!;
+  const startColumn = columnNumber(match[1]);
+  const startRow = Number(match[2]);
+  const columns = Math.min(size.columns, MAX_SHEET_CELLS);
+  const rows = Math.min(size.rows, Math.floor(MAX_SHEET_CELLS / columns));
+  return {
+    range: `${columnName(startColumn)}${startRow}:${columnName(startColumn + columns - 1)}${startRow + rows - 1}`,
+    rows,
+    columns,
+    truncated: rows !== size.rows || columns !== size.columns,
+  };
+}
+
+/** Limit provider values by both rectangle dimensions and encoded response size. */
+export function boundedValues(values: Cell[][], rows: number, columns: number): { values: Cell[][]; truncated: boolean } {
+  const result: Cell[][] = [];
+  let truncated = values.length > rows;
+  for (const source of values.slice(0, rows)) {
+    const row = source.slice(0, columns);
+    if (source.length > columns) truncated = true;
+    if (new TextEncoder().encode(JSON.stringify([...result, row])).byteLength > MAX_SHEET_BYTES) {
+      truncated = true;
+      break;
+    }
+    result.push(row);
+  }
+  return { values: result, truncated };
+}
