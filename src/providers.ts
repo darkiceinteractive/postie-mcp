@@ -2,6 +2,7 @@
 // The pure parts live here: name, base scopes, how a granted scope is matched, which scope a tool needs and which handler runs it.
 // The parts that hold state (tokens, API clients, revoke, the live check, photos, new mail) are an exhaustive switch in hub.ts
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
+import { FILE_SCOPES } from "./files-tools";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
 
@@ -17,10 +18,10 @@ export interface ProviderInfo {
   handlerFor(def: ToolDef): ToolDef["handler"] | undefined;
 }
 
-// gmail.modify also covers gmail.readonly.
+// gmail.modify also covers gmail.readonly, and drive covers drive.readonly.
 function hasGoogleScope(granted: string[], required: string): boolean {
   if (granted.includes(required)) return true;
-  return required === SCOPES.read && granted.includes(SCOPES.modify);
+  return (required === SCOPES.read && granted.includes(SCOPES.modify)) || (required === FILE_SCOPES.google.read && granted.includes(FILE_SCOPES.google.write));
 }
 
 // Graph permission for a tool: its own msScope, else the one that matches its Gmail scope.
@@ -48,7 +49,7 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   },
 };
 
-export type ServiceId = "settings";
+export type ServiceId = "settings" | "files";
 
 export interface ServiceInfo {
   label: string;
@@ -66,6 +67,12 @@ export const SERVICES: Record<ServiceId, ServiceInfo> = {
     label: "Mail settings",
     description: "Filters, inbox rules and send-as addresses. Needed for the Settings switch.",
     scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite] },
+  },
+  // The read-write scope, which also covers the read tools. Share is a switch, not a separate scope.
+  files: {
+    label: "Files",
+    description: "Find, read and organise files in Google Drive or OneDrive. Needed for the Files, File changes and Share switches.",
+    scopes: { google: [FILE_SCOPES.google.write], microsoft: [FILE_SCOPES.microsoft.write] },
   },
 };
 

@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CLIENT_ID, OWNER, fake, installFake } from "./fake-google";
 import { seed, stub } from "./helpers";
 import { SCOPES } from "../src/tools";
+import { FILE_SCOPES } from "../src/files-tools";
 import type { Env } from "../src/env";
 import { resolveEnv } from "../src/setup";
 
@@ -608,12 +609,15 @@ describe("services on Google accounts", () => {
     expect((await startScopes(jar, "?settings=1")).scopes).toEqual([...plain, SCOPES.settings]);
     expect((await startScopes(jar, "?services=nope,settings,toString")).scopes).toEqual([...plain, SCOPES.settings]);
     expect((await startScopes(jar, "?services=nope,__proto__")).scopes).toEqual(plain);
+    expect(plain).not.toContain(FILE_SCOPES.google.write);
+    expect((await startScopes(jar, "?services=files")).scopes).toEqual([...plain, FILE_SCOPES.google.write]);
+    expect((await startScopes(jar, "?services=settings,files")).scopes).toEqual([...plain, SCOPES.settings, FILE_SCOPES.google.write]);
   });
 
   it("with account= asks for every scope the account holds plus the service, and keeps its alias and switches", async () => {
     const held = [...BASE_GRANT, "https://www.googleapis.com/auth/userinfo.profile"];
     const acct = await seed("work@example.test", { sub: "g-111", scopes: held });
-    expect(acct.services).toEqual({ settings: false });
+    expect(acct.services).toEqual({ settings: false, files: false });
     await stub().setAlias(acct.sub, "office");
     await stub().setSwitch(acct.sub, { group: "send" }, true);
     const { jar } = await uiLogin(OWNER);
@@ -658,10 +662,13 @@ describe("services on Google accounts", () => {
     await seed("b@example.test", { scopes: [...BASE_GRANT, SCOPES.settings] });
     const { jar } = await uiLogin(OWNER);
     const state = (await (await go(jar, "/api/state")).json()) as any;
-    expect(state.services).toEqual([{ id: "settings", label: "Mail settings", description: expect.any(String) }]);
-    expect(state.accounts.find((x: any) => x.alias === "a").services).toEqual({ settings: false });
-    expect(state.accounts.find((x: any) => x.alias === "b").services).toEqual({ settings: true });
-    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings]);
+    expect(state.services).toEqual([
+      { id: "settings", label: "Mail settings", description: expect.any(String) },
+      { id: "files", label: "Files", description: expect.any(String) },
+    ]);
+    expect(state.accounts.find((x: any) => x.alias === "a").services).toEqual({ settings: false, files: false });
+    expect(state.accounts.find((x: any) => x.alias === "b").services).toEqual({ settings: true, files: false });
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings, FILE_SCOPES.google.write]);
   });
 });
 
@@ -730,7 +737,7 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(s).toMatchObject({ origin: ORIGIN, homeUrl: ORIGIN, privacyUrl: `${ORIGIN}/privacy`, authorizedDomain: "example.com" });
     expect(s.redirectUris).toEqual([`${ORIGIN}/login/callback`, `${ORIGIN}/google/callback`]);
     expect(s.scopes.required).toEqual(["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose]);
-    expect(s.scopes.optional).toEqual([SCOPES.settings]);
+    expect(s.scopes.optional).toEqual([SCOPES.settings, FILE_SCOPES.google.write]);
     expect(s.setupCodeTooShort).toBeUndefined();
     expect(JSON.stringify(s)).not.toContain(CODE);
   });

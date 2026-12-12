@@ -51,6 +51,9 @@ const GROUPS = [
   { id: "draft", label: "Draft", defaultOn: true },
   { id: "send", label: "Send", defaultOn: false },
   { id: "settings", label: "Settings", defaultOn: false },
+  { id: "files", label: "Files", defaultOn: true },
+  { id: "files_edit", label: "File changes", defaultOn: true },
+  { id: "share", label: "Share", defaultOn: false },
   { id: "accounts", label: "Accounts", defaultOn: true },
 ];
 const TOOLS = [
@@ -76,6 +79,11 @@ const TOOLS = [
   ["list_filters", "settings", "List Gmail filters."],
   ["create_filter", "settings", "Create a Gmail filter."],
   ["list_send_as", "settings", "List send-as addresses."],
+  ["search_files", "files", "Search files by name or content."],
+  ["read_file", "files", "Read a file."],
+  ["upload_file", "files_edit", "Upload a file."],
+  ["trash_file", "files_edit", "Move a file to the trash."],
+  ["share_file", "share", "Share a file with named people."],
   ["add_account", "accounts", "Return the link where the owner adds another Google account."],
 ].map(([name, group, description]) => ({ name, group, scope: group === "accounts" ? null : "https://example.test/scope/" + group, description }));
 
@@ -83,7 +91,7 @@ const OWNER = "owner@example.test";
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
-  const groups = { read: true, organise: true, draft: true, send: false, settings: false, accounts: true, ...(extra.groups || {}) };
+  const groups = { read: true, organise: true, draft: true, send: false, settings: false, files: true, files_edit: true, share: false, accounts: true, ...(extra.groups || {}) };
   const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
   return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }

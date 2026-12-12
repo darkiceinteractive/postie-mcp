@@ -27,6 +27,23 @@ export type FakeMsg = {
   hasAttachments: boolean;
 };
 
+/** One OneDrive file or folder in the fake. `parent` is a folder id or DRIVE_ROOT. */
+export type FakeDriveItem = {
+  id: string;
+  name: string;
+  parent: string;
+  folder?: true;
+  mime?: string;
+  content?: Uint8Array;
+  modified?: string;
+  shared?: boolean;
+  // Graph permission objects, returned as they are by GET permissions.
+  permissions?: unknown[];
+  trashed?: boolean;
+};
+
+export const DRIVE_ROOT = "drive-root";
+
 export const FOLDER_IDS: Record<string, string> = {
   inbox: "f-inbox",
   archive: "f-archive",
@@ -62,11 +79,20 @@ export function msMessage(m: { id: string; conv: string; from: string; to: strin
   };
 }
 
+export function msDriveItem(i: { id: string; name: string; parent?: string; folder?: true; text?: string; bytes?: Uint8Array; mime?: string; shared?: boolean; permissions?: unknown[] }): FakeDriveItem {
+  const content = i.folder ? undefined : (i.bytes ?? new TextEncoder().encode(i.text ?? ""));
+  return { id: i.id, name: i.name, parent: i.parent ?? DRIVE_ROOT, folder: i.folder, mime: i.mime ?? "text/plain", content, shared: i.shared, permissions: i.permissions };
+}
+
 export const msFake = {
   // code -> who signs in and what they grant.
   codes: {} as Record<string, { id: string; email: string; scope: string; refresh?: string; mailNull?: boolean }>,
   users: {} as Record<string, { id: string; mail: string | null; userPrincipalName: string }>,
   mailboxes: {} as Record<string, FakeMsg[]>,
+  // OneDrive items per mailbox, and the upload sessions that createUploadSession has handed out.
+  drives: {} as Record<string, FakeDriveItem[]>,
+  uploads: {} as Record<string, { mailbox: string; parent: string; name: string; conflict: string }>,
+  driveNext: 0,
   categories: ["Clients"],
   invalidGrant: new Set<string>(),
   unauthorized: new Set<string>(),
@@ -76,7 +102,7 @@ export const msFake = {
   photos: {} as Record<string, "sized" | "plain">,
   // When true, every refresh hands back a new refresh token, as Entra does.
   rotate: false,
-  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch"; prefer?: string }[],
+  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch" | "upload"; prefer?: string; authorization?: string }[],
   // Paths to answer once with 429 and Retry-After: 0.
   throttleOnce: new Set<string>(),
   // Paths to answer once with 503.
@@ -88,6 +114,9 @@ export const msFake = {
     this.codes = {};
     this.users = {};
     this.mailboxes = {};
+    this.drives = {};
+    this.uploads = {};
+    this.driveNext = 0;
     this.categories = ["Clients"];
     this.invalidGrant.clear();
     this.unauthorized.clear();
@@ -133,6 +162,34 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   return HttpResponse.json({ value: out.slice(0, top), ...(out.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
 }
 
+const driveJson = (box: FakeDriveItem[], i: FakeDriveItem) => ({
+  id: i.id,
+  name: i.name,
+  size: i.folder ? 0 : (i.content?.length ?? 0),
+  ...(i.folder ? { folder: { childCount: box.filter((c) => c.parent === i.id && !c.trashed).length } } : { file: { mimeType: i.mime ?? "application/octet-stream" } }),
+  createdDateTime: "2026-12-01T00:00:00Z",
+  lastModifiedDateTime: i.modified ?? "2026-12-02T00:00:00Z",
+  parentReference: { id: i.parent },
+  webUrl: `https://onedrive.test/${i.id}`,
+  ...(i.shared ? { shared: { scope: "users" } } : {}),
+  createdBy: { user: { displayName: "Fake Owner" } },
+});
+
+// OneDrive's "rename" conflict behaviour: "a.txt" becomes "a 1.txt".
+function freeName(box: FakeDriveItem[], parent: string, name: string) {
+  const taken = (n: string) => box.some((c) => c.parent === parent && !c.trashed && c.name === n);
+  if (!taken(name)) return name;
+  const dot = name.lastIndexOf(".");
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+  for (let n = 1; ; n++) if (!taken(`${stem} ${n}${ext}`)) return `${stem} ${n}${ext}`;
+}
+
+function addDriveItem(box: FakeDriveItem[], parent: string, name: string, content: Uint8Array | undefined, folder?: true) {
+  const item: FakeDriveItem = { id: `d-${++msFake.driveNext}`, name, parent, folder, content: folder ? undefined : content, mime: folder ? undefined : (/\.csv$/.test(name) ? "text/csv" : /\.txt$/.test(name) ? "text/plain" : "application/octet-stream") };
+  box.push(item);
+  return item;
+}
+
 const handlers = [
   http.post("https://mslogin.test/common/oauth2/v2.0/token", async ({ request }) => {
     const form = Object.fromEntries((await request.formData()).entries()) as Record<string, string>;
@@ -160,6 +217,94 @@ const handlers = [
         return FOLDER_IDS[name] ? { id: r.id, status: 200, body: { id: FOLDER_IDS[name] } } : { id: r.id, status: 404, body: { error: { message: "not found" } } };
       }),
     });
+  }),
+  http.put("https://upload.test/session/:n", async ({ request, params }) => {
+    const session = msFake.uploads[String(params.n)];
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    msFake.calls.push({ method: "PUT", path: `upload/${params.n}`, query: {}, body: { bytes: bytes.length, range: request.headers.get("content-range") }, mailbox: session?.mailbox ?? "", kind: "upload", authorization: request.headers.get("authorization") ?? "" });
+    if (!session) return err(404, "session not found");
+    const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(request.headers.get("content-range") ?? "");
+    if (!m || Number(m[1]) !== 0 || Number(m[2]) !== bytes.length - 1 || Number(m[3]) !== bytes.length) return err(416, "bad range");
+    const box = (msFake.drives[session.mailbox] ??= []);
+    if (session.conflict !== "rename" && box.some((c) => c.parent === session.parent && !c.trashed && c.name === session.name)) return err(409, "nameAlreadyExists");
+    return HttpResponse.json(driveJson(box, addDriveItem(box, session.parent, freeName(box, session.parent, session.name), bytes)), { status: 201 });
+  }),
+  http.all(/^https:\/\/graph\.test\/v1\.0\/me\/drive(\/.*)?$/, async ({ request }) => {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/^\/v1\.0\/me\//, "");
+    const mailbox = mailboxOf(request as unknown as Request);
+    const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
+    const body = text ? JSON.parse(text) : undefined;
+    msFake.calls.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, mailbox, kind: "graph", prefer: request.headers.get("prefer") ?? "" });
+    if (msFake.unauthorized.has(mailbox)) return err(401, "InvalidAuthenticationToken");
+    const box = (msFake.drives[mailbox] ??= []);
+    const live = (id: string) => box.find((i) => i.id === id && !i.trashed);
+    const page = (items: FakeDriveItem[]) => {
+      const top = Number(url.searchParams.get("$top") ?? 200);
+      return HttpResponse.json({ value: items.slice(0, top).map((i) => driveJson(box, i)), ...(items.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
+    };
+    let m: RegExpExecArray | null;
+    if ((m = /^drive\/root\/search\(q='(.*)'\)$/.exec(path))) {
+      const q = decodeURIComponent(m[1]).replace(/''/g, "'").toLowerCase();
+      return page(box.filter((i) => !i.trashed && !i.folder && `${i.name} ${new TextDecoder().decode(i.content)}`.toLowerCase().includes(q)));
+    }
+    m = /^drive\/(?:root|items\/([^/:]+))(?::\/([^/]+):)?(?:\/([A-Za-z]+))?$/.exec(path);
+    if (!m) return err(404, `unhandled ${path}`);
+    const id = m[1] ? decodeURIComponent(m[1]) : DRIVE_ROOT;
+    const name = m[2] ? decodeURIComponent(m[2]) : undefined;
+    const op = m[3];
+    if (id !== DRIVE_ROOT && !live(id)) return err(404, "itemNotFound");
+    const item = id === DRIVE_ROOT ? undefined : live(id)!;
+    if (name !== undefined) {
+      if (op === "createUploadSession" && request.method === "POST") {
+        const n = String(++msFake.driveNext);
+        msFake.uploads[n] = { mailbox, parent: id, name, conflict: body?.item?.["@microsoft.graph.conflictBehavior"] ?? "fail" };
+        return HttpResponse.json({ uploadUrl: `https://upload.test/session/${n}`, expirationDateTime: "2026-12-12T00:00:00Z" });
+      }
+      if (op === "content" && request.method === "PUT") {
+        const rename = url.searchParams.get("@microsoft.graph.conflictBehavior") === "rename";
+        if (!rename && box.some((c) => c.parent === id && !c.trashed && c.name === name)) return err(409, "nameAlreadyExists");
+        return HttpResponse.json(driveJson(box, addDriveItem(box, id, freeName(box, id, name), new Uint8Array())), { status: 201 });
+      }
+      return err(404, `unhandled ${path}`);
+    }
+    if (op === "children" && request.method === "GET") {
+      const kids = box.filter((c) => c.parent === id && !c.trashed);
+      if (url.searchParams.get("$orderby") === "name") kids.sort((a, b) => a.name.localeCompare(b.name));
+      return page(kids);
+    }
+    if (op === "children" && request.method === "POST") {
+      if (item && !item.folder) return err(400, "not a folder");
+      if (box.some((c) => c.parent === id && !c.trashed && c.name === body.name)) return err(409, "nameAlreadyExists");
+      return HttpResponse.json(driveJson(box, addDriveItem(box, id, body.name, undefined, true)), { status: 201 });
+    }
+    if (!item) return err(404, `unhandled ${path}`);
+    if (op === "content" && request.method === "GET") {
+      if (item.folder) return err(400, "folder has no content");
+      return new HttpResponse(item.content, { headers: { "content-type": item.mime ?? "application/octet-stream" } });
+    }
+    if (op === "permissions" && request.method === "GET") return HttpResponse.json({ value: item.permissions ?? [] });
+    if (op === "invite" && request.method === "POST") {
+      const granted = (body.recipients as { email: string }[]).map((r, n) => ({ id: `perm-${item.id}-${(item.permissions ?? []).length + n}`, roles: body.roles, grantedToV2: { user: { displayName: r.email, email: r.email } } }));
+      item.permissions = [...(item.permissions ?? []), ...granted];
+      item.shared = true;
+      return HttpResponse.json({ value: granted });
+    }
+    if (op === undefined && request.method === "GET") return HttpResponse.json(driveJson(box, item));
+    if (op === undefined && request.method === "DELETE") {
+      item.trashed = true;
+      return new HttpResponse(null, { status: 204 });
+    }
+    if (op === undefined && request.method === "PATCH") {
+      const parent = body.parentReference?.id ?? item.parent;
+      const next = body.name ?? item.name;
+      if (parent !== DRIVE_ROOT && !live(parent)) return err(404, "itemNotFound");
+      if (box.some((c) => c !== item && c.parent === parent && !c.trashed && c.name === next)) return err(409, "nameAlreadyExists");
+      item.parent = parent;
+      item.name = next;
+      return HttpResponse.json(driveJson(box, item));
+    }
+    return err(404, `unhandled ${path}`);
   }),
   http.all(/^https:\/\/graph\.test\/v1\.0\/me(\/.*)?$/, async ({ request }) => {
     const url = new URL(request.url);

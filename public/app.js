@@ -33,6 +33,9 @@ const GROUP_HINT = {
   draft: "Write, reply and forward as drafts",
   send: "Send a draft you have reviewed",
   settings: "Filters or inbox rules, send-as addresses",
+  files: "Search, list and read files",
+  files_edit: "Create folders, upload, rename, move, trash",
+  share: "Share files and folders with other people",
   accounts: "Hand out the link to this page",
 };
 
@@ -42,7 +45,13 @@ const LEGEND = {
   draft: "write, reply, forward as drafts",
   send: "send a reviewed draft",
   settings: "filters or inbox rules, send-as",
+  files: "search, list and read files",
+  files_edit: "create, upload, rename, move, trash files",
+  share: "share files with other people",
 };
+
+// Groups that can reach other people or change settings get the amber style.
+const CAREFUL_GROUPS = new Set(["send", "settings", "share"]);
 
 // Keep in step with the prompts in src/mcp.ts.
 const COMMANDS = [
@@ -716,12 +725,12 @@ function accountCell(a) {
   );
 }
 
-// One group switch. Send and Settings get the "careful" (amber) style.
+// One group switch. Send, Settings and Share get the "careful" (amber) style.
 function switchCell(state, a, i, g) {
   const hintId = `hint-${i}-${g.id}`;
   const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });
   input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { group: g.id, on: input.checked }), a.sub));
-  const careful = g.id === "send" || g.id === "settings";
+  const careful = CAREFUL_GROUPS.has(g.id);
   return role(
     "cell",
     el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, GROUP_HINT[g.id] || "")))),
@@ -860,7 +869,7 @@ function board(state, cols) {
   const heads = [
     role("columnheader", el("th", { class: "l c-berth", scope: "col" }, "Short name")),
     role("columnheader", el("th", { class: "l", scope: "col" }, "Account")),
-    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${g.id === "send" || g.id === "settings" ? " hot" : ""}`, scope: "col" }, g.label))),
+    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${CAREFUL_GROUPS.has(g.id) ? " hot" : ""}`, scope: "col" }, g.label))),
     role("columnheader", el("th", { class: "c-act", scope: "col" }, vh("Actions"))),
   ];
   const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));

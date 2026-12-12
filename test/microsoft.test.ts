@@ -78,7 +78,7 @@ describe("Microsoft app setup on the accounts page", () => {
     const before = (await (await go(jar, "/api/state")).json()) as any;
     expect(before.microsoft).toMatchObject({ configured: false, fromEnv: false, redirectUri: `${ORIGIN}/microsoft/callback` });
     expect(before.microsoft.scopes.required).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read", "User.Read"]));
-    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite"]);
+    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite", "Files.ReadWrite"]);
 
     const bad = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: "nope", clientSecret: MS_CLIENT_SECRET }) });
     expect(bad.status).toBe(400);
@@ -208,7 +208,7 @@ describe("Microsoft account linking", () => {
     const jar = await uiLogin();
     const held = ["openid", "email", "offline_access", "profile", ...MS_BASE_SCOPES];
     const acct = await seedMs("pat@contoso.test", held);
-    expect(acct.services).toEqual({ settings: false });
+    expect(acct.services).toEqual({ settings: false, files: false });
     await stub().setAlias(acct.sub, "office");
     await stub().setSwitch(acct.sub, { group: "send" }, true);
     const grant = { id: "id-pat@contoso.test", email: "pat@contoso.test", scope: [...held, MS_SCOPES.settingsWrite].join(" "), refresh: "msrt-pat2" };
@@ -237,7 +237,7 @@ describe("Microsoft account linking", () => {
     await seedMs("a@contoso.test", MS_BASE_SCOPES);
     await seedMs("b@contoso.test", ALL_MS);
     const services = Object.fromEntries((await stub().listAccounts()).map((a) => [a.email, a.services]));
-    expect(services).toEqual({ "a@contoso.test": { settings: false }, "b@contoso.test": { settings: true } });
+    expect(services).toEqual({ "a@contoso.test": { settings: false, files: false }, "b@contoso.test": { settings: true, files: false } });
   });
 });
 

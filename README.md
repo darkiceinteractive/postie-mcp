@@ -72,8 +72,8 @@ To add another mailbox, open your server address in a browser (Claude gives you 
 
 - One connector for claude.ai, Claude Desktop, Claude Code and other MCP clients.
 - A page to add and remove accounts, give each a short name, pick a default and check each one is working.
-- Switches per account for what Claude can do: Read, Organise, Draft, Send, Settings. Send is off until you turn it on.
-- Services: extra permissions an account can be given later, such as Mail settings, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
+- Switches per account for what Claude can do: Read, Organise, Draft, Send, Settings, Files, File changes and Share. Send, Settings and Share are off until you turn it on.
+- Services: extra permissions an account can be given later, such as Mail settings or Files, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
 - Search one account by name, or all of them at once. Results say which account each came from.
 - Your own server, your own Google app (and Microsoft app, if you add Microsoft mailboxes), your own tokens. Nothing goes through anyone else.
 
@@ -118,7 +118,7 @@ The steps that are yours: signing in to Cloudflare, the Google console clicks, s
 Optional. Outlook.com, Hotmail and Microsoft 365 work or school mailboxes go in the same connector as your Gmail accounts. You still sign in to the server with your Google owner address.
 
 1. In the Microsoft Entra admin center, register an app for "Accounts in any organizational directory and personal Microsoft accounts", with a Web redirect URI of `https://<your-address>/microsoft/callback`.
-2. Make a client secret and add the Microsoft Graph delegated permissions `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read` (plus `MailboxSettings.ReadWrite` for the Mail settings service).
+2. Make a client secret and add the Microsoft Graph delegated permissions `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read` (plus `MailboxSettings.ReadWrite` for the Mail settings service and `Files.ReadWrite` for the Files service).
 3. Sign in to your server and paste the client ID and secret value under **Add a Microsoft account**. Then add each mailbox.
 
 The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp microsoft-steps --url https://<your-address>` prints them. To keep the app as server secrets instead, set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
@@ -145,9 +145,14 @@ Then open the account page at your server address and add each mailbox.
 | Draft | `create_draft`, `reply_draft`, `forward_draft`, `update_draft`, `delete_draft` | on |
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
+| Files | `search_files`, `list_folder`, `get_file`, `read_file` | on |
+| File changes | `create_folder`, `upload_file`, `rename_file`, `move_file`, `trash_file` | on |
+| Share | `share_file` | off |
 | Accounts | `add_account` (returns the link to the account page) | on |
 
-Every tool takes an `account`: a short name, an address, or `all` for `search` and `check_new_mail`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
+Every tool takes an `account`: a short name, an address, or `all` for `search`, `check_new_mail`, `search_files` and `list_folder`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
+
+The file tools work on Google Drive and OneDrive for accounts given the Files service (see the [setup guide](docs/setup.md)); for Google, turn on the Drive API in your Google project first. File text is returned marked as untrusted, anything over the attachment size limit is refused before it is downloaded, and files can only be trashed, never deleted for good.
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 

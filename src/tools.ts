@@ -4,12 +4,15 @@
 
 import { z } from "zod";
 import { fromB64, toB64 } from "./crypto";
+import { fileTools } from "./files-tools";
 import type { GmailClient } from "./gmail";
+import { googleDrive } from "./google-drive";
 import type { GraphClient } from "./graph";
 import { MS_SCOPES } from "./microsoft";
 import * as outlook from "./outlook-tools";
 import { buildMessage, toRaw } from "./mime";
-import { MAX_ATTACHMENT_BYTES, ToolError, bareAddress, splitAddresses, untrusted } from "./tool-common";
+import { oneDrive } from "./onedrive";
+import { MAX_ATTACHMENT_BYTES, ToolError, account, addresses, bareAddress, splitAddresses, stringList, untrusted } from "./tool-common";
 
 /** Gmail OAuth scopes. Each tool row names the one it needs. */
 export const SCOPES = {
@@ -23,15 +26,18 @@ export const SCOPES = {
 export const BASE_SCOPES: string[] = [SCOPES.read, SCOPES.modify, SCOPES.compose];
 
 /** The tool groups. The owner switches them on or off per account. GROUPS gives the starting state. */
-export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts";
+export type Group = "read" | "organise" | "draft" | "send" | "settings" | "files" | "files_edit" | "share" | "accounts";
 
-/** `label` is shown on the account page. `defaultOn` is the starting switch: Send and Settings start off. */
+/** `label` is shown on the account page. `defaultOn` is the starting switch: Send, Settings and Share start off. */
 export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   read: { label: "Read", defaultOn: true },
   organise: { label: "Organise", defaultOn: true },
   draft: { label: "Draft", defaultOn: true },
   send: { label: "Send", defaultOn: false },
   settings: { label: "Settings", defaultOn: false },
+  files: { label: "Files", defaultOn: true },
+  files_edit: { label: "File changes", defaultOn: true },
+  share: { label: "Share", defaultOn: false },
   accounts: { label: "Accounts", defaultOn: true },
 };
 
@@ -96,7 +102,6 @@ type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "inpu
 };
 const tool = <S extends z.ZodObject<z.ZodRawShape>>(def: Def<S>): ToolDef => def as unknown as ToolDef;
 
-const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
 // Ids go into the request path, encoded. Dots are refused so "." and ".." cannot change which endpoint is called.
 // Outlook ids are base64 that keeps "=" padding and may hold "+" and "/"; every id is percent-encoded as one path segment.
 // Quotes are refused because a conversation id goes into an OData filter.
@@ -105,23 +110,6 @@ const threadId = mailId("Thread id (a Gmail thread id or an Outlook conversation
 const messageId = mailId("Message id");
 const draftId = mailId("Draft id");
 const htmlBody = z.string().min(1).optional().describe("Optional HTML version of the body, for tables, headings or links. Gmail drafts keep body as the plain-text part. Outlook drafts keep only the HTML and ignore body, which is still required.");
-// Some clients send an array argument as a string: a JSON array or a comma-separated list.
-// Anything that still does not parse falls through to the array check and is rejected there.
-function listFromString(v: unknown): unknown {
-  if (typeof v !== "string") return v;
-  const s = v.trim();
-  if (s.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(s);
-      if (Array.isArray(parsed)) return parsed;
-    } catch {
-      // Not JSON, for example "[Team] <team@example.test>": treat it as a comma-separated list.
-    }
-  }
-  return splitAddresses(s);
-}
-const stringList = <T extends z.ZodType>(inner: T) => z.preprocess(listFromString, inner);
-const addresses = (min = 0) => stringList(z.array(z.string().min(1)).min(min).max(50));
 const labelList = () => stringList(z.array(z.string()).default([]));
 
 type Header = { name: string; value: string };
@@ -601,6 +589,9 @@ export const TOOLS: ToolDef[] = [
     input: z.object({ account }),
     handler: async (ctx) => ({ account: ctx.alias, ...((await ctx.gmail.listSendAs()) as object) }),
   }),
+
+  // Files, File changes and Share: Google Drive and OneDrive (files-tools.ts).
+  ...fileTools({ google: googleDrive, microsoft: oneDrive }),
 
   // Accounts: needs no mailbox. It only gives the link where the owner adds an account.
   tool({

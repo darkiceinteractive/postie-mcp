@@ -1,0 +1,241 @@
+// Google Drive versions of the files tools (the Google half of src/files-tools.ts), exported as `googleDrive`.
+// Ids are percent-encoded as one path segment. Search words go into a Drive query only as an escaped string literal.
+// Trash only: files are changed with trashed=true, and files.delete is never called. Whether a tool may run is decided in hub.ts.
+
+import type { AccessToken, TokenCache } from "./gmail";
+import { type FileHandlers, type FileItem, type FileSharing, checkFileSize, fileContent, uploadBytes } from "./files-tools";
+import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
+import type { ToolCtx } from "./tools";
+
+const API = "https://www.googleapis.com";
+const FOLDER = "application/vnd.google-apps.folder";
+const GOOGLE_DOC = "application/vnd.google-apps.";
+// Google's own documents cannot be downloaded, only exported. The first is the text export, used with as_text.
+const EXPORT_TEXT: Record<string, string> = {
+  [`${GOOGLE_DOC}document`]: "text/plain",
+  [`${GOOGLE_DOC}spreadsheet`]: "text/csv",
+  [`${GOOGLE_DOC}presentation`]: "text/plain",
+};
+
+const enc = encodeURIComponent;
+const FILE_FIELDS = "id,name,mimeType,size,createdTime,modifiedTime,parents,webViewLink,shared,ownedByMe,owners(emailAddress,displayName)";
+
+interface DriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  createdTime?: string;
+  modifiedTime?: string;
+  parents?: string[];
+  webViewLink?: string;
+  shared?: boolean;
+  ownedByMe?: boolean;
+  owners?: { emailAddress?: string; displayName?: string }[];
+  permissions?: { type?: string; role?: string; emailAddress?: string; domain?: string }[];
+}
+type Query = Record<string, string | number | boolean | undefined>;
+
+// The tools get a GmailClient and no Drive client, so Drive calls borrow the account's token cache from it.
+// This is the one place that reaches into the client; swap it for the shared Google request when that exists.
+function authorisation(ctx: ToolCtx): { tokens: TokenCache; retryOn401: boolean } {
+  if (ctx.provider !== "google") throw new ToolError("This tool needs a Google account");
+  const client = ctx.gmail as unknown as { tokens?: TokenCache; retryOn401?: boolean };
+  if (!client.tokens) throw new ToolError("This tool needs a Google account");
+  return { tokens: client.tokens, retryOn401: client.retryOn401 !== false };
+}
+
+async function driveError(res: Response): Promise<ToolError> {
+  const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+  return new ToolError(`Google Drive error ${res.status}: ${data?.error?.message ?? "request failed"}`);
+}
+
+// One refresh and one repeat on a 401, as GmailClient does. Budgeted fan-out turns the repeat off.
+async function send(ctx: ToolCtx, method: string, path: string, opts: { query?: Query; headers?: Record<string, string>; body?: string | Uint8Array } = {}): Promise<Response> {
+  const { tokens, retryOn401 } = authorisation(ctx);
+  const url = new URL(`${API}${path}`);
+  for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
+  let rejected: AccessToken | undefined;
+  for (let attempt = 0; ; attempt++) {
+    const access = await tokens.get(rejected);
+    rejected = access;
+    const res = await fetch(url, { method, headers: { authorization: `Bearer ${access.token}`, ...opts.headers }, body: opts.body });
+    if (res.status === 401 && attempt === 0 && retryOn401) {
+      await res.body?.cancel();
+      continue;
+    }
+    if (!res.ok) throw await driveError(res);
+    return res;
+  }
+}
+
+async function json<T>(ctx: ToolCtx, method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
+  const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+  const res = await send(ctx, method, path, { query: opts.query, body, headers: body === undefined ? undefined : { "content-type": "application/json" } });
+  return (res.status === 204 ? {} : await res.json()) as T;
+}
+
+// Stops reading as soon as the limit is passed, so an exported document of unknown size cannot fill memory.
+async function bytes(ctx: ToolCtx, path: string, query: Query): Promise<Uint8Array> {
+  const res = await send(ctx, "GET", path, { query });
+  const reader = res.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_ATTACHMENT_BYTES) {
+      await reader.cancel();
+      throw new ToolError(`File is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+// A string literal for a Drive query: backslash and quote escaped, control characters turned into spaces.
+const literal = (s: string) => `'${s.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
+
+function item(f: DriveFile): FileItem {
+  const folder = f.mimeType === FOLDER;
+  const owner = f.owners?.[0];
+  return {
+    id: f.id,
+    name: f.name,
+    kind: folder ? "folder" : "file",
+    mime_type: folder ? "" : f.mimeType,
+    size: !folder && f.size !== undefined ? Number(f.size) : null,
+    created: f.createdTime ?? "",
+    modified: f.modifiedTime ?? "",
+    parent_id: f.parents?.[0] ?? null,
+    web_link: f.webViewLink ?? "",
+    shared: f.shared === true,
+    owned_by_me: f.ownedByMe === true,
+    owner: owner?.emailAddress ?? owner?.displayName ?? "",
+  };
+}
+
+function sharing(f: DriveFile): FileSharing[] {
+  const out: FileSharing[] = [];
+  for (const p of f.permissions ?? []) {
+    if (p.type !== "user" && p.type !== "group" && p.type !== "domain" && p.type !== "anyone") continue;
+    const role = p.role === "owner" ? "owner" : p.role === "reader" ? "reader" : p.role === "commenter" ? "commenter" : "writer";
+    out.push({ type: p.type, role, who: p.type === "anyone" ? "anyone" : (p.emailAddress ?? p.domain ?? "") });
+  }
+  return out;
+}
+
+async function listFiles(ctx: ToolCtx, q: string, max: number, orderBy?: string) {
+  const res = await json<{ files?: DriveFile[]; nextPageToken?: string }>(ctx, "GET", "/drive/v3/files", {
+    query: { q, pageSize: max, orderBy, fields: `nextPageToken,files(${FILE_FIELDS})` },
+  });
+  return { account: ctx.alias, files: (res.files ?? []).map(item), ...(res.nextPageToken ? { more: true as const } : {}) };
+}
+
+const fileUrl = (id: string) => `/drive/v3/files/${enc(id)}`;
+const getFile = (ctx: ToolCtx, id: string, fields: string) => json<DriveFile>(ctx, "GET", fileUrl(id), { query: { fields } });
+
+function multipart(metadata: unknown, mediaType: string, media: Uint8Array): { boundary: string; body: Uint8Array } {
+  if (/[\r\n]/.test(mediaType)) throw new ToolError("Not a valid media type");
+  const boundary = `postie-${crypto.randomUUID()}`;
+  const te = new TextEncoder();
+  const head = te.encode(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${mediaType}\r\n\r\n`);
+  const tail = te.encode(`\r\n--${boundary}--`);
+  const body = new Uint8Array(head.length + media.length + tail.length);
+  body.set(head, 0);
+  body.set(media, head.length);
+  body.set(tail, head.length + media.length);
+  return { boundary, body };
+}
+
+export const googleDrive: FileHandlers = {
+  search_files: (ctx, a) => listFiles(ctx, `fullText contains ${literal(a.query)} and trashed = false`, a.max_results),
+
+  async list_folder(ctx, a) {
+    const list = await listFiles(ctx, `${literal(a.folder_id ?? "root")} in parents and trashed = false`, a.max_results, "folder,name");
+    return { ...list, folder_id: a.folder_id ?? null };
+  },
+
+  async get_file(ctx, a) {
+    const f = await getFile(ctx, a.file_id, `${FILE_FIELDS},permissions(type,role,emailAddress,domain)`);
+    return { account: ctx.alias, file: { ...item(f), sharing: sharing(f) } };
+  },
+
+  async read_file(ctx, a) {
+    const meta = await getFile(ctx, a.file_id, "id,name,mimeType,size");
+    if (meta.mimeType === FOLDER) throw new ToolError("That is a folder. Use list_folder to see what is in it.");
+    const file = { id: meta.id, name: meta.name, mime_type: meta.mimeType };
+    if (meta.mimeType.startsWith(GOOGLE_DOC)) {
+      const text = EXPORT_TEXT[meta.mimeType];
+      if (!text) throw new ToolError("Postie can only read Google Docs, Sheets and Slides.");
+      const target = a.as_text ? text : "application/pdf";
+      return fileContent(ctx, file, await bytes(ctx, `${fileUrl(a.file_id)}/export`, { mimeType: target }), a.as_text, target);
+    }
+    checkFileSize(meta.size === undefined ? null : Number(meta.size));
+    return fileContent(ctx, file, await bytes(ctx, fileUrl(a.file_id), { alt: "media" }), a.as_text);
+  },
+
+  async create_folder(ctx, a) {
+    const f = await json<DriveFile>(ctx, "POST", "/drive/v3/files", {
+      query: { fields: FILE_FIELDS },
+      body: { name: a.name, mimeType: FOLDER, ...(a.parent_id ? { parents: [a.parent_id] } : {}) },
+    });
+    return { account: ctx.alias, file: item(f) };
+  },
+
+  // Drive allows two files of one name in a folder, so this never replaces anything.
+  async upload_file(ctx, a) {
+    const { boundary, body } = multipart({ name: a.name, ...(a.parent_id ? { parents: [a.parent_id] } : {}) }, a.mime_type ?? "application/octet-stream", uploadBytes(a));
+    const res = await send(ctx, "POST", "/upload/drive/v3/files", {
+      query: { uploadType: "multipart", fields: FILE_FIELDS },
+      headers: { "content-type": `multipart/related; boundary=${boundary}` },
+      body,
+    });
+    return { account: ctx.alias, file: item((await res.json()) as DriveFile) };
+  },
+
+  async rename_file(ctx, a) {
+    const f = await json<DriveFile>(ctx, "PATCH", fileUrl(a.file_id), { query: { fields: FILE_FIELDS }, body: { name: a.name } });
+    return { account: ctx.alias, file: item(f) };
+  },
+
+  async move_file(ctx, a) {
+    const now = await getFile(ctx, a.file_id, "id,parents");
+    const remove = (now.parents ?? []).filter((p) => p !== a.folder_id);
+    const f = await json<DriveFile>(ctx, "PATCH", fileUrl(a.file_id), {
+      query: { addParents: a.folder_id, removeParents: remove.length ? remove.join(",") : undefined, fields: FILE_FIELDS },
+      body: {},
+    });
+    return { account: ctx.alias, file: item(f) };
+  },
+
+  async trash_file(ctx, a) {
+    await json(ctx, "PATCH", fileUrl(a.file_id), { query: { fields: "id" }, body: { trashed: true } });
+    return { account: ctx.alias, file_id: a.file_id, trashed: true as const };
+  },
+
+  async share_file(ctx, a) {
+    const people = a.with.filter((e, i) => a.with.findIndex((o) => o.toLowerCase() === e.toLowerCase()) === i);
+    const done: string[] = [];
+    for (const emailAddress of people) {
+      try {
+        await json(ctx, "POST", `${fileUrl(a.file_id)}/permissions`, {
+          query: { sendNotificationEmail: a.notify, fields: "id" },
+          body: { type: "user", role: a.role, emailAddress },
+        });
+      } catch (e) {
+        if (!(e instanceof ToolError) || done.length === 0) throw e;
+        throw new ToolError(`Shared with ${done.join(", ")} but not with ${emailAddress}: ${e.message}`);
+      }
+      done.push(emailAddress);
+    }
+    return { account: ctx.alias, file_id: a.file_id, shared_with: done, role: a.role, notified: a.notify };
+  },
+};

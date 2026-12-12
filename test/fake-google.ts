@@ -49,13 +49,64 @@ export function gmailMessage(m: MsgSpec) {
   };
 }
 
+// A Drive file or folder as the fake stores it. `content` is what a download returns and what a Docs export returns as text.
+export interface DriveSpec {
+  id: string;
+  name: string;
+  mimeType: string;
+  parents?: string[];
+  // Overrides the size reported for the file; by default it is the length of `content`.
+  size?: string;
+  content?: string;
+  trashed?: boolean;
+  shared?: boolean;
+  ownedByMe?: boolean;
+  owners?: { emailAddress?: string; displayName?: string }[];
+  permissions?: { id: string; type: string; role: string; emailAddress?: string; domain?: string }[];
+}
+
+const driveJson = (f: DriveSpec, fields: string) => {
+  const { content, trashed, permissions, size, ...rest } = f;
+  return {
+    createdTime: "2026-11-23T09:00:00.000Z",
+    modifiedTime: "2026-11-24T09:00:00.000Z",
+    webViewLink: `https://drive.example.test/${f.id}`,
+    ownedByMe: true,
+    shared: false,
+    owners: [{ emailAddress: OWNER, displayName: "Owner" }],
+    ...rest,
+    ...(f.mimeType === "application/vnd.google-apps.folder" ? {} : { size: size ?? String(new TextEncoder().encode(content ?? "").length) }),
+    ...(fields.includes("permissions") ? { permissions: permissions ?? [] } : {}),
+  };
+};
+
+// The two parts of a multipart/related upload: the JSON metadata and the media.
+function parseUpload(raw: Uint8Array, contentType: string) {
+  const text = Array.from(raw, (b) => String.fromCharCode(b)).join("");
+  const boundary = /boundary=(.+)$/.exec(contentType)![1];
+  const [meta, media] = text.split(`--${boundary}`).slice(1, -1).map((part) => {
+    const at = part.indexOf("\r\n\r\n");
+    return { headers: part.slice(0, at), body: part.slice(at + 4, -2) };
+  });
+  const bytes = Uint8Array.from(media.body, (c) => c.charCodeAt(0));
+  return {
+    metadata: JSON.parse(new TextDecoder().decode(Uint8Array.from(meta.body, (c) => c.charCodeAt(0)))),
+    mediaType: /content-type: *(.+)/i.exec(media.headers)?.[1] ?? "",
+    media: new TextDecoder().decode(bytes),
+  };
+}
+
 export const fake = {
+  // Drive files by mailbox address. Tests fill it; the Drive handlers read and change it.
+  drive: {} as Record<string, DriveSpec[]>,
+  driveSeq: 0,
+  driveDown: new Set<string>(),
   invalidGrant: new Set<string>(),
   gmailDown: new Set<string>(),
   mailboxes: {} as Record<string, ReturnType<typeof gmailMessage>[][]>,
   codes: {} as Record<string, { sub: string; email: string; scope: string; refresh?: string; emailVerified?: boolean }>,
   // kind "token" marks a refresh-token request to the OAuth endpoint; everything else is a Gmail call.
-  calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" }[],
+  calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" | "drive" }[],
   unauthorized: new Set<string>(),
   revoked: [] as string[],
   attachmentSize: 1200,
@@ -76,6 +127,9 @@ export const fake = {
     this.tokenGate = null;
     this.invalidGrant.clear();
     this.gmailDown.clear();
+    this.driveDown.clear();
+    this.drive = {};
+    this.driveSeq = 0;
     this.unauthorized.clear();
     this.mailboxes = {};
     this.codes = {};
@@ -122,6 +176,96 @@ const handlers = [
     if (fake.revokeFails) return HttpResponse.json({ error: "server_error" }, { status: 500 });
     fake.revoked.push(String((await request.formData()).get("token") ?? ""));
     return HttpResponse.json({});
+  }),
+  http.all(/^https:\/\/www\.googleapis\.com\/(?:upload\/)?drive\/v3\/(.*)$/, async ({ request }) => {
+    const url = new URL(request.url);
+    const upload = url.pathname.startsWith("/upload/");
+    const path = url.pathname.replace(/^(\/upload)?\/drive\/v3\//, "");
+    const { auth, email } = mailboxFor(request as unknown as Request);
+    const fields = url.searchParams.get("fields") ?? "";
+    let body: unknown;
+    if (upload) body = parseUpload(new Uint8Array(await request.arrayBuffer()), request.headers.get("content-type") ?? "");
+    else {
+      const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
+      body = text ? JSON.parse(text) : undefined;
+    }
+    fake.calls.push({ method: request.method, path: (upload ? "upload/" : "") + path + url.search, body, auth: email, kind: "drive" });
+    if (fake.unauthorized.has(email)) return HttpResponse.json({ error: { message: "invalid credentials" } }, { status: 401 });
+    if (fake.driveDown.has(email)) return HttpResponse.json({ error: { message: "backend error" } }, { status: 500 });
+    const files = (fake.drive[email] ??= []);
+    const notFound = (id: string) => HttpResponse.json({ error: { message: `File not found: ${id}.` } }, { status: 404 });
+    const create = (spec: Omit<DriveSpec, "id">) => {
+      const f: DriveSpec = { id: `new-${++fake.driveSeq}`, ...spec };
+      files.push(f);
+      return f;
+    };
+
+    if (path === "files" && request.method === "GET") {
+      const q = url.searchParams.get("q") ?? "";
+      const lit = String.raw`'((?:\\.|[^'\\])*)'`;
+      const unquote = (s: string) => s.replace(/\\(.)/g, "$1");
+      const words = new RegExp(`fullText contains ${lit}`).exec(q)?.[1];
+      const parent = new RegExp(`${lit} in parents`).exec(q)?.[1];
+      const hits = files.filter(
+        (f) =>
+          !(/trashed = false/.test(q) && f.trashed) &&
+          (parent === undefined || (f.parents ?? ["root"]).includes(unquote(parent))) &&
+          (words === undefined || `${f.name}\n${f.content ?? ""}`.toLowerCase().includes(unquote(words).toLowerCase())),
+      );
+      const max = Number(url.searchParams.get("pageSize") ?? 100);
+      return HttpResponse.json({ files: hits.slice(0, max).map((f) => driveJson(f, fields)), ...(hits.length > max ? { nextPageToken: "next" } : {}) });
+    }
+    if (upload) {
+      const u = body as ReturnType<typeof parseUpload>;
+      const f = create({ name: u.metadata.name, mimeType: u.mediaType, parents: u.metadata.parents ?? ["root"], content: u.media });
+      return HttpResponse.json(driveJson(f, fields));
+    }
+    if (path === "files" && request.method === "POST") {
+      const b = body as { name: string; mimeType: string; parents?: string[] };
+      return HttpResponse.json(driveJson(create({ name: b.name, mimeType: b.mimeType, parents: b.parents ?? ["root"] }), fields));
+    }
+    let m = /^files\/([^/]+)\/export$/.exec(path);
+    if (m) {
+      const f = files.find((x) => x.id === m![1]);
+      if (!f) return notFound(m[1]);
+      if (!f.mimeType.startsWith("application/vnd.google-apps.")) return HttpResponse.json({ error: { message: "Export only supports Docs Editors files." } }, { status: 403 });
+      const type = url.searchParams.get("mimeType") ?? "";
+      return new HttpResponse(type === "application/pdf" ? "%PDF-fake" : (f.content ?? ""), { headers: { "content-type": type } });
+    }
+    m = /^files\/([^/]+)\/permissions$/.exec(path);
+    if (m && request.method === "POST") {
+      const f = files.find((x) => x.id === m![1]);
+      if (!f) return notFound(m[1]);
+      const b = body as { type: string; role: string; emailAddress?: string };
+      const perm = { id: `perm-${++fake.driveSeq}`, ...b };
+      (f.permissions ??= []).push(perm);
+      f.shared = true;
+      return HttpResponse.json({ id: perm.id });
+    }
+    m = /^files\/([^/]+)$/.exec(path);
+    if (m) {
+      const f = files.find((x) => x.id === m![1]);
+      if (!f) return notFound(m[1]);
+      if (request.method === "DELETE") {
+        files.splice(files.indexOf(f), 1);
+        return new HttpResponse(null, { status: 204 });
+      }
+      if (request.method === "PATCH") {
+        const b = body as { name?: string; trashed?: boolean };
+        if (b.name !== undefined) f.name = b.name;
+        if (b.trashed !== undefined) f.trashed = b.trashed;
+        const remove = new Set((url.searchParams.get("removeParents") ?? "").split(",").filter(Boolean));
+        const add = url.searchParams.get("addParents");
+        if (add || remove.size) f.parents = [...(f.parents ?? []).filter((p) => !remove.has(p)), ...(add ? [add] : [])];
+        return HttpResponse.json(driveJson(f, fields));
+      }
+      if (url.searchParams.get("alt") === "media") {
+        if (f.mimeType.startsWith("application/vnd.google-apps.")) return HttpResponse.json({ error: { message: "Only files with binary content can be downloaded." } }, { status: 403 });
+        return new HttpResponse(f.content ?? "", { headers: { "content-type": f.mimeType } });
+      }
+      return HttpResponse.json(driveJson(f, fields));
+    }
+    return HttpResponse.json({ error: { message: `unhandled ${path}` } }, { status: 404 });
   }),
   http.all(/^https:\/\/gmail\.test\/gmail\/v1\/users\/me\/(.*)$/, async ({ request }) => {
     const url = new URL(request.url);

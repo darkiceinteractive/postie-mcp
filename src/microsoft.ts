@@ -3,6 +3,7 @@
 // The app's client id and secret are passed in; hub.ts decides whether they come from env or from the owner's saved values.
 
 import type { Env } from "./env";
+import { FILE_SCOPES } from "./files-tools";
 import type { TokenResponse } from "./google";
 
 export const DEFAULT_LOGIN_BASE = "https://login.microsoftonline.com";
@@ -57,6 +58,7 @@ export function normaliseScopes(scope: string | undefined): string[] {
 const IMPLIED: Record<string, string> = {
   [MS_SCOPES.read.toLowerCase()]: MS_SCOPES.readWrite.toLowerCase(),
   [MS_SCOPES.settingsRead.toLowerCase()]: MS_SCOPES.settingsWrite.toLowerCase(),
+  [FILE_SCOPES.microsoft.read.toLowerCase()]: FILE_SCOPES.microsoft.write.toLowerCase(),
 };
 
 /** True when `required` was granted, or a permission that includes it was. Compared without case. */

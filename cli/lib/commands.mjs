@@ -4,8 +4,8 @@
 import { normUrl, readInputs, collectSecretValues, clip } from "./validate.mjs";
 import { MIN_NODE, nodeVersionOk, nodeVersionMessage } from "../node-check.mjs";
 import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
-import { googleSteps, GOOGLE_SCOPES, GCLOUD_NOTE } from "./google.mjs";
-import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES } from "./microsoft.mjs";
+import { googleSteps, GOOGLE_SCOPES, FILES_SCOPES, GCLOUD_NOTE } from "./google.mjs";
+import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES, MICROSOFT_FILES_SCOPES } from "./microsoft.mjs";
 import { applySecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { listClients, isConnectorUrl } from "./clients.mjs";
@@ -54,7 +54,7 @@ export function cmdGoogleSteps(ctx, args) {
     { n: steps.length + 1, who: "human", title: "Hand the client ID and secret to the secrets step, by environment variable or stdin only",
       detail: "Export GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and OWNER_EMAILS (comma-separated addresses allowed to sign in) in the shell that runs `secrets`, " +
         "or pipe them as JSON with `secrets --stdin`. Never paste them into chat or a file in a repository." }];
-  return [{ ok: true, url, redirect_uris: redirects, authorized_domain: domain, scopes: [...GOOGLE_SCOPES], steps: all,
+  return [{ ok: true, url, redirect_uris: redirects, authorized_domain: domain, scopes: [...GOOGLE_SCOPES], files_scopes: [...FILES_SCOPES], steps: all,
     human_only_steps: all.filter((s) => s.who === "human").map((s) => s.n), gcloud: GCLOUD_NOTE,
     next_action: "Person completes the human steps, then exports the three values and runs `secrets`" }, 0];
 }
@@ -68,7 +68,7 @@ export function cmdMicrosoftSteps(ctx, args) {
       console: `${url}/`,
       detail: "Sign in as the owner, then fill in Add a Microsoft account. To keep them as server secrets instead, set MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET " +
         "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
-  return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES], steps: all,
+  return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES], files_scopes: [...MICROSOFT_FILES_SCOPES], steps: all,
     human_only_steps: all.map((s) => s.n),
     next_action: "Person completes the steps, then adds Microsoft accounts on the accounts page" }, 0];
 }

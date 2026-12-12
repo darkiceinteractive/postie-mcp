@@ -117,8 +117,9 @@ test("google-steps: exact values for the URL", async () => {
   assert.equal(r.json.authorized_domain, "me.workers.dev");
   assert.equal(r.json.gcloud.can_create_consent_screen, false);
   assert.ok(r.json.human_only_steps.length > 0);
+  assert.deepEqual(r.json.files_scopes, ["https://www.googleapis.com/auth/drive"]);
   const text = JSON.stringify(r.json);
-  for (const s of ["In production", "External", "https://x.me.workers.dev/privacy", "Web application", "Branding"]) assert.ok(text.includes(s), s);
+  for (const s of ["Google Drive API", "In production", "External", "https://x.me.workers.dev/privacy", "Web application", "Branding"]) assert.ok(text.includes(s), s);
 });
 
 test("microsoft-steps: exact values for the URL", async () => {
@@ -127,6 +128,7 @@ test("microsoft-steps: exact values for the URL", async () => {
   assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/microsoft/callback");
   for (const s of ["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"]) assert.ok(r.json.scopes.includes(s), s);
   assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite"]);
+  assert.deepEqual(r.json.files_scopes, ["Files.ReadWrite"]);
   const text = JSON.stringify(r.json);
   for (const s of ["personal Microsoft accounts", "Web", "Certificates and secrets", "Value", "MICROSOFT_CLIENT_ID"]) assert.ok(text.includes(s), s);
   assert.equal((await call(["microsoft-steps", "--url", "http://example.com"])).code, 1);

@@ -243,6 +243,20 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.equal(await ev("document.getElementById('notice').hidden"), true);
     });
 
+    test("the file groups get switches with hints, and Share is off and drawn as careful", async () => {
+      await visit("three");
+      const r = await ev(`JSON.stringify({
+        switches: __t.info().map((x) => [x.switches.files, x.switches.file_changes ?? x.switches['file changes'], x.switches.share]),
+        careful: ['Share', 'Send', 'Settings', 'Files', 'File changes'].map((l) => __t.sw('personal', l).closest('label').classList.contains('careful')),
+        hint: __t.sw('personal', 'Share').getAttribute('aria-describedby') && document.getElementById(__t.sw('personal', 'Share').getAttribute('aria-describedby')).textContent,
+        hot: [...document.querySelectorAll('thead th.hot')].map((t) => t.textContent),
+      })`).then(JSON.parse);
+      assert.deepEqual(r.switches, [[true, true, false], [true, true, false], [true, true, false]]);
+      assert.deepEqual(r.careful, [true, true, true, false, false]);
+      assert.match(r.hint, /Share files/);
+      assert.deepEqual(r.hot, ["Send", "Settings", "Share"]);
+    });
+
     test("a switch that is off in the stub can be turned on", async () => {
       await visit("three");
       await ev(`window.__old = __t.sw('personal', 'Settings'); __old.click()`);

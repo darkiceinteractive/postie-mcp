@@ -42,14 +42,14 @@ Your server's first page shows these steps with the exact values for your addres
 
 <img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
 
-1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable.
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. If you want the Files service (Part 3), enable the Google Drive API here as well.
 2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
 3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
    - Application home page: `<your address>`
    - Privacy policy link: `<your address>/privacy`
    - Authorised domain: `<your-subdomain>.workers.dev`
 4. **Publish the app.** Under Audience choose Publish app, then Confirm. The status should read "In production". If it is left in Testing, Google expires every sign-in after 7 days.
-5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list from the setup page. A "verification required" notice appears. For your own use you do not need to submit for verification.
+5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list from the setup page. Add the optional `https://www.googleapis.com/auth/drive` scope too if you want the Files service. A "verification required" notice appears. For your own use you do not need to submit for verification.
 6. **Create the client.** Under Clients choose Create client, set the type to Web application, and add 2 authorised redirect URIs:
    - `<your address>/login/callback`
    - `<your address>/google/callback`
@@ -78,12 +78,26 @@ Each mailbox has its own switches:
 | Draft | Write, reply and forward as drafts | on |
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
+| Files | Search, list, open and read files in Google Drive or OneDrive | on |
+| File changes | Make folders, upload, rename, move and trash files | on |
+| Share | Share a file with people by email | off |
+
+Files, File changes and Share need the Files service below. Without it an account keeps working for mail and the file tools are refused with a message saying what is missing. There is no tool that deletes a file for good: trash goes to the provider's own trash or recycle bin, and you can restore it there.
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
 ### Services and permissions
 
-A service is a named bundle of extra permissions at the provider. This release has one, **Mail settings** (Google `gmail.settings.basic`, Microsoft `MailboxSettings.ReadWrite`), which the Settings tools need. You can give it in two ways:
+A service is a named bundle of extra permissions at the provider. There are two:
+
+| Service | Google | Microsoft | Needed by |
+|---|---|---|---|
+| Mail settings | `gmail.settings.basic` | `MailboxSettings.ReadWrite` | Settings tools |
+| Files | `drive` (Drive API must be enabled in your project) | `Files.ReadWrite` | Files, File changes and Share tools |
+
+The read tools accept the read-only permission or the read and write one, but Postie asks for the read and write one so a single sign-in covers every file tool. On Google, `drive` is a restricted scope. Your own unverified app can use it for your own accounts, as it does Gmail, with the 100-user cap. Microsoft's `Files.ReadWrite` covers the account's own OneDrive; it does not reach files other people shared with the account.
+
+You can give a service in two ways:
 
 - Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
@@ -100,7 +114,7 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service, and `Files.ReadWrite` if you want the Files service.
 4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
