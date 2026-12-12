@@ -549,3 +549,7 @@ export async function createFilter(ctx: ToolCtx, a: { from?: string; to?: string
   const r = await g.request<{ id: string }>("POST", "mailFolders/inbox/messageRules", { body: { displayName: name, sequence: 1, isEnabled: true, conditions, actions } });
   return { account: ctx.alias, filter_id: r.id };
 }
+
+export async function checkNewMail(): Promise<never> {
+  throw new ToolError("check_new_mail is answered by the hub");
+}

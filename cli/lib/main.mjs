@@ -56,7 +56,7 @@ Commands:
                               OWNER_EMAILS (and optional TOKEN_KEY) in the environment, or a JSON object on stdin
   verify --url URL            check a running server
   doctor --url URL            check + verify, reports the first broken step
-  connect --url URL           client connection instructions
+  connect --url URL           connection commands and steps for each AI tool found on this machine
 
 Global options:
   --name WORKER               Worker name passed to every wrangler call (default: from wrangler.jsonc)
@@ -92,7 +92,7 @@ export function parse(argv) {
 }
 
 /**
- * deps: { runner, env, readStdin, fetch, out, err, makeIo, project, wranglerCmd, nodeVersion, platform, sleep }
+ * deps: { runner, env, readStdin, fetch, out, err, makeIo, project, wranglerCmd, nodeVersion, platform, sleep, detect }
  * Returns the exit code.
  */
 export async function main(argv, deps) {
@@ -149,6 +149,7 @@ export async function main(argv, deps) {
     platform: deps.platform,
     fetch: deps.fetch,
     sleep: deps.sleep,
+    detect: deps.detect,
     pkg: deps.project.pkg,
     userAgent: `${bin}-setup/${deps.project.pkg.version}`,
   };

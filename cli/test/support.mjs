@@ -106,6 +106,16 @@ export function fakeFetch(url, mode = "good", seen = []) {
   };
 }
 
+/** Answers for the client detection: found is a list of binary names and app bundle names. */
+export function fakeDetect(found = []) {
+  const asked = [];
+  const has = (kind) => (file) => {
+    asked.push(`${kind}:${file}`);
+    return found.includes(file);
+  };
+  return { asked, hasBinary: has("bin"), hasApp: has("app") };
+}
+
 export async function call(argv, opts = {}) {
   const out = textStream();
   const err = textStream();
@@ -124,6 +134,7 @@ export async function call(argv, opts = {}) {
     nodeVersion: opts.nodeVersion ?? "22.12.0",
     platform: opts.platform ?? "darwin",
     sleep: async () => {},
+    detect: opts.detect ?? fakeDetect(),
   });
   let json = null;
   try {
