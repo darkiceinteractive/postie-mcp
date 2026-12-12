@@ -1,11 +1,14 @@
 // MCP Events extension (SEP-3415, io.modelcontextprotocol/events): new and sent mail as events.
 // Poll and webhook delivery. Push needs a held connection, which a Worker request does not keep.
+// Helpers only: cursors, argument checks, callback URL checks, webhook signing and delivery. State lives in hub.ts, which calls these;
+// mcp.ts exposes the events/* methods. Events carry sender, recipients and subject only, never message content.
 import { fromB64, toB64, toB64Url } from "./crypto";
 
 export const EVENTS_EXT = "io.modelcontextprotocol/events";
 export const EVENT_NAMES = ["email.received", "email.sent"] as const;
 export type EventName = (typeof EVENT_NAMES)[number];
 
+/** How often the alarm looks for new mail, and the interval clients are told to poll at. */
 export const POLL_MS = 60_000;
 // Mail can be indexed a little after its own timestamp, so each look starts this far back and drops ids it already saw.
 export const OVERLAP_MS = 5 * 60_000;
@@ -20,16 +23,20 @@ export const MAX_SEEN = 500;
 export const MAX_CARRIED = 100;
 // A start time may sit this far ahead of this clock, as the provider's clock can differ.
 const CLOCK_SKEW_MS = 86_400_000;
+/** Webhook subscription lifetime: the default, and the shortest and longest a client may ask for (see grantTtl). */
 export const DEFAULT_TTL_MS = 86_400_000;
 export const MIN_TTL_MS = 5 * 60_000;
 export const MAX_TTL_MS = 7 * 86_400_000;
+/** Most webhook subscriptions held at once, across all callers. */
 export const MAX_SUBSCRIPTIONS = 20;
+/** Delivery attempts for one webhook message before it is dropped. */
 export const MAX_ATTEMPTS = 5;
 // How long the replaced secret keeps signing after a rotation.
 export const ROTATION_GRACE_MS = 10 * 60_000;
 // A no-expiry subscription whose endpoint keeps failing this long is dropped.
 export const DROP_AFTER_FAILING_MS = 86_400_000;
 
+/** JSON-RPC error codes for events/* replies. InvalidParams and MethodNotFound are the standard codes; the rest are specific to events. */
 export const ERR = {
   InvalidParams: -32602,
   MethodNotFound: -32601,
@@ -40,6 +47,7 @@ export const ERR = {
   CallbackEndpointError: -32027,
 } as const;
 
+/** An error with a JSON-RPC code and optional data. hub.ts turns it into an error reply; any other error becomes a generic internal error. */
 export class EventError extends Error {
   constructor(
     readonly code: number,
@@ -50,6 +58,7 @@ export class EventError extends Error {
   }
 }
 
+/** Subscription filters. `account` is a short name, an address or "all"; the others are case-insensitive substring filters. */
 export interface EventArgs {
   account: string;
   from?: string;
@@ -57,6 +66,7 @@ export interface EventArgs {
   subject_contains?: string;
 }
 
+/** One event as sent to clients. `eventId` is the account address and message id joined by a slash. */
 export interface MailEvent {
   eventId: string;
   name: EventName;
@@ -99,6 +109,7 @@ const PAYLOAD_SCHEMA = {
   required: ["account", "accountEmail", "messageId", "threadId", "from", "to", "subject", "date"],
 };
 
+/** The answer to events/list. */
 export const EVENT_TYPES = [
   {
     name: "email.received",
@@ -117,12 +128,35 @@ export const EVENT_TYPES = [
   },
 ];
 
+/** Reads at most `max` bytes of a body as text and cancels the rest, so a large body is never held in memory. `over` is true when it had more. */
+export async function readCapped(body: ReadableStream<Uint8Array> | null, max: number): Promise<{ text: string; over: boolean }> {
+  if (!body) return { text: "", over: false };
+  const reader = body.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return { text: text + dec.decode(), over: false };
+    const room = max - size;
+    if (value.byteLength > room) {
+      text += dec.decode(value.subarray(0, room));
+      await reader.cancel();
+      return { text, over: true };
+    }
+    size += value.byteLength;
+    text += dec.decode(value, { stream: true });
+  }
+}
+
+/** Checks an event name. Throws EventError, with NotFound for a name that is not known. */
 export function parseName(name: unknown): EventName {
   if (typeof name !== "string") throw new EventError(ERR.InvalidParams, "name is required");
   if (!(EVENT_NAMES as readonly string[]).includes(name)) throw new EventError(ERR.NotFound, `Unknown event ${name}`, { kind: "event" });
   return name as EventName;
 }
 
+/** Checks the arguments object. Unknown keys and non-string values throw; empty strings are dropped; `account` defaults to "all". */
 export function parseArgs(raw: unknown): EventArgs {
   const a = (raw ?? {}) as Record<string, unknown>;
   if (typeof a !== "object" || Array.isArray(a)) throw new EventError(ERR.InvalidParams, "arguments must be an object");
@@ -145,6 +179,7 @@ export function canonical(v: unknown): string {
     .join(",")}}`;
 }
 
+/** True if the event passes the from, to and subject filters. */
 export function matches(args: EventArgs, e: MailEvent["data"]): boolean {
   const has = (hay: string, needle?: string) => !needle || hay.toLowerCase().includes(needle.toLowerCase());
   return has(e.from, args.from) && has(e.to, args.to) && has(e.subject, args.subject_contains);
@@ -157,6 +192,7 @@ export interface AccountPos {
   s: string[];
   f?: number;
 }
+/** Opaque to clients: base64url JSON. `v` is the format version, `n` the event name, `a` the position per account. */
 export interface Cursor {
   v: 1;
   n: EventName;
@@ -165,6 +201,7 @@ export interface Cursor {
 
 export const encodeCursor = (c: Cursor) => toB64Url(new TextEncoder().encode(JSON.stringify(c)));
 
+/** Null when there is no cursor. Throws InvalidParams for a malformed one, one made for another event name, or one over 1,000,000 characters. */
 export function decodeCursor(raw: unknown, name: EventName): Cursor | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "string" || raw.length > 1_000_000) throw new EventError(ERR.InvalidParams, "Invalid cursor");
@@ -185,6 +222,7 @@ export function decodeCursor(raw: unknown, name: EventName): Cursor | null {
   }
 }
 
+/** The expiry time as an ISO string, clamped to MIN_TTL_MS..MAX_TTL_MS. A ttlMs of null means no expiry and gives null; a missing or non-numeric value uses the default. */
 export function grantTtl(ttlMs: unknown, now: number): string | null {
   if (ttlMs === null) return null;
   const want = typeof ttlMs === "number" && Number.isFinite(ttlMs) ? ttlMs : DEFAULT_TTL_MS;
@@ -193,6 +231,7 @@ export function grantTtl(ttlMs: unknown, now: number): string | null {
 
 // --- Webhooks (Standard Webhooks profile) ---
 
+/** Checks a whsec_ secret and returns its decoded bytes, which must number 24 to 64. */
 export function parseSecret(secret: unknown): Uint8Array {
   if (typeof secret !== "string" || !secret.startsWith("whsec_")) throw new EventError(ERR.InvalidParams, "delivery.secret must be a whsec_ value");
   let bytes: Uint8Array;
@@ -205,6 +244,7 @@ export function parseSecret(secret: unknown): Uint8Array {
   return bytes;
 }
 
+// Hosts refused as callbacks: localhost, private and link-local ranges, .local and .internal names, and any IPv6 literal.
 const PRIVATE_HOST =
   /^(localhost|.*\.localhost|.*\.local|.*\.internal|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[.*\])$/i;
 
@@ -222,19 +262,23 @@ export function parseCallbackUrl(raw: unknown): string {
   return u.toString();
 }
 
+/** Stable id: a hash of the lowercased principal, URL, event name and arguments, so the same request finds the same subscription. */
 export async function subscriptionId(principal: string, url: string, name: string, args: EventArgs): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical([principal.toLowerCase(), url, name, args])));
   return `sub_${[...new Uint8Array(digest).slice(0, 12)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
+/** A new message id. Retries of one message reuse its id so receivers can spot duplicates. */
 export const webhookId = (type?: string) => `msg_${type ? `${type}_` : ""}${toB64Url(crypto.getRandomValues(new Uint8Array(18)))}`;
 
+/** Standard Webhooks signature: HMAC-SHA256 over `id.timestamp.body`, returned as `v1,<base64>`. */
 export async function sign(secret: Uint8Array, id: string, timestamp: number, body: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${id}.${timestamp}.${body}`));
   return `v1,${toB64(new Uint8Array(mac))}`;
 }
 
+/** The only failure detail kept or shown to the owner; the callback's own error text is discarded. */
 export type DeliveryError = "connection_refused" | "timeout" | "tls_error" | "http_4xx" | "http_5xx" | "challenge_failed";
 
 export interface Delivered {
@@ -263,7 +307,8 @@ export async function deliver(url: string, secrets: Uint8Array | Uint8Array[], s
       },
       body,
     });
-    const text = readBody ? (await res.text()).slice(0, 2000) : (await res.body?.cancel(), "");
+    // Only the verification call reads the reply, and only its first 2000 bytes. Otherwise the body is cancelled unread.
+    const text = readBody ? (await readCapped(res.body, 2000)).text : (await res.body?.cancel(), "");
     if (res.status >= 200 && res.status < 300) return { ok: true, status: res.status, body: text };
     return { ok: false, status: res.status, error: res.status >= 500 ? "http_5xx" : "http_4xx" };
   } catch (e) {
@@ -274,6 +319,7 @@ export async function deliver(url: string, secrets: Uint8Array | Uint8Array[], s
   }
 }
 
+/** Compares without stopping at the first difference. Returns false at once if the lengths differ. */
 export function timingSafeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;

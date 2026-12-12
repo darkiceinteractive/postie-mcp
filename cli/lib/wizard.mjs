@@ -1,3 +1,5 @@
+// The guided setup behind plain `npx postie-mcp`: deploy, Google console steps, secrets, verify, connect. Text only, no JSON.
+// It reuses the checks and step data from commands.mjs and google.mjs. Typed secrets are added to ctx.redactValues so no error path can print them.
 import { normUrl, validateValue, REQUIRED_FROM_USER, ValidationError } from "./validate.mjs";
 import { wr, extractWorkersUrl } from "./wrangler.mjs";
 import { googleSteps } from "./google.mjs";
@@ -11,6 +13,7 @@ const PROMPTS = {
   OWNER_EMAILS: "Owner email address(es) allowed to sign in, comma-separated",
 };
 
+/** The command that opens a URL in the default browser on this platform. */
 export function openCommand(platform, url) {
   if (platform === "darwin") return ["open", url];
   if (platform === "win32") return ["rundll32", "url.dll,FileProtocolHandler", url];
@@ -27,6 +30,7 @@ async function withTerminal(io, fn) {
   }
 }
 
+// An empty answer takes the default.
 async function confirm(io, question, defaultYes = true) {
   const a = (await io.ask(`${question} ${defaultYes ? "[Y/n]" : "[y/N]"} `)).trim().toLowerCase();
   return a ? a.startsWith("y") : defaultYes;
@@ -49,6 +53,7 @@ function printValues(io, values) {
   }
 }
 
+// Returns false when setup cannot go on. A missing Cloudflare login offers to run `wrangler login`; any other failed check stops it.
 async function ensureReady(ctx, io) {
   let checks = await runChecks(ctx);
   const login = () => checks.find((c) => c.name === "wrangler_login");
@@ -74,6 +79,8 @@ async function ensureReady(ctx, io) {
   return true;
 }
 
+// Returns the server URL, or null if the person declined or deploy failed.
+// If the URL is not in wrangler's output it asks for it, up to 3 times.
 async function deployStep(ctx, io) {
   io.say("");
   io.say("Step 1: deploy the Worker");
@@ -118,6 +125,7 @@ async function googleStep(ctx, io, url) {
   }
 }
 
+// Asks for the Google values. Enter keeps a value that is already set. Each field gets 3 tries; returns null if one runs out.
 async function collectValues(ctx, io, names) {
   const supplied = {};
   io.say("");
@@ -149,6 +157,7 @@ async function collectValues(ctx, io, names) {
   return supplied;
 }
 
+// Runs the live checks up to 3 times, 3 seconds apart, and prints the last result. Returns true when all pass.
 async function verifyStep(ctx, io, url) {
   io.say("");
   io.say("Step 4: checking the live server");

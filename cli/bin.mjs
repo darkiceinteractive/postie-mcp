@@ -1,7 +1,11 @@
 #!/usr/bin/env node
+// Entry point for `npx postie-mcp`. It checks the Node version, then loads lib/ and hands over to main().
+// Every JSON subcommand prints exactly one JSON object on stdout, failures included, and nothing here prints a secret.
+// Everything main() needs is passed in as one object, so tests can swap in fakes.
 // Everything in lib/ is imported only after the Node version check, because it may use syntax an old Node cannot parse.
 import { MIN_NODE, nodeVersionOk, nodeVersionMessage, jsonCommandOf } from "./node-check.mjs";
 
+// Reports a failure before lib/ is loaded: one JSON object on stdout for a JSON subcommand, plain text on stderr otherwise.
 function refuse(argv, message, extra) {
   const command = jsonCommandOf(argv);
   if (command) {
@@ -12,6 +16,7 @@ function refuse(argv, message, extra) {
   process.exitCode = 1;
 }
 
+// Reads all of stdin as text. Only `secrets --stdin` calls it.
 function readStdin() {
   return new Promise((resolve, reject) => {
     let text = "";

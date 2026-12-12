@@ -1,14 +1,19 @@
+// Argument parsing and dispatch for every subcommand. All dependencies arrive in one object, so tests run it with fakes.
+// Exit codes: 0 ok, 1 a check failed, 2 usage error. A JSON subcommand prints one JSON object on stdout, even for usage errors and --help.
+// Secret values are never accepted as arguments, and every error text goes through redact() first.
 import { parseArgs } from "node:util";
 import { COMMANDS } from "./commands.mjs";
 import { MIN_NODE, JSON_COMMANDS, nodeVersionOk, nodeVersionMessage, jsonCommandOf } from "../node-check.mjs";
 import { runWizard } from "./wizard.mjs";
 import { ValidationError, validWorkerName, scrubEnv, collectSecretValues, redact } from "./validate.mjs";
 
+// A bad command line. Its message never quotes the argument, which could be a secret typed by mistake.
 class UsageError extends Error {}
 
 const NO_SECRET_ARGS = "Secret values are never accepted as arguments";
 
 const GLOBAL = ["name", "help", "version"];
+// The extra options each command accepts. A command missing from here is unknown.
 const COMMAND_FLAGS = {
   setup: [],
   check: [],
@@ -20,6 +25,7 @@ const COMMAND_FLAGS = {
   doctor: ["url"],
   connect: ["url"],
 };
+// Commands that take --url. Only verify and doctor contact the server; the others print text for that address.
 const URL_REQUIRED = new Set(["google-steps", "microsoft-steps", "verify", "doctor", "connect"]);
 const OPTIONS = {
   name: { type: "string" },
@@ -31,6 +37,7 @@ const OPTIONS = {
   "rotate-token-key": { type: "boolean" },
 };
 
+/** The --help text. `bin` is the package name. */
 export function helpText(bin) {
   return `${bin}: set up your own Gmail and Microsoft mail MCP server on Cloudflare Workers
 
@@ -60,6 +67,10 @@ Secret values are never accepted as arguments and never printed.
 `;
 }
 
+/**
+ * Checks argv against COMMAND_FLAGS. Returns { command, values } (no command means setup) or throws UsageError.
+ * --help and --version return before the other checks.
+ */
 export function parse(argv) {
   let parsed;
   try {

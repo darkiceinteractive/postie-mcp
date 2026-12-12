@@ -1,3 +1,6 @@
+// The Google Cloud console part of setup: the scopes and the console steps with exact values for a server URL.
+// Used by `google-steps` (as JSON) and by the guided setup (as text). Nothing here calls Google.
+/** The scopes asked for at sign-in. The Gmail ones match the server's own list in src/tools.ts. */
 export const GOOGLE_SCOPES = [
   "openid",
   "email",
@@ -5,9 +8,12 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/gmail.modify",
   "https://www.googleapis.com/auth/gmail.compose",
 ];
+/** Asked for only when the person ticks the Settings option on the accounts page. */
 export const OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
+// Second-level labels such as the co in example.co.uk, a short list rather than the full public suffix list.
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
 
+/** The domain for Google's Authorized domain field. IP addresses and bare hosts come back unchanged, and workers.dev keeps the account label. */
 export function registrableDomain(origin) {
   const host = new URL(origin).hostname;
   const labels = host.split(".");
@@ -18,6 +24,7 @@ export function registrableDomain(origin) {
   return labels.slice(-take).join(".");
 }
 
+/** Console steps, redirect URIs and the authorized domain for a server at `url`. */
 export function googleSteps(url) {
   const redirects = [`${url}/login/callback`, `${url}/google/callback`];
   const domain = registrableDomain(url);
@@ -48,6 +55,7 @@ export function googleSteps(url) {
   return { redirects, domain, steps };
 }
 
+/** Why no gcloud command can do these steps, for an agent that asks. It is output only; nothing reads it. */
 export const GCLOUD_NOTE = {
   can_create_consent_screen: false,
   can_create_web_client: false,

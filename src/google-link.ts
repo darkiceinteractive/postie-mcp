@@ -1,3 +1,7 @@
+// Browser routes that link a Google account: /google/start sends the owner to Google and /google/callback stores the result (see index.ts).
+// Only a signed-in owner may start or finish a link. A sealed 10 minute cookie holds the state value between the two steps.
+// Tokens are exchanged in google.ts and the account is saved by the Hub. microsoft-link.ts is the same flow for Microsoft.
+
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { GoogleAuthError, authUrl, exchangeCode, identityFromIdToken } from "./google";
@@ -5,6 +9,7 @@ import { BASE_SCOPES, SCOPES } from "./tools";
 import { clearCookie, cookies, openCookie, readSession, sealCookie, setCookie } from "./session";
 
 const LINK_COOKIE = "__Host-link";
+// A login_hint is passed on to the provider only when it looks like an email address and is no longer than HINT_MAX. Shared with microsoft-link.ts.
 export const HINT_RE = /^[a-z0-9._+'-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 export const HINT_MAX = 254;
 
@@ -13,12 +18,15 @@ const redirect = (location: string, headers: Headers = new Headers()) => {
   return new Response(null, { status: 302, headers });
 };
 
+/** Redirects to Google's consent page. Answers 403 when the signed-in user is not an owner, and redirects to / when nobody is signed in. */
 export async function handleGoogleStart(request: Request, env: Env): Promise<Response> {
   const session = await readSession(env, request);
   if (!session || missingSecrets(env).length) return redirect("/");
   if (!ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
+  // The nonce goes to Google as `state` and into the sealed cookie. The callback needs both to match.
   const nonce = randomToken();
   const cookie = await sealCookie(env, "link", { nonce, email: session.email, exp: Date.now() + 10 * 60_000 });
+  // The settings scope (filters) is asked for only when the page sends settings=1.
   const scopes = ["openid", "email", "profile", ...BASE_SCOPES, ...(new URL(request.url).searchParams.get("settings") === "1" ? [SCOPES.settings] : [])];
   const hint = new URL(request.url).searchParams.get("hint")?.trim() ?? "";
   return redirect(
@@ -27,6 +35,7 @@ export async function handleGoogleStart(request: Request, env: Env): Promise<Res
       redirect_uri: `${publicOrigin(env, request)}/google/callback`,
       scope: scopes.join(" "),
       state: nonce,
+      // offline access with forced consent, so Google returns a refresh token on every link.
       access_type: "offline",
       prompt: "consent select_account",
       include_granted_scopes: "true",
@@ -35,6 +44,7 @@ export async function handleGoogleStart(request: Request, env: Env): Promise<Res
   );
 }
 
+/** Finishes the link and always redirects back to / with `linked` or a `link_error` code. The link cookie is cleared on every path that redirects. */
 export async function handleGoogleCallback(request: Request, env: Env): Promise<Response> {
   const session = await readSession(env, request);
   if (session && !ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
@@ -42,6 +52,7 @@ export async function handleGoogleCallback(request: Request, env: Env): Promise<
   const saved = await openCookie<{ nonce: string; email: string; exp: number }>(env, "link", cookies(request)[LINK_COOKIE]);
   const headers = new Headers({ "set-cookie": clearCookie(LINK_COOKIE) });
   const back = (query: string) => redirect(`/?${query}`, headers);
+  // The callback must carry the state sealed at the start, for the same signed-in owner. Otherwise it is treated as expired.
   if (!session || !saved || saved.email !== session.email || saved.nonce !== url.searchParams.get("state")) return back("link_error=expired");
   const code = url.searchParams.get("code");
   if (url.searchParams.get("error") || !code) return back("link_error=cancelled");

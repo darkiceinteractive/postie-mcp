@@ -1,3 +1,5 @@
+// Fake Microsoft for tests, registered with useHandlers() from fake-google.ts so one fetch replacement serves both.
+// State lives on `msFake`: call msFake.reset() between tests and read msFake.calls to see what the server sent. All values are fake.
 import { HttpResponse, http } from "msw";
 import { useHandlers } from "./fake-google";
 
@@ -198,6 +200,8 @@ const handlers = [
       const to = m[2] === "createForward" ? body.toRecipients : [orig.from!];
       const cc = m[2] === "createReplyAll" ? (orig.ccRecipients ?? []) : [];
       const d = { ...msMessage({ id, conv: orig.conversationId, from: mailbox, to: "x@example.test", subject: `RE: ${orig.subject}`, body: body.comment ?? "", folder: "drafts", isDraft: true, isRead: true }), toRecipients: to, ccRecipients: cc };
+      // Without a comment Exchange returns the quoted original as HTML.
+      if (body.comment === undefined) d.body = { contentType: "html", content: `<html><body><div id="quote">${orig.body.content}</div></body></html>` };
       box.push(d);
       return HttpResponse.json(d, { status: 201 });
     }

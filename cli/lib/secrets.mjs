@@ -1,6 +1,9 @@
+// Sets the server's secrets with `wrangler secret put`, passing each value on stdin and never as an argument.
+// Each name ends up set, replaced, kept, generated or rotated. TOKEN_KEY is replaced only on request, because that forces every linked account to be linked again.
 import { SECRET_NAMES, GENERATED, genKey, clip } from "./validate.mjs";
 import { wr, parseSecretNames } from "./wrangler.mjs";
 
+// Wording for refusing to replace an existing TOKEN_KEY without --rotate-token-key.
 export const ROTATE_MSG = "TOKEN_KEY already exists. Replacing it makes every stored refresh token unreadable, so every linked account must be linked again";
 export const ROTATE_ACTION = "Drop the TOKEN_KEY value to keep the existing key, or pass --rotate-token-key and then link every account again";
 
@@ -34,6 +37,7 @@ export async function applySecrets(ctx, supplied, { rotate = false, existing, ur
   const toPut = {};
   const report = {};
   const missing = [];
+  // A name that was not supplied and is not already set is generated if it is in GENERATED, otherwise reported as missing.
   for (const n of SECRET_NAMES) {
     if (n in supplied) {
       toPut[n] = supplied[n];
@@ -53,6 +57,7 @@ export async function applySecrets(ctx, supplied, { rotate = false, existing, ur
       missing.push(n);
     }
   }
+  // Check everything is available before the first put.
   if (missing.length) {
     return [{ ok: false, secrets: report, missing,
       next_action: `Export ${missing.join(", ")} in the environment (or pipe JSON on stdin with --stdin) and re-run secrets` }, 1];

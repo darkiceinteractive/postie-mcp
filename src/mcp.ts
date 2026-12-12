@@ -1,3 +1,6 @@
+// The MCP endpoint behind /mcp. Registers the tools hub.listEnabledTools() returns and sends every tool call to hub.callTool.
+// Nothing here decides whether a tool may run; that is gate() in hub.ts. events/* requests are answered in handleEvents because the SDK does not know them.
+// index.ts mounts this behind the OAuth provider, which checks the access token first.
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
@@ -35,6 +38,7 @@ function registerPrompts(server: McpServer, baseUrl: string) {
   );
 }
 
+/** Handler the OAuth provider calls for /mcp once the token is valid. `props.email` comes from that token. */
 export const mcpApiHandler: ExportedHandler<Env> = {
   async fetch(request, env, ctx) {
     // Tokens outlive allowlist changes, so the owner check is repeated on every call.
@@ -55,6 +59,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
             instructions: `Postie gives access to every mail account the user has linked, Gmail and Microsoft, through this one connector. Call list_accounts to see them, and use account "all" to search every account at once. Accounts are added, removed and given permissions on the accounts page at ${baseUrl}/ and not in this chat. When the user wants to add another account, change what is allowed for an account, or fix one that needs signing in again, give them that link.`,
           },
         );
+        // Only tools some account allows are registered. That shapes what clients see; hub.callTool checks again on every call.
         for (const name of await hub.listEnabledTools()) {
           const def = TOOL_BY_NAME.get(name);
           if (!def) continue;

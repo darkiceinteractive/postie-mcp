@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OWNER, fake, gmailMessage, installFake, useHandlers } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
-import { encodeCursor, sign } from "../src/events";
+import { encodeCursor, readCapped, sign } from "../src/events";
 
 const SECRET = `whsec_${btoa("0123456789abcdef0123456789abcdef")}`;
 const SECRET_BYTES = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
@@ -790,5 +790,24 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     msFake.mailboxes["x@example.test"] = box.filter((m) => m.id !== "b149" && m.id !== "b148");
     msFake.mailboxes["x@example.test"].push(msMessage({ id: "after", conv: "c", from: "c@example.test", to: "x@example.test", subject: "After", body: "b", date: new Date(base + 1000).toISOString() }));
     expect((await check({ cursor: done.cursor })).json.messages.map((m) => m.message_id)).toEqual(["after"]);
+  });
+});
+
+describe("readCapped", () => {
+  const stream = (...parts: string[]) =>
+    new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const p of parts) c.enqueue(new TextEncoder().encode(p));
+        c.close();
+      },
+    });
+
+  it("returns the whole body when it fits", async () => {
+    expect(await readCapped(stream("ab", "cd"), 4)).toEqual({ text: "abcd", over: false });
+    expect(await readCapped(null, 4)).toEqual({ text: "", over: false });
+  });
+
+  it("stops at the limit across chunks and reports the overflow", async () => {
+    expect(await readCapped(stream("abc", "def", "ghi"), 5)).toEqual({ text: "abcde", over: true });
   });
 });

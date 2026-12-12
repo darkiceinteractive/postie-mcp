@@ -30,6 +30,14 @@ describe("RFC 822 builder", () => {
     expect(() => buildMessage({ ...base, references: `<a@b>${ch}<c@d>` })).toThrow(MimeError);
   });
 
+  it("applies the same character rule to an address inside angle brackets as to a bare one", () => {
+    const base = { to: ["a@example.test"], subject: "Hi", body: "x" };
+    for (const bad of ['Jo <a"b@example.test>', "Jo <a[b@example.test>", "Jo <ab@exa]mple.test>", "Jo <no-at-sign>"]) {
+      expect(() => buildMessage({ ...base, cc: [bad] }), bad).toThrow(MimeError);
+    }
+    expect(buildMessage({ ...base, cc: ["Jo <jo@example.test>"] })).toContain('Cc: "Jo" <jo@example.test>');
+  });
+
   it("emits no header outside the allowed list and no generator names", () => {
     const msg = buildMessage({
       from: "me@example.test",
@@ -57,5 +65,26 @@ describe("RFC 822 builder", () => {
     for (const line of msg.split("\r\n")) expect(line.length).toBeLessThanOrEqual(78);
     const body = msg.split("\r\n\r\n")[1].replace(/\r\n/g, "");
     expect(new TextDecoder().decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0)))).toBe("naïve ☕");
+  });
+
+  it("builds multipart/alternative with plain and HTML parts when html is set", () => {
+    const msg = buildMessage({ to: ["a@example.test"], subject: "Hi", body: "Plain ☕", html: "<p>Rich <b>☕</b></p>" });
+    const allowed = new Set(ALLOWED_HEADERS.map((h) => h.toLowerCase()));
+    for (const name of headerNames(msg)) expect(allowed.has(name.toLowerCase()), name).toBe(true);
+    const boundary = /^Content-Type: multipart\/alternative;\r\n boundary="([^"]+)"$/m.exec(msg)![1];
+    expect(msg.trimEnd().endsWith(`--${boundary}--`)).toBe(true);
+    const parts = msg.split(`--${boundary}`).slice(1, -1);
+    expect(parts).toHaveLength(2);
+    const decode = (p: string) => {
+      const [head, body] = p.replace(/^\r\n/, "").split("\r\n\r\n");
+      return { head, text: new TextDecoder().decode(Uint8Array.from(atob(body.replace(/\r\n/g, "")), (c) => c.charCodeAt(0))) };
+    };
+    const [plain, html] = parts.map(decode);
+    expect(plain.head).toMatch(/^Content-Type: text\/plain; charset=UTF-8$/m);
+    expect(plain.text).toBe("Plain ☕");
+    expect(html.head).toMatch(/^Content-Type: text\/html; charset=UTF-8$/m);
+    expect(html.text).toBe("<p>Rich <b>☕</b></p>");
+    expect(msg).not.toMatch(/^X-/im);
+    for (const line of msg.split("\r\n")) expect(line.length).toBeLessThanOrEqual(78);
   });
 });

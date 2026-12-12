@@ -1,5 +1,10 @@
+// The account page. It loads /api/setup and /api/state, then draws one view: first-run setup, signed out, setup code too short, or the signed-in board.
+// It runs under a strict Content Security Policy (script and style from this origin only), so no inline script or style and no eval.
+// Markup is built with el() and text nodes, never innerHTML, so account data cannot inject HTML.
+// The page only shows state and sends requests. The server decides what is allowed.
 "use strict";
 
+// ---- Page elements and state kept between redraws ----
 const $ = (id) => document.getElementById(id);
 const app = $("app");
 const who = $("who");
@@ -13,9 +18,12 @@ const open = new Set(); // accounts whose tool list is expanded
 const drafts = new Map(); // unsaved short names
 const checks = new Map(); // last live check per account
 const rowMsgs = new Map(); // inline message per account
+// Counts loads, so a slow older response cannot overwrite a newer one.
 let seq = 0;
+// True once a view has been drawn. After that a failed load shows a notice instead of replacing the page.
 let rendered = false;
 
+// ---- Wording ----
 const STATUS_TEXT = { ok: "Working", needs_scopes: "Needs permissions", reauth_needed: "Sign in again" };
 
 const GROUP_HINT = {
@@ -35,6 +43,7 @@ const LEGEND = {
   settings: "filters or inbox rules, send-as",
 };
 
+// Keep in step with the prompts in src/mcp.ts.
 const COMMANDS = [
   ["accounts", "List linked accounts and the link to this page"],
   ["inbox", "Unread mail across every account"],
@@ -42,6 +51,9 @@ const COMMANDS = [
   ["add-account", "Get the link to add another account"],
 ];
 
+// ---- DOM helpers ----
+// el(tag, props, ...kids): props starting with `on` become listeners, `class` sets className, true sets an empty attribute, false and null are skipped.
+// Kids are flattened; strings become text nodes, and false, null and empty strings are dropped.
 function el(tag, props, ...kids) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
@@ -65,11 +77,13 @@ const brand = (name) => el("img", { class: "brand-icon", src: `/icons/${name}.sv
 const breakable = (text) => String(text).split(/([@.\-+_])/).flatMap((p) => (/^[@.\-+_]$/.test(p) ? [p, document.createElement("wbr")] : [p]));
 const acct = (sub, tail) => `/api/accounts/${encodeURIComponent(sub)}${tail || ""}`;
 
+// ---- Notices and screen reader announcements ----
 function announce(text) {
   sr.textContent = "";
   setTimeout(() => (sr.textContent = text), 40);
 }
 
+// The page notice below the title. kind is "error", "warn" or empty. An empty `content` hides it.
 function say(content, kind) {
   notice.hidden = !content;
   notice.className = `notice${kind ? ` ${kind}` : ""}`;
@@ -79,6 +93,8 @@ function say(content, kind) {
   if (kind) notice.scrollIntoView({ block: "nearest" });
 }
 
+// ---- Requests to the server ----
+// JSON in, JSON out. Throws Error with the server's error code, or "Request failed". A 401 reloads the page state, which draws the signed-out view, then throws "Signed out" for callers to ignore.
 async function call(method, path, body) {
   const res = await fetch(path, {
     method,
@@ -94,6 +110,8 @@ async function call(method, path, body) {
   return data;
 }
 
+// ---- Inline messages on an account row ----
+// An action error wins over the last live check. `sub` is the account's id.
 function rowMessage(sub) {
   const m = rowMsgs.get(sub);
   if (m) return m;
@@ -115,6 +133,7 @@ function updateRowMsg(sub) {
   for (const n of app.querySelectorAll("[data-msg]")) if (n.getAttribute("data-msg") === sub) fillMsg(n, sub);
 }
 
+// Runs a change, then redraws from the server. A failure with an account shows on that row, without one as a page notice.
 // opts.keep: leave the page as it is on failure (used for the short name, where the draft must survive)
 async function act(fn, sub, opts) {
   say("");
@@ -131,6 +150,8 @@ async function act(fn, sub, opts) {
   }
 }
 
+// ---- Keeping focus across redraws ----
+// A redraw replaces every node, so the focused control is noted by its data-fk key (and caret) and found again afterwards.
 function focusKey() {
   const a = document.activeElement;
   if (!a || !app.contains(a)) return null;
@@ -148,6 +169,8 @@ function restoreFocus(saved) {
   }
 }
 
+// ---- Loading state and choosing a view ----
+// A 401 is passed through, because load() reads it as signed out. Any other failure throws.
 async function getJson(path) {
   const res = await fetch(path);
   if (!res.ok && res.status !== 401) throw new Error(`Could not load ${path.replace("/api/", "")} (${res.status})`);
@@ -161,6 +184,7 @@ async function load() {
   const setup = await setupRes.json();
   const state = stateRes.status === 401 ? null : await stateRes.json();
   if (mine !== seq) return;
+  // Signed in shows the board. Otherwise: first-run form while the server is open for setup, a notice if the setup code is too short, else the sign-in page.
   if (state) renderSignedIn(setup, state);
   else if (setup.setup === "open") renderSetup(setup);
   else if (setup.setupCodeTooShort) renderSetupCodeTooShort();
@@ -184,6 +208,8 @@ function showLoadError(e) {
   );
 }
 
+// ---- Setup guidance: copy fields and checklists ----
+// A read-only value with a Copy button. If the clipboard is refused it selects the text so it can be copied by hand.
 function copyField(text, label) {
   const btn = el("button", { class: "secondary small", type: "button", "aria-label": `Copy ${label.toLowerCase()}` }, "Copy");
   const code = el("code", {}, text);
@@ -225,6 +251,8 @@ function setupChecklist(setup, hasAccounts, withHeading = true) {
   return el("section", { class: "checklist", "aria-labelledby": "setup-h" }, el("h2", { id: "setup-h" }, "Finish setting up"), list);
 }
 
+// ---- Adding accounts: Google ----
+// The checkbox only changes the link: ticked, it adds ?settings=1 so sign-in also asks for the optional Settings scopes.
 function addSection(count) {
   const settings = el("input", { type: "checkbox", id: "want-settings" });
   const link = el("a", { class: "button", href: "/google/start" }, brand("google"), count ? "Add a Google account" : "Add an account");
@@ -243,6 +271,8 @@ function addSection(count) {
   );
 }
 
+// ---- Adding accounts: Microsoft ----
+// Error codes from POST /api/microsoft as [field, text]. A null field means a message for the whole form.
 const MS_ERRORS = {
   bad_client_id: ["clientId", "This does not look like an application (client) ID. Copy it again from the app's Overview page."],
   bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy the Value column, not the Secret ID."],
@@ -379,6 +409,7 @@ function microsoftSection(ms) {
   );
 }
 
+// ---- Connecting an AI client ----
 function connectSection(mcpUrl) {
   return el(
     "section",
@@ -395,6 +426,8 @@ function connectSection(mcpUrl) {
   );
 }
 
+// ---- Page layout and the signed-out and setup views ----
+// kind is "solo", "setup" or "app". The classes set on the body and main choose the width in style.css.
 function setLayout(kind) {
   document.body.classList.toggle("solo", kind === "solo");
   document.body.classList.toggle("setup", kind === "setup");
@@ -423,6 +456,7 @@ function renderSignedOut(setup) {
   app.replaceChildren(...(missing ? [setupChecklist(setup, false, false), signin] : [signin]));
 }
 
+// ---- First-run setup form ----
 const SETUP_FIELDS = [
   { name: "ownerEmail", label: "Owner Google address", hint: "The address allowed to sign in here. Separate more than one with commas.", type: "text", inputmode: "email", autocomplete: "email" },
   { name: "clientId", label: "Client ID", hint: "Ends in .apps.googleusercontent.com.", type: "text", autocomplete: "off" },
@@ -430,6 +464,7 @@ const SETUP_FIELDS = [
   { name: "code", label: "Setup code", hint: "The setup code you chose when you deployed.", type: "password", autocomplete: "off" },
 ];
 
+// Error codes from POST /api/setup as [field, text]. A null field means a message for the whole form.
 const SETUP_ERRORS = {
   bad_owner_email: ["ownerEmail", "Enter one or more Google addresses, separated by commas."],
   bad_client_id: ["clientId", "This does not look like a client ID. Copy it again from the Clients page."],
@@ -570,12 +605,15 @@ function renderSetupCodeTooShort() {
   );
 }
 
+// ---- The board: one table body (a "berth") per account ----
+// Each berth holds a main row, a note row when the account needs attention, and a tools row that starts hidden.
 const role = (r, node) => (node.setAttribute("role", r), node);
 
 function quiet(text, hidden, fk, onclick, extra) {
   return el("button", { class: `quiet ${extra || ""}`, type: "button", "data-fk": fk, onclick }, text, hidden ? vh(` ${hidden}`) : "");
 }
 
+// Tags the last visible row of a berth with `last`. The tools row can be hidden, so it is recomputed when it opens or closes.
 function markLast(tbody) {
   const rows = [...tbody.children];
   for (const r of rows) r.classList.remove("last");
@@ -587,6 +625,7 @@ function lamp(status) {
   return el("span", { class: `lamp ${status}` }, STATUS_TEXT[status] || status);
 }
 
+// The short name field. Enter or Save sends it and Escape restores the saved name. Unsaved text is kept in `drafts`, so a redraw does not lose it.
 function berthCell(a, i) {
   const id = `alias-${i}`;
   const input = el("input", { class: "berth-input", id, type: "text", value: drafts.get(a.sub) ?? a.alias, maxlength: "32", spellcheck: "false", autocomplete: "off", autocapitalize: "off", "data-fk": `${a.sub}|alias` });
@@ -662,6 +701,7 @@ function accountCell(a) {
   );
 }
 
+// One group switch. Send and Settings get the "careful" (amber) style.
 function switchCell(state, a, i, g) {
   const hintId = `hint-${i}-${g.id}`;
   const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });
@@ -673,6 +713,7 @@ function switchCell(state, a, i, g) {
   );
 }
 
+// The per-tool checkboxes, grouped. A tool counts as on unless the server says false. Groups whose switch is off are labelled as switched off.
 function toolsRow(state, a, i, span) {
   const groups = state.groups.map((g) => {
     const on = a.groups[g.id];
@@ -722,6 +763,8 @@ function berthBody(state, a, i, cols) {
   return tbody;
 }
 
+// ---- Actions on one account ----
+// Asks the server to check the account now. A second click while it runs is ignored.
 async function runCheck(a, btn) {
   if (btn.getAttribute("aria-disabled") === "true") return;
   btn.setAttribute("aria-disabled", "true");
@@ -744,6 +787,8 @@ async function runCheck(a, btn) {
   }
 }
 
+// Google access is revoked by the server. Microsoft gives the server no way to revoke, so the person is told where to remove the app themselves.
+// The row that had focus is gone, so focus moves to the page heading.
 async function removeAccount(a) {
   const ms = a.provider === "microsoft";
   if (!confirm(ms ? `Remove ${a.email} from this server?` : `Remove ${a.email} and revoke its access at Google?`)) return;
@@ -760,6 +805,8 @@ async function removeAccount(a) {
   }
 }
 
+// ---- The signed-in view ----
+// The table of accounts. With no accounts it shows one row saying so.
 function board(state, cols) {
   const heads = [
     role("columnheader", el("th", { class: "l c-berth", scope: "col" }, "Short name")),
@@ -782,6 +829,8 @@ function legend(cols) {
   );
 }
 
+// Every group except `accounts` gets a switch column. While secrets are missing the setup checklist comes first; once all is set but no account is linked it comes last.
+// The Microsoft section sits under the board until the Microsoft app is set up, then moves to the side column.
 function renderSignedIn(setup, state) {
   setLayout("app");
   titleEl.textContent = "Mail accounts";
@@ -814,6 +863,8 @@ function renderSignedIn(setup, state) {
   app.replaceChildren(...parts);
 }
 
+// ---- Start up ----
+// The server redirects back here with ?linked= or ?link_error= after adding an account.
 const params = new URLSearchParams(location.search);
 // Anyone can craft a link with these parameters, so only short plain tokens are shown.
 const plainToken = (v) => (v && /^[\w.-]{1,40}$/.test(v) ? v : null);
@@ -825,6 +876,7 @@ if (params.has("linked") || params.has("link_error")) {
   params.delete("linked");
   params.delete("link_error");
   const rest = params.toString();
+  // Remove the one-off parameters so a reload does not show the notice again.
   history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
 }
 load().catch(showLoadError);

@@ -1,11 +1,15 @@
 // Microsoft Graph versions of the mail tools. Each is wired to its row in src/tools.ts as `outlook`.
 // Gmail threads map to Outlook conversations: a thread_id here is a conversationId, and a draft_id is the draft's message id.
+// How Gmail ideas map here: labels are categories (INBOX, UNREAD and STARRED are the folder, read state and flag),
+// archive is the Archive folder, and filters are inbox rules. Whether a tool may run is decided in hub.ts.
+// Ids are Graph immutable ids, so they stay valid when a message moves folder (see graph.ts).
 import { fromB64, toB64 } from "./crypto";
 import type { Folders, GraphClient } from "./graph";
 import { MAX_ATTACHMENT_BYTES, ToolError, untrusted } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
 type Address = { emailAddress?: { name?: string; address?: string } };
+// The fields of a Graph message that these tools select. Not every call asks for every field.
 type GMsg = {
   id: string;
   conversationId?: string;
@@ -28,14 +32,17 @@ type GMsg = {
 type List<T> = { value?: T[]; "@odata.nextLink"?: string };
 
 const enc = encodeURIComponent;
+// $select lists, to keep Graph replies small.
 const LIST_FIELDS = "id,conversationId,subject,from,receivedDateTime,bodyPreview,isRead,isDraft,flag,categories,parentFolderId";
 const THREAD_FIELDS = `${LIST_FIELDS},toRecipients,ccRecipients,internetMessageId,body,hasAttachments`;
 
+// The handlers here run only for Microsoft accounts, where hub.ts sets ctx.graph.
 const graph = (ctx: ToolCtx): GraphClient => {
   if (!ctx.graph) throw new ToolError("This tool needs a Microsoft account");
   return ctx.graph;
 };
 
+/** Formats as `Name <address>`, or just the address when the name is empty or the same as it. */
 export const fmtAddress = (a: Address | undefined): string => {
   const name = a?.emailAddress?.name?.trim() ?? "";
   const address = a?.emailAddress?.address?.trim() ?? "";
@@ -55,11 +62,13 @@ export function recipient(raw: string): Address {
 }
 const recipients = (list: string[] | undefined) => (list ?? []).map(recipient);
 
+/** Same control character check as checkValue in mime.ts, for values that Graph turns into headers. */
 function plain(name: string, value: string): string {
   if (/[\x00-\x1f\x7f]/.test(value)) throw new ToolError(`${name} contains a control character`);
   return value;
 }
 
+/** Gmail style label names for a message: from its folder, draft, read and flag state, then its categories. Archive has no label. */
 function labelsOf(m: GMsg, folders: Folders): string[] {
   const out: string[] = [];
   const folder = m.parentFolderId;
@@ -77,6 +86,7 @@ function labelsOf(m: GMsg, folders: Folders): string[] {
 
 // ---- search
 
+/** A parsed Gmail query. `kql` goes to Outlook search; the other fields are filters that search() applies itself. */
 interface Parsed {
   kql: string[];
   unread?: boolean;
@@ -88,9 +98,11 @@ interface Parsed {
   label?: string;
 }
 
+// Gmail `in:` values and the Graph folder each one means.
 const IN_FOLDER: Record<string, keyof Folders> = { inbox: "inbox", spam: "junkemail", trash: "deleteditems", sent: "sentitems", drafts: "drafts", archive: "archive" };
 const DAY = 86_400_000;
 
+/** Gmail's newer_than and older_than values to a time. Months count as 30 days and years as 365. More than 36,500 days is refused. */
 function relative(v: string): number | undefined {
   const m = /^(\d{1,4})([dmy])$/i.exec(v);
   if (!m) return undefined;
@@ -131,6 +143,7 @@ export function parseQuery(q: string): Parsed {
   return out;
 }
 
+// Formats a time as UTC without milliseconds, for a Graph filter.
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
 // Messages without a received time (some drafts) sort first, so "newest" is never one of them by accident.
 const when = (m: GMsg) => {
@@ -144,9 +157,11 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
   const path = p.folder ? `mailFolders/${p.folder}/messages` : "messages";
   // Outlook search cannot be combined with a filter, so filters the server cannot apply run on the page fetched here.
   const clientFiltered = p.kql.length ? p.unread !== undefined || p.after !== undefined || p.before !== undefined : false;
+  // Fetch extra when the results are filtered here, or grouped into conversations, so the page is likely to hold enough threads.
   const top = clientFiltered || p.starred || p.label ? 50 : Math.min(50, a.max_results * 2);
   let res: List<GMsg>;
   if (p.kql.length) {
+    // The text is sent as one quoted $search string, so backslash and quote are escaped.
     const text = p.kql.join(" ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const query = { $search: `"${text}"`, $top: top, $select: LIST_FIELDS };
     res = await g.request<List<GMsg>>("GET", path, { query });
@@ -165,6 +180,7 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
     res = await g.request<List<GMsg>>("GET", path, { query: { $filter: filter.join(" and "), $orderby: "receivedDateTime desc", $top: top, $select: LIST_FIELDS } });
   }
   const folders = await g.folders();
+  // Junk and Deleted Items are left out unless asked for, as Gmail leaves out Spam and Trash.
   const hidden = a.include_spam_trash || p.anywhere || p.folder ? new Set<string>() : new Set([folders.junkemail, folders.deleteditems].filter(Boolean));
   const hits = (res.value ?? []).filter((m) => {
     if (m.parentFolderId && hidden.has(m.parentFolderId)) return false;
@@ -176,6 +192,7 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
     if (p.label && !(m.categories ?? []).some((c) => c.toLowerCase() === p.label!.toLowerCase())) return false;
     return true;
   });
+  // Messages become Gmail style threads by grouping on conversation id. The first message in each group is taken as the newest, which holds for the filter path (ordered by date) but not always for the $search path (ordered by relevance).
   const byConversation = new Map<string, GMsg[]>();
   for (const m of hits) {
     const key = m.conversationId || m.id;
@@ -213,6 +230,10 @@ async function mapInBatches<T, R>(items: T[], fn: (item: T) => Promise<R>): Prom
   return out;
 }
 
+/**
+ * All messages of one conversation, oldest first, optionally limited to one folder. Throws rather than act on part of a long conversation.
+ * `id` goes into an OData filter, which is why mailId in tools.ts refuses quote characters.
+ */
 async function conversation(g: GraphClient, id: string, select: string, folder?: keyof Folders, textBody = false): Promise<GMsg[]> {
   const path = folder ? `mailFolders/${folder}/messages` : "messages";
   const res = await g.request<List<GMsg>>("GET", path, { query: { $filter: `conversationId eq '${id}'`, $select: select, $top: CONVERSATION_MAX }, textBody });
@@ -222,6 +243,7 @@ async function conversation(g: GraphClient, id: string, select: string, folder?:
 
 export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_chars: number }) {
   const g = graph(ctx);
+  // The last argument asks Graph for plain text bodies, so no HTML reaches the client.
   const msgs = await conversation(g, a.thread_id, THREAD_FIELDS, undefined, true);
   if (!msgs.length) throw new ToolError("Thread not found.");
   const folders = await g.folders();
@@ -233,6 +255,7 @@ export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_c
         const text = (m.body?.content ?? "").trim();
         const atts = m.hasAttachments
           ? ((await g.request<List<{ id: string; name?: string; contentType?: string; size?: number; isInline?: boolean }>>("GET", `messages/${enc(m.id)}/attachments`, { query: { $select: "id,name,contentType,size,isInline" } })).value ?? [])
+              // Inline images are left out of the attachment list.
               .filter((x) => !x.isInline)
               .map((x) => ({ attachment_id: x.id, filename: x.name ?? "", mime_type: x.contentType ?? "", size: x.size ?? 0 }))
           : [];
@@ -272,6 +295,7 @@ export async function getAttachment(ctx: ToolCtx, a: { message_id: string; attac
 // Outlook categories stand in for Gmail labels; INBOX, UNREAD and STARRED map to the folder, read state and flag.
 const SYSTEM = ["INBOX", "UNREAD", "STARRED"];
 
+/** The names of the account's master categories, which stand in for the label list. */
 async function categories(g: GraphClient): Promise<string[]> {
   const res = await g.request<List<{ displayName: string }>>("GET", "outlook/masterCategories");
   return (res.value ?? []).map((c) => c.displayName);
@@ -287,10 +311,12 @@ export async function listLabels(ctx: ToolCtx) {
 
 // ---- organising: every message in the conversation is changed, as Gmail does for a thread.
 
+/** Moves each message to a folder. Graph moves one message per call; the destination may be a well-known name such as archive. */
 async function moveAll(g: GraphClient, msgs: GMsg[], destinationId: string) {
   await inBatches(msgs, (m) => g.request("POST", `messages/${enc(m.id)}/move`, { body: { destinationId } }));
 }
 
+/** Patches each message with what `body` returns. Returning null skips a message that needs no change. */
 async function patchAll(g: GraphClient, msgs: GMsg[], body: (m: GMsg) => object | null) {
   await inBatches(msgs, async (m) => {
     const b = body(m);
@@ -300,6 +326,7 @@ async function patchAll(g: GraphClient, msgs: GMsg[], body: (m: GMsg) => object 
 
 const done = (ctx: ToolCtx, id: string, added: string[], removed: string[]) => ({ account: ctx.alias, thread_id: id, added, removed });
 
+/** Moves the conversation's messages from the Inbox to the Archive folder. Mail already elsewhere is left alone. */
 export async function archive(ctx: ToolCtx, a: { thread_id: string }) {
   const g = graph(ctx);
   await moveAll(g, await conversation(g, a.thread_id, "id", "inbox"), "archive");
@@ -327,6 +354,7 @@ export async function star(ctx: ToolCtx, a: { thread_id: string; starred: boolea
   return done(ctx, a.thread_id, [], ["STARRED"]);
 }
 
+/** Maps label names to existing category names, ignoring case. System names are skipped. An unknown name throws, as in Gmail. */
 async function knownCategories(g: GraphClient, names: string[]): Promise<string[]> {
   const custom = names.filter((n) => !SYSTEM.includes(n.toUpperCase()));
   if (!custom.length) return [];
@@ -341,6 +369,7 @@ async function knownCategories(g: GraphClient, names: string[]): Promise<string[
 export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: string[]; remove: string[] }) {
   const g = graph(ctx);
   const has = (list: string[], n: string) => list.some((x) => x.toUpperCase() === n);
+  // These are folders or states in Outlook, not categories, so they cannot be set here.
   for (const n of [...a.add, ...a.remove]) {
     if (["SPAM", "TRASH", "SENT", "DRAFT"].includes(n.toUpperCase())) throw new ToolError(`${n} cannot be set as a label on a Microsoft account; use trash or untrash.`);
   }
@@ -361,6 +390,7 @@ export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: st
     if (has(a.remove, "STARRED") && m.flag?.flagStatus === "flagged") body.flag = { flagStatus: "notFlagged" };
     return Object.keys(body).length ? body : null;
   });
+  // INBOX is a folder here. Removing it moves the inbox messages to Archive; adding it moves archived messages back.
   if (has(a.remove, "INBOX")) await moveAll(g, await conversation(g, a.thread_id, "id", "inbox"), "archive");
   if (has(a.add, "INBOX")) await moveAll(g, await conversation(g, a.thread_id, "id", "archive"), "inbox");
   const sys = (list: string[]) => list.filter((n) => SYSTEM.includes(n.toUpperCase())).map((n) => n.toUpperCase());
@@ -368,10 +398,12 @@ export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: st
 }
 
 export async function createLabel(ctx: ToolCtx, a: { name: string }) {
+  // Categories are addressed by name, so the name is returned as the id. A new category gets Outlook's first preset colour.
   const c = await graph(ctx).request<{ id: string; displayName: string }>("POST", "outlook/masterCategories", { body: { displayName: plain("name", a.name), color: "preset0" } });
   return { account: ctx.alias, id: c.displayName, name: c.displayName };
 }
 
+/** Moves the conversation to Deleted Items, skipping messages already there. */
 export async function trash(ctx: ToolCtx, a: { thread_id: string }) {
   const g = graph(ctx);
   const folders = await g.folders();
@@ -380,6 +412,7 @@ export async function trash(ctx: ToolCtx, a: { thread_id: string }) {
   return { account: ctx.alias, thread_id: a.thread_id, trashed: true };
 }
 
+/** Moves everything in Deleted Items for the conversation back to the Inbox. The original folder is not remembered. */
 export async function untrash(ctx: ToolCtx, a: { thread_id: string }) {
   const g = graph(ctx);
   await moveAll(g, await conversation(g, a.thread_id, "id", "deleteditems"), "inbox");
@@ -388,12 +421,14 @@ export async function untrash(ctx: ToolCtx, a: { thread_id: string }) {
 
 // ---- drafts
 
-type DraftIn = { to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; body?: string; from?: string };
+type DraftIn = { to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; body?: string; html_body?: string; from?: string };
 
 function draftBody(a: DraftIn): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (a.subject !== undefined) out.subject = plain("Subject", a.subject);
-  if (a.body !== undefined) out.body = { contentType: "text", content: a.body };
+  // Graph keeps one body per message, so an HTML draft carries the HTML and Exchange derives the text part.
+  if (a.html_body !== undefined) out.body = { contentType: "html", content: a.html_body };
+  else if (a.body !== undefined) out.body = { contentType: "text", content: a.body };
   if (a.to !== undefined) out.toRecipients = recipients(a.to);
   if (a.cc !== undefined) out.ccRecipients = recipients(a.cc);
   if (a.bcc !== undefined) out.bccRecipients = recipients(a.bcc);
@@ -401,6 +436,12 @@ function draftBody(a: DraftIn): Record<string, unknown> {
   return out;
 }
 
+/** Wraps plain text in <pre> with the HTML escaped, to join it to an HTML body. */
+function textAsHtml(text: string): string {
+  return text ? `<pre>${text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>` : "";
+}
+
+/** Fetches a message and refuses unless it is a draft, so the draft tools cannot touch received mail. Not found and not a draft give the same error. */
 async function draftOnly(g: GraphClient, id: string): Promise<GMsg> {
   let m: GMsg;
   try {
@@ -414,12 +455,13 @@ async function draftOnly(g: GraphClient, id: string): Promise<GMsg> {
   return m;
 }
 
+/** POST /me/messages creates a draft in the Drafts folder. Nothing is sent. */
 export async function createDraft(ctx: ToolCtx, a: DraftIn & { to: string[]; subject: string; body: string }) {
   const d = await graph(ctx).request<GMsg>("POST", "messages", { body: draftBody(a) });
   return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId };
 }
 
-export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; reply_all: boolean }) {
+export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; html_body?: string; reply_all: boolean }) {
   const g = graph(ctx);
   const msgs = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime,from")).filter((m) => !m.isDraft);
   const self = ctx.email.toLowerCase();
@@ -428,7 +470,16 @@ export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: str
   const last = others[others.length - 1] ?? msgs[msgs.length - 1];
   if (!last) throw new ToolError("Thread has no messages to reply to.");
   // createReply honours Reply-To and sets In-Reply-To and References itself.
-  const d = await g.request<GMsg>("POST", `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`, { body: { comment: a.body } });
+  const action = `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`;
+  let d: GMsg;
+  if (a.html_body === undefined) d = await g.request<GMsg>("POST", action, { body: { comment: a.body } });
+  else {
+    // A comment is plain text. Create the reply empty, then put the HTML above the quoted original Exchange added.
+    d = await g.request<GMsg>("POST", action, { body: {} });
+    const quoted = d.body?.contentType?.toLowerCase() === "html" ? d.body.content ?? "" : textAsHtml(d.body?.content ?? "");
+    const content = /<body[^>]*>/i.test(quoted) ? quoted.replace(/<body[^>]*>/i, (tag) => `${tag}${a.html_body}`) : `${a.html_body}${quoted}`;
+    await g.request("PATCH", `messages/${enc(d.id)}`, { body: { body: { contentType: "html", content } } });
+  }
   // Reply-all lists the user among the recipients, so they are left out, unless the thread is a note to self.
   const all = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter(Boolean);
   const to = all(d.toRecipients).filter((x) => x.toLowerCase() !== self);
@@ -436,6 +487,7 @@ export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: str
   return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: to.length || cc.length ? to : all(d.toRecipients), cc };
 }
 
+/** createForward builds a draft that quotes the original, with `body` as the comment above it. */
 export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: string[]; body: string }) {
   const d = await graph(ctx).request<GMsg>("POST", `messages/${enc(a.message_id)}/createForward`, {
     body: { toRecipients: recipients(a.to), ...(a.body ? { comment: a.body } : {}) },
@@ -446,6 +498,7 @@ export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: st
 export async function updateDraft(ctx: ToolCtx, a: DraftIn & { draft_id: string; body: string }) {
   const g = graph(ctx);
   const cur = await draftOnly(g, a.draft_id);
+  // The sender of an existing draft is not changed on update.
   const d = await g.request<GMsg>("PATCH", `messages/${enc(a.draft_id)}`, { body: draftBody({ ...a, from: undefined }) });
   return { account: ctx.alias, draft_id: d.id ?? a.draft_id, thread_id: d.conversationId ?? cur.conversationId };
 }
@@ -457,6 +510,7 @@ export async function deleteDraft(ctx: ToolCtx, a: { draft_id: string }) {
   return { account: ctx.alias, draft_id: a.draft_id, deleted: true };
 }
 
+/** Send answers with no body, so the draft id is reported as message_id. */
 export async function sendDraft(ctx: ToolCtx, a: { draft_id: string }) {
   const g = graph(ctx);
   const cur = await draftOnly(g, a.draft_id);
@@ -477,17 +531,20 @@ export async function createFilter(ctx: ToolCtx, a: { from?: string; to?: string
   if (a.from) conditions.fromAddresses = [recipient(a.from)];
   if (a.to) conditions.sentToAddresses = [recipient(a.to)];
   if (a.subject) conditions.subjectContains = [plain("subject", a.subject)];
+  // Gmail's free text query is only approximated: it becomes a body or subject contains condition.
   if (a.query) conditions.bodyOrSubjectContains = [plain("query", a.query)];
   if (!Object.keys(conditions).length) throw new ToolError("Give at least one of from, to, subject, query.");
   const actions: Record<string, unknown> = {};
   if (a.add_label) actions.assignCategories = await knownCategories(g, [a.add_label]);
   if (a.archive) {
+    // A rule's moveToFolder takes a folder id, so the Archive id is looked up.
     const folders = await g.folders();
     if (!folders.archive) throw new ToolError("This mailbox has no Archive folder for the rule to move mail to.");
     actions.moveToFolder = folders.archive;
   }
   if (a.mark_read) actions.markAsRead = true;
   if (!Object.keys(actions).length) throw new ToolError("Give at least one of add_label, archive, mark_read.");
+  // Outlook rules need a display name, so one is built from the conditions and cut to 200 characters.
   const name = ["from", "to", "subject", "query"].filter((k) => a[k as "from"]).map((k) => `${k} ${a[k as "from"]}`).join(", ").slice(0, 200);
   const r = await g.request<{ id: string }>("POST", "mailFolders/inbox/messageRules", { body: { displayName: name, sequence: 1, isEnabled: true, conditions, actions } });
   return { account: ctx.alias, filter_id: r.id };

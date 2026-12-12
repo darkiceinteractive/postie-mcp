@@ -1,6 +1,9 @@
+// Starts child processes. realRunner is the only place the installer spawns anything; tests pass a fake with the same shape.
+// Output that is echoed to the terminal is redacted first, so a secret in a child's output is never shown.
 import { spawn } from "node:child_process";
 import { redact } from "./validate.mjs";
 
+// Characters allowed in an argument when a shell is involved (npx on Windows).
 const SAFE_SHELL_ARG = /^[A-Za-z0-9_.:=/@-]+$/;
 
 /**
