@@ -1,6 +1,6 @@
 {
   "name": "postie-mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "One Claude connector for all of your Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes. Self-hosted on Cloudflare Workers.",
   "keywords": [
     "mcp",
