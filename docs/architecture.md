@@ -42,6 +42,7 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 | Add a provider | Add it to `Provider` in `src/tools.ts`, then run `npx tsc --noEmit`: it reports `PROVIDERS` and every `switch` in `src/hub.ts` that needs a branch |
 | Outgoing mail | Gmail messages are built by `src/mime.ts`, which emits only the allowed headers and rejects CR or LF in any header value. Outlook drafts are Graph JSON built in `src/outlook-tools.ts` |
 | Contact tools | `src/contacts-tools.ts` holds the rows and the shared contact shape. Google calls the People API, Microsoft calls Graph contacts and `/me/people`. The `contacts` service in `SERVICES` carries the scopes; the three contact groups are `contacts`, `contacts_edit` and `contacts_delete` |
+| Task tools | `src/tasks-tools.ts` holds the rows and the shared task shape. Google calls the Tasks API, Microsoft calls Graph To Do. The `tasks` service in `SERVICES` carries the scopes; the three task groups are `tasks`, `tasks_edit` and `tasks_delete`. A due time is kept only by Microsoft; Google drops it and the result says so |
 | Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
 | Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
 | Linking a mailbox | `src/google-link.ts` and `src/microsoft-link.ts` |

@@ -36,11 +36,14 @@ const GROUP_HINT = {
   contacts: "Search and read contacts",
   contacts_edit: "Create and change contacts",
   contacts_delete: "Delete contacts",
+  tasks: "Read task lists and tasks",
+  tasks_edit: "Create and change tasks and lists",
+  tasks_delete: "Delete tasks and lists",
   accounts: "Hand out the link to this page",
 };
 
 // Groups drawn in the amber "careful" style.
-const CAREFUL = new Set(["send", "settings", "contacts_delete"]);
+const CAREFUL = new Set(["send", "settings", "contacts_delete", "tasks_delete"]);
 
 const LEGEND = {
   read: "search and open",
@@ -51,6 +54,9 @@ const LEGEND = {
   contacts: "search and read contacts",
   contacts_edit: "create and change contacts",
   contacts_delete: "delete contacts",
+  tasks: "read task lists and tasks",
+  tasks_edit: "create and change tasks",
+  tasks_delete: "delete tasks and lists",
 };
 
 // Keep in step with the prompts in src/mcp.ts.
@@ -725,7 +731,7 @@ function accountCell(a) {
   );
 }
 
-// One group switch. Send, Settings and Delete contacts get the "careful" (amber) style.
+// One group switch. Send, Settings and the Delete groups get the "careful" (amber) style.
 function switchCell(state, a, i, g) {
   const hintId = `hint-${i}-${g.id}`;
   const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });

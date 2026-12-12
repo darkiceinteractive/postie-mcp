@@ -54,6 +54,9 @@ const GROUPS = [
   { id: "contacts", label: "Contacts", defaultOn: true },
   { id: "contacts_edit", label: "Contact changes", defaultOn: true },
   { id: "contacts_delete", label: "Delete contacts", defaultOn: false },
+  { id: "tasks", label: "Tasks", defaultOn: true },
+  { id: "tasks_edit", label: "Task changes", defaultOn: true },
+  { id: "tasks_delete", label: "Delete tasks", defaultOn: false },
   { id: "accounts", label: "Accounts", defaultOn: true },
 ];
 const TOOLS = [
@@ -82,6 +85,9 @@ const TOOLS = [
   ["search_contacts", "contacts", "Search saved contacts."],
   ["create_contact", "contacts_edit", "Create a contact."],
   ["delete_contact", "contacts_delete", "Delete a contact."],
+  ["list_tasks", "tasks", "List tasks."],
+  ["create_task", "tasks_edit", "Create a task."],
+  ["delete_task", "tasks_delete", "Delete a task."],
   ["add_account", "accounts", "Return the link where the owner adds another Google account."],
 ].map(([name, group, description]) => ({ name, group, scope: group === "accounts" ? null : "https://example.test/scope/" + group, description }));
 
@@ -89,7 +95,7 @@ const OWNER = "owner@example.test";
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
-  const groups = { read: true, organise: true, draft: true, send: false, settings: false, contacts: true, contacts_edit: true, contacts_delete: false, accounts: true, ...(extra.groups || {}) };
+  const groups = { read: true, organise: true, draft: true, send: false, settings: false, contacts: true, contacts_edit: true, contacts_delete: false, tasks: true, tasks_edit: true, tasks_delete: false, accounts: true, ...(extra.groups || {}) };
   const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
   return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }

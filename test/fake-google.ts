@@ -1,4 +1,4 @@
-// Fake Google for tests: Google's sign-in and token endpoints, the Gmail API and the People API, answered by msw handlers with no network.
+// Fake Google for tests: Google's sign-in and token endpoints, the Gmail API, the People API and the Tasks API, answered by msw handlers with no network.
 // Tests set mailboxes and failures on `fake`, call fake.reset() between tests, and read fake.calls to see what the server sent.
 // The access token carries the mailbox address, which is how a handler finds the mailbox. Unmocked requests throw. All values are fake.
 import { HttpResponse, getResponse, http } from "msw";
@@ -97,6 +97,52 @@ export function personFixture(s: PersonSpec): FakePerson {
   return p;
 }
 
+/** A Tasks API task list as the fake stores it. The first list of an account is its default list. */
+export interface FakeTaskList {
+  id: string;
+  title: string;
+  updated: string;
+}
+
+/** A Tasks API task as the fake stores it. Build one with taskFixture(). */
+export interface FakeTask {
+  id: string;
+  title: string;
+  status: "needsAction" | "completed";
+  updated: string;
+  // Midnight UTC of the due date, as Google returns it.
+  due?: string;
+  notes?: string;
+  parent?: string;
+  completed?: string;
+  // Google hides tasks completed in its own apps from a list unless showHidden is set.
+  hidden?: boolean;
+  links?: { type: string; description?: string; link: string }[];
+}
+
+export interface TaskSpec {
+  id: string;
+  title: string;
+  // YYYY-MM-DD.
+  due?: string;
+  notes?: string;
+  done?: boolean;
+  parent?: string;
+  hidden?: boolean;
+  link?: string;
+}
+
+export function taskFixture(s: TaskSpec): FakeTask {
+  const t: FakeTask = { id: s.id, title: s.title, status: s.done ? "completed" : "needsAction", updated: "2026-11-20T01:02:03.000Z" };
+  if (s.due) t.due = `${s.due}T00:00:00.000Z`;
+  if (s.notes) t.notes = s.notes;
+  if (s.parent) t.parent = s.parent;
+  if (s.done) t.completed = "2026-11-21T00:00:00.000Z";
+  if (s.hidden) t.hidden = true;
+  if (s.link) t.links = [{ type: "email", description: "Related email", link: s.link }];
+  return t;
+}
+
 // Fields the People API returns for an Other contact.
 const OTHER_FIELDS = ["names", "emailAddresses", "phoneNumbers"];
 
@@ -107,7 +153,8 @@ export const fake = {
   codes: {} as Record<string, { sub: string; email: string; scope: string; refresh?: string; emailVerified?: boolean }>,
   // kind "token" marks a refresh-token request to the OAuth endpoint; everything else is a Gmail call.
   // kind "people" marks a People API call (path starts with the part after /v1/).
-  calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" | "people" }[],
+  // kind "tasks" marks a Tasks API call (path starts with the part after /tasks/v1/).
+  calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" | "people" | "tasks" }[],
   // People API state per mailbox address: saved contacts, Other contacts and contact groups.
   contacts: {} as Record<string, FakePerson[]>,
   otherContacts: {} as Record<string, FakePerson[]>,
@@ -120,6 +167,14 @@ export const fake = {
   staleUpdates: 0,
   // Searches return nothing for a mailbox until an empty-query warm-up request has been sent, as Google's cache does.
   warmed: new Set<string>(),
+  // Tasks API state per mailbox address. An account with no lists gets one default list, "tl-default", when first used.
+  taskLists: {} as Record<string, FakeTaskList[]>,
+  // Tasks per mailbox address, then per list id.
+  tasks: {} as Record<string, Record<string, FakeTask[]>>,
+  // Mailboxes whose token lacks the tasks permission: every Tasks call answers 403 insufficientPermissions.
+  tasksDenied: new Set<string>(),
+  // Mailboxes whose Google project has the Tasks API switched off: every Tasks call answers 403 accessNotConfigured.
+  tasksApiDisabled: new Set<string>(),
   unauthorized: new Set<string>(),
   revoked: [] as string[],
   attachmentSize: 1200,
@@ -151,6 +206,10 @@ export const fake = {
     this.peopleApiDisabled.clear();
     this.staleUpdates = 0;
     this.warmed.clear();
+    this.taskLists = {};
+    this.tasks = {};
+    this.tasksDenied.clear();
+    this.tasksApiDisabled.clear();
     this.revoked = [];
     this.attachmentSize = 1200;
   },
@@ -226,6 +285,10 @@ const bumpEtag = (p: FakePerson) => {
 };
 
 let personCounter = 100;
+let taskCounter = 100;
+
+// The Tasks API keeps a due date as midnight UTC and drops any time of day.
+const asTaskDue = (v: unknown): string | null => (typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? `${v.slice(0, 10)}T00:00:00.000Z` : null);
 
 const handlers = [
   http.post("https://oauth.test/token", async ({ request }) => {
@@ -367,6 +430,136 @@ const handlers = [
         totalItems: all.length,
         ...(all.length > offset + size ? { nextPageToken: String(offset + size) } : {}),
       });
+    }
+    return apiError(404, `unhandled ${path}`, "NOT_FOUND");
+  }),
+  // The Tasks API. As with People, GOOGLE_API_BASE of https://gapi.test and the real host both answer here.
+  http.all(/^https:\/\/(?:gapi\.test|tasks\.googleapis\.com)\/tasks\/v1\/(.*)$/, async ({ request }) => {
+    const url = new URL(request.url);
+    const path = decodeURIComponent(url.pathname.replace("/tasks/v1/", ""));
+    const { auth, email } = mailboxFor(request as unknown as Request);
+    const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
+    const body = text ? JSON.parse(text) : undefined;
+    fake.calls.push({ method: request.method, path: path + url.search, body, auth: email, kind: "tasks" });
+    if (fake.unauthorized.has(email)) return apiError(401, "invalid credentials", "UNAUTHENTICATED");
+    if (fake.tasksApiDisabled.has(email)) return apiError(403, "Tasks API has not been used in this project before or it is disabled.", "PERMISSION_DENIED", "accessNotConfigured");
+    if (fake.tasksDenied.has(email)) return apiError(403, "Request had insufficient authentication scopes.", "PERMISSION_DENIED", "insufficientPermissions");
+    const lists = (fake.taskLists[email] ??= [{ id: "tl-default", title: "My Tasks", updated: "2026-11-01T00:00:00.000Z" }]);
+    const byList = (fake.tasks[email] ??= {});
+    const q = url.searchParams;
+    const notFound = () => apiError(404, "Not Found", "NOT_FOUND", "notFound");
+    const invalid = (message: string) => apiError(400, message, "INVALID_ARGUMENT", "invalid");
+    const listOf = (id: string) => (id === "@default" ? lists[0] : lists.find((l) => l.id === id));
+    const listJson = (l: FakeTaskList) => ({ kind: "tasks#taskList", id: l.id, title: l.title, updated: l.updated, selfLink: `https://www.googleapis.com/tasks/v1/users/@me/lists/${l.id}` });
+    const taskJson = (listId: string, t: FakeTask) => {
+      const { hidden: _h, ...rest } = t;
+      return { kind: "tasks#task", ...rest, ...(t.hidden ? { hidden: true } : {}), selfLink: `https://www.googleapis.com/tasks/v1/lists/${listId}/tasks/${t.id}`, position: "00000000000000000000" };
+    };
+    let m: RegExpExecArray | null;
+
+    if (path === "users/@me/lists" && request.method === "GET") {
+      const size = Math.min(100, Number(q.get("maxResults") || 20));
+      const offset = Number(q.get("pageToken") || 0);
+      return HttpResponse.json({ kind: "tasks#taskLists", items: lists.slice(offset, offset + size).map(listJson), ...(lists.length > offset + size ? { nextPageToken: String(offset + size) } : {}) });
+    }
+    if (path === "users/@me/lists" && request.method === "POST") {
+      if (typeof body?.title !== "string" || !body.title) return invalid("title is required.");
+      const l = { id: `tl-${++taskCounter}`, title: body.title, updated: "2026-12-01T00:00:00.000Z" };
+      lists.push(l);
+      return HttpResponse.json(listJson(l));
+    }
+    if ((m = /^users\/@me\/lists\/([^/]+)$/.exec(path))) {
+      const l = listOf(m[1]);
+      if (!l) return notFound();
+      if (request.method === "GET") return HttpResponse.json(listJson(l));
+      if (request.method === "PATCH") {
+        if (typeof body?.title !== "string" || !body.title) return invalid("title is required.");
+        l.title = body.title;
+        l.updated = "2026-12-01T00:00:00.000Z";
+        return HttpResponse.json(listJson(l));
+      }
+      if (request.method === "DELETE") {
+        if (l === lists[0]) return invalid("The default task list cannot be deleted.");
+        lists.splice(lists.indexOf(l), 1);
+        delete byList[l.id];
+        return HttpResponse.json({});
+      }
+    }
+    if ((m = /^lists\/([^/]+)\/tasks$/.exec(path))) {
+      const l = listOf(m[1]);
+      if (!l) return notFound();
+      const tasks = (byList[l.id] ??= []);
+      if (request.method === "GET") {
+        const showCompleted = q.get("showCompleted") !== "false";
+        const showHidden = q.get("showHidden") === "true";
+        const dueMin = q.get("dueMin");
+        const dueMax = q.get("dueMax");
+        for (const bound of [dueMin, dueMax]) if (bound && Number.isNaN(Date.parse(bound))) return invalid("Invalid due bound.");
+        const size = Math.min(100, Number(q.get("maxResults") || 20));
+        const offset = Number(q.get("pageToken") || 0);
+        const hits = tasks.filter((t) => {
+          if (t.status === "completed" && (!showCompleted || (t.hidden && !showHidden))) return false;
+          // Both bounds are inclusive here, and a task with no due date never passes a bound.
+          if (dueMin && !(t.due && Date.parse(t.due) >= Date.parse(dueMin))) return false;
+          if (dueMax && !(t.due && Date.parse(t.due) <= Date.parse(dueMax))) return false;
+          return true;
+        });
+        return HttpResponse.json({ kind: "tasks#tasks", items: hits.slice(offset, offset + size).map((t) => taskJson(l.id, t)), ...(hits.length > offset + size ? { nextPageToken: String(offset + size) } : {}) });
+      }
+      if (request.method === "POST") {
+        if (typeof body?.title !== "string" || !body.title) return invalid("title is required.");
+        const parent = q.get("parent");
+        if (parent && !tasks.some((t) => t.id === parent)) return invalid("Invalid parent task.");
+        const t = taskFixture({ id: `t${++taskCounter}`, title: body.title });
+        t.updated = "2026-12-01T00:00:00.000Z";
+        if (body.notes) t.notes = String(body.notes);
+        if (body.due !== undefined) {
+          const due = asTaskDue(body.due);
+          if (!due) return invalid("Invalid due date.");
+          t.due = due;
+        }
+        if (parent) t.parent = parent;
+        tasks.push(t);
+        return HttpResponse.json(taskJson(l.id, t));
+      }
+    }
+    if ((m = /^lists\/([^/]+)\/tasks\/([^/]+)$/.exec(path))) {
+      const l = listOf(m[1]);
+      const tasks = l ? (byList[l.id] ?? []) : [];
+      const t = tasks.find((x) => x.id === m![2]);
+      if (!l || !t) return notFound();
+      if (request.method === "GET") return HttpResponse.json(taskJson(l.id, t));
+      if (request.method === "DELETE") {
+        // Google removes a task's subtasks with it.
+        byList[l.id] = tasks.filter((x) => x.id !== t.id && x.parent !== t.id);
+        return HttpResponse.json({});
+      }
+      if (request.method === "PATCH") {
+        const sent = (body ?? {}) as Record<string, unknown>;
+        for (const [f, v] of Object.entries(sent)) {
+          if (!["title", "notes", "due", "status", "completed"].includes(f)) return invalid(`Cannot change ${f}.`);
+          if (v === null) {
+            if (f === "title" || f === "status") return invalid(`${f} cannot be cleared.`);
+            delete (t as any)[f];
+          } else if (f === "due") {
+            const due = asTaskDue(v);
+            if (!due) return invalid("Invalid due date.");
+            t.due = due;
+          } else if (f === "status") {
+            if (v !== "needsAction" && v !== "completed") return invalid("Invalid status.");
+            t.status = v;
+            if (v === "completed") t.completed = "2026-12-01T00:00:00.000Z";
+          } else if (f === "completed") {
+            t.completed = String(v);
+          } else {
+            (t as any)[f] = String(v);
+          }
+        }
+        // Google drops the completion date of a task that is open again.
+        if (t.status === "needsAction") delete t.completed;
+        t.updated = "2026-12-01T00:00:00.000Z";
+        return HttpResponse.json(taskJson(l.id, t));
+      }
     }
     return apiError(404, `unhandled ${path}`, "NOT_FOUND");
   }),

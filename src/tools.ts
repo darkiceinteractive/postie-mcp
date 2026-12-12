@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { CONTACT_TOOLS } from "./contacts-tools";
+import { TASK_TOOLS } from "./tasks-tools";
 import { fromB64, toB64 } from "./crypto";
 import type { GmailClient } from "./gmail";
 import type { GoogleApiClient } from "./google-api";
@@ -25,9 +26,9 @@ export const SCOPES = {
 export const BASE_SCOPES: string[] = [SCOPES.read, SCOPES.modify, SCOPES.compose];
 
 /** The tool groups. The owner switches them on or off per account. GROUPS gives the starting state. */
-export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts" | "contacts" | "contacts_edit" | "contacts_delete";
+export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts" | "contacts" | "contacts_edit" | "contacts_delete" | "tasks" | "tasks_edit" | "tasks_delete";
 
-/** `label` is shown on the account page. `defaultOn` is the starting switch: Send, Settings and Delete contacts start off. */
+/** `label` is shown on the account page. `defaultOn` is the starting switch: Send, Settings, Delete contacts and Delete tasks start off. */
 export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   read: { label: "Read", defaultOn: true },
   organise: { label: "Organise", defaultOn: true },
@@ -38,6 +39,9 @@ export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   contacts: { label: "Contacts", defaultOn: true },
   contacts_edit: { label: "Contact changes", defaultOn: true },
   contacts_delete: { label: "Delete contacts", defaultOn: false },
+  tasks: { label: "Tasks", defaultOn: true },
+  tasks_edit: { label: "Task changes", defaultOn: true },
+  tasks_delete: { label: "Delete tasks", defaultOn: false },
 };
 
 /** The most accounts one call with account "all" will run against. */
@@ -627,6 +631,9 @@ export const TOOLS: ToolDef[] = [
 
   // Contacts: rows in contacts-tools.ts.
   ...CONTACT_TOOLS,
+
+  // Tasks: rows in tasks-tools.ts.
+  ...TASK_TOOLS,
 ];
 
 export const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));

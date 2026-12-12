@@ -1,6 +1,6 @@
-// Authorised requests to Google APIs other than Gmail (People now; Calendar and Drive use the same file on their branches).
+// Authorised requests to Google APIs other than Gmail (People and Tasks now; Calendar and Drive use the same file on their branches).
 // GoogleApiClient is the counterpart of GmailClient in gmail.ts and shares its TokenCache, so one account has one access token
-// whichever API a tool calls. What to ask for is decided by the caller (google-contacts.ts). Whether a tool may run is decided in hub.ts.
+// whichever API a tool calls. What to ask for is decided by the caller (google-contacts.ts, google-tasks.ts). Whether a tool may run is decided in hub.ts.
 
 import type { Env } from "./env";
 import { type AccessToken, type TokenCache } from "./gmail";

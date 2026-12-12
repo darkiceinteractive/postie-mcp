@@ -4,6 +4,7 @@
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
 import { CONTACT_SCOPES } from "./contacts-tools";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
+import { TASK_SCOPES } from "./tasks-tools";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
 
 export interface ProviderInfo {
@@ -22,6 +23,7 @@ export interface ProviderInfo {
 const GOOGLE_IMPLIED: Record<string, string> = {
   [SCOPES.read]: SCOPES.modify,
   [CONTACT_SCOPES.google.read]: CONTACT_SCOPES.google.write,
+  [TASK_SCOPES.google.read]: TASK_SCOPES.google.write,
 };
 
 function hasGoogleScope(granted: string[], required: string): boolean {
@@ -54,7 +56,7 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   },
 };
 
-export type ServiceId = "settings" | "contacts";
+export type ServiceId = "settings" | "contacts" | "tasks";
 
 export interface ServiceInfo {
   label: string;
@@ -80,6 +82,11 @@ export const SERVICES: Record<ServiceId, ServiceInfo> = {
       google: [CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other],
       microsoft: [CONTACT_SCOPES.microsoft.write, CONTACT_SCOPES.microsoft.people],
     },
+  },
+  tasks: {
+    label: "Tasks",
+    description: "List, add, change and complete tasks and task lists. Needed for the Tasks switches.",
+    scopes: { google: [TASK_SCOPES.google.write], microsoft: [TASK_SCOPES.microsoft.write] },
   },
 };
 
