@@ -24,6 +24,7 @@ export interface Env {
   MICROSOFT_LOGIN_BASE?: string;
   GRAPH_API_BASE?: string;
   SUBREQUEST_BUDGET?: string | number;
+  DEMO_MODE?: string;
 }
 
 // The Workers Free plan allows 50 subrequests per request; stay under it by default, leaving

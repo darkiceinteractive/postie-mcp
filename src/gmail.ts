@@ -105,6 +105,10 @@ export class GmailClient {
     return (this.env.GMAIL_API_BASE || DEFAULT_GMAIL_BASE).replace(/\/$/, "");
   }
 
+  googleApiBase(fallback: string): string {
+    return (this.env.GOOGLE_API_BASE || fallback).replace(/\/$/, "");
+  }
+
   // `path` is relative to users/me. An array query value repeats its key. Errors throw GmailError.
   async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
     const url = new URL(`${this.base()}/gmail/v1/users/me/${path}`);

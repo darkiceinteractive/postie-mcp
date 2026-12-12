@@ -59,7 +59,7 @@ async function driveError(res: Response): Promise<ToolError> {
 // One refresh and one repeat on a 401, on the client's first Drive request only. Budgeted fan-out turns the repeat off.
 async function send(ctx: ToolCtx, method: string, path: string, opts: { query?: Query; headers?: Record<string, string>; body?: string | Uint8Array } = {}): Promise<Response> {
   const { tokens, retryOn401 } = authorisation(ctx);
-  const url = new URL(`${API}${path}`);
+  const url = new URL(`${ctx.gmail.googleApiBase(API)}${path}`);
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
   let rejected: AccessToken | undefined;
   for (let attempt = 0; ; attempt++) {

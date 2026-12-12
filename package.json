@@ -30,6 +30,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "demo": "node scripts/demo.mjs",
+    "health": "node scripts/health.mjs",
     "typecheck": "tsc --noEmit",
     "build:css": "tailwindcss -i ui/app.css -o public/style.css --minify",
     "build:skills": "sh scripts/pack-skills.sh",

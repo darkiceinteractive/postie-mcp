@@ -538,7 +538,7 @@ const handlers = [
     }
     return HttpResponse.json({ error: { message: `unhandled ${request.method} ${path}` } }, { status: 405 });
   }),
-  http.all(/^https:\/\/www\.googleapis\.com\/(?:upload\/)?drive\/v3\/(.*)$/, async ({ request }) => {
+  http.all(/^https:\/\/(?:www\.googleapis\.com|gapi\.test)\/(?:upload\/)?drive\/v3\/(.*)$/, async ({ request }) => {
     const url = new URL(request.url);
     const upload = url.pathname.startsWith("/upload/");
     const path = url.pathname.replace(/^(\/upload)?\/drive\/v3\//, "");
@@ -942,14 +942,17 @@ export function registerGoogleArea(...routes: typeof handlers) {
 }
 
 let installed = false;
+export async function fakeResponse(req: Request) {
+  const res = await getResponse(handlers, req);
+  if (!res) throw new Error(`Unmocked request: ${req.method} ${req.url}`);
+  return res;
+}
 export function installFake() {
   if (installed) return;
   installed = true;
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
-    const res = await getResponse(handlers, req);
-    if (!res) throw new Error(`Unmocked request: ${req.method} ${req.url}`);
-    return res;
+    return fakeResponse(req);
   };
 }
 

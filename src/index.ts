@@ -5,7 +5,11 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { handleApi } from "./api";
 import { handleAuthorize, handleLoginCallback, handleUiLogin, logout } from "./authorize";
 import type { Env } from "./env";
-import { publicOrigin } from "./env";
+import { hubStub, publicOrigin } from "./env";
+import { AREAS } from "./areas";
+import { GROUPS } from "./tools";
+import type { Group } from "./tools";
+import { startSession } from "./session";
 import { handleGoogleCallback, handleGoogleStart } from "./google-link";
 import { handleMicrosoftCallback, handleMicrosoftStart } from "./microsoft-link";
 import { mcpApiHandler } from "./mcp";
@@ -76,6 +80,41 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const live = await resolveEnv(env);
+    if (live.DEMO_MODE === "1") {
+      const url = new URL(request.url);
+      const allowed = url.protocol === "http:" && LOOPBACK.has(url.hostname) && url.port === "8791" &&
+        (!live.PUBLIC_URL || live.PUBLIC_URL === "http://127.0.0.1:8791") &&
+        live.GOOGLE_CLIENT_ID === "test-client.apps.googleusercontent.com" &&
+        live.MICROSOFT_CLIENT_ID === "11111111-2222-3333-4444-555555555555" &&
+        live.OWNER_EMAILS === "owner@example.test" &&
+        [[live.GMAIL_API_BASE, "gmail"], [live.GOOGLE_API_BASE, "gapi"], [live.GOOGLE_OAUTH_BASE, "oauth"],
+          [live.MICROSOFT_LOGIN_BASE, "mslogin"], [live.GRAPH_API_BASE, "graph"], [live.GOOGLE_AUTH_URL, "auth"]]
+          .every(([value, path]) => value === `http://127.0.0.1:8792/${path}`);
+      if (!allowed) return new Response("Demo requires local fake configuration", { status: 403 });
+      if (url.pathname === "/__demo/setup" && request.method === "POST") {
+        const hub = hubStub(live);
+        for (const provider of ["google", "microsoft"] as const) {
+          const email = `${provider}@example.test`;
+          const sub = `demo-${provider}`;
+          const scopes = [...new Set(AREAS.flatMap((area) => [...area.scopes[provider], ...Object.values(area.services ?? {}).flatMap((service) => service.scopes[provider])]))];
+          await hub.upsertAccount({ sub, email, provider, scopes, refreshToken: `${provider === "google" ? "rt" : "msrt"}-${email}` });
+          for (const group of Object.keys(GROUPS)) await hub.setSwitch(sub, { group: group as Group }, true);
+        }
+        return new Response("Demo ready");
+      }
+      if (url.pathname === "/mcp") {
+        const demoCtx = { waitUntil: ctx.waitUntil.bind(ctx), passThroughOnException: ctx.passThroughOnException.bind(ctx), props: { email: "owner@example.test" } } as unknown as ExecutionContext;
+        return mcpApiHandler.fetch!(request as Parameters<NonNullable<typeof mcpApiHandler.fetch>>[0], live, demoCtx);
+      }
+      if (url.pathname === "/api/setup" && request.method === "GET") return handleApi(request, live);
+      if (url.pathname === "/api/state" || url.pathname.startsWith("/api/accounts/")) {
+        const headers = new Headers(request.headers);
+        headers.set("cookie", (await startSession(live, "owner@example.test")).split(";")[0]);
+        return handleApi(new Request(request, { headers }), live);
+      }
+      if (url.pathname.startsWith("/api/") || url.pathname === "/login" || url.pathname.startsWith("/oauth/") || url.pathname.endsWith("/start")) return new Response("Unavailable in demo", { status: 404 });
+      return defaultHandler.fetch!(request as Parameters<NonNullable<typeof defaultHandler.fetch>>[0], live, ctx);
+    }
     const origin = publicOrigin(live, request);
     // The OAuth provider refuses a plain http origin anywhere but loopback, and cookies need https.
     const here = new URL(origin);
