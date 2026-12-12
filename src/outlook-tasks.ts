@@ -93,6 +93,40 @@ function dueParts(d: GDateTime | undefined): { due: string | null; time: string 
   return { due: m[1], time: m[2] === "00:00" ? null : m[2] };
 }
 
+const ZONES: Record<string, string> = { "E. Australia Standard Time": "Australia/Brisbane", "AUS Eastern Standard Time": "Australia/Sydney", "UTC": "UTC" };
+const zoneName = (name: string) => ZONES[name] ?? name;
+
+function localStamp(d: GDateTime | undefined, target: string | undefined, notes: Set<string>, dateOnly = false): GDateTime | undefined {
+  if (!d?.dateTime) return d;
+  const source = d.timeZone;
+  if (dateOnly && source === "UTC" && /T00:00(?::00(?:\.0+)?)?$/.test(d.dateTime)) return d;
+  if (source && target && source === target) return d;
+  try {
+    if (!source || !target) throw new Error();
+    const parts = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?/.exec(d.dateTime);
+    if (!parts) throw new Error();
+    const desired = Date.UTC(+parts[1], +parts[2] - 1, +parts[3], +parts[4], +parts[5], +(parts[6] ?? 0));
+    const format = (zone: string, instant: number) => {
+      const values = new Intl.DateTimeFormat("en-GB", { timeZone: zoneName(zone), year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(instant);
+      const get = (type: string) => Number(values.find((v) => v.type === type)?.value);
+      return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+    };
+    let instant = desired;
+    for (let i = 0; i < 3; i++) instant += desired - format(source, instant);
+    const local = new Date(format(target, instant)).toISOString().slice(0, 19);
+    return { dateTime: local, timeZone: target };
+  } catch {
+    notes.add("Some task times are shown as returned because their time zone could not be interpreted.");
+    return d;
+  }
+}
+
+function localTask(task: GTask, zone: string | undefined, notes: Set<string>): GTask {
+  return { ...task, dueDateTime: localStamp(task.dueDateTime, zone, notes, true), reminderDateTime: localStamp(task.reminderDateTime, zone, notes) };
+}
+
+const needsZone = (t: GTask) => !!(t.reminderDateTime?.dateTime && t.isReminderOn) || !!(t.dueDateTime?.dateTime && !/T00:00(?::00(?:\.0+)?)?$/.test(t.dueDateTime.dateTime));
+
 function recurrenceOf(r: GRecurrence | null | undefined): string | null {
   const p = r?.pattern;
   if (!p?.type) return null;
@@ -156,9 +190,18 @@ const toList = (g: GList): TaskList => ({ id: g.id, name: g.displayName ?? "", d
 
 const taskPath = (listId: string, taskId?: string) => `todo/lists/${enc(listId)}/tasks${taskId ? `/${enc(taskId)}` : ""}`;
 
-async function allLists(g: GraphClient): Promise<TaskList[]> {
-  const res = await g.request<Page<GList>>("GET", "todo/lists", { query: { $select: LIST_FIELDS, $top: PAGE } });
-  return (res.value ?? []).map(toList);
+async function allLists(g: GraphClient, maxPages = 5): Promise<TaskList[]> {
+  const lists: TaskList[] = [];
+  let path = `todo/lists?$select=${LIST_FIELDS}&$top=${PAGE}`;
+  for (let page = 0; page < maxPages; page++) {
+    const res = await g.request<Page<GList>>("GET", path);
+    lists.push(...(res.value ?? []).map(toList));
+    if (!res["@odata.nextLink"]) break;
+    const next = new URL(res["@odata.nextLink"]);
+    if (next.pathname !== "/v1.0/me/todo/lists") throw new ToolError("Microsoft returned an invalid task list page.");
+    path = `${next.pathname.slice("/v1.0/me/".length)}${next.search}`;
+  }
+  return lists;
 }
 
 async function oneList(g: GraphClient, id: string): Promise<TaskList> {
@@ -180,6 +223,11 @@ async function zoneOf(g: GraphClient): Promise<string> {
   throw new ToolError("Could not read this account's time zone, so no time was set. Give a date only, or try again.");
 }
 
+async function readZone(g: GraphClient, tasks: GTask[], budgeted = false): Promise<string | undefined> {
+  if (!tasks.some(needsZone) || budgeted) return undefined;
+  try { return await zoneOf(g); } catch (e) { if (e instanceof ToolError) return undefined; throw e; }
+}
+
 const dueStamp = (date: string, time: string | null, zone: string) => ({ dateTime: `${date}T${time ?? "00:00"}:00`, timeZone: zone });
 const reminderStamp = (at: string, zone: string) => ({ dateTime: `${at}:00`, timeZone: zone });
 
@@ -191,8 +239,7 @@ export async function listTaskLists(ctx: ToolCtx, _a: ListTaskListsArgs): Promis
 
 export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksResult> {
   const g = graph(ctx);
-  const lists = await allLists(g);
-  const list = a.list ? lists.find((l) => l.id === a.list) : lists.find((l) => l.default);
+  const list = a.list ? await oneList(g, a.list) : (await allLists(g, a.pages === undefined ? 5 : 1)).find((l) => l.default);
   if (!list) throw new ToolError(a.list ? "No such task list in this account." : "This account has no default task list; give a list id from list_task_lists.");
 
   const narrowed = !!(a.due_before || a.due_after || a.text);
@@ -203,8 +250,11 @@ export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksRe
     }),
   );
 
+  const notes = new Set<string>();
+  const raw = res.value ?? [];
+  const zone = await readZone(g, raw, a.pages !== undefined);
   const text = a.text?.toLowerCase();
-  const kept = (res.value ?? []).filter((t) => {
+  const kept = raw.map((t) => localTask(t, zone, notes)).filter((t) => {
     const { due } = dueParts(t.dueDateTime);
     if ((a.due_before || a.due_after) && !due) return false;
     if (a.due_before && !(due! < a.due_before)) return false;
@@ -215,13 +265,15 @@ export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksRe
   // Soonest due first, tasks with no date last.
   kept.sort((x, y) => (dueParts(x.dueDateTime).due ?? "9999-99-99").localeCompare(dueParts(y.dueDateTime).due ?? "9999-99-99"));
   const tasks = kept.slice(0, a.max_results).map((t) => toTask(ctx.alias, list, t));
-  return { account: ctx.alias, tasks, ...(res["@odata.nextLink"] || kept.length > a.max_results ? { more: true } : {}) };
+  return { account: ctx.alias, tasks, ...(res["@odata.nextLink"] || kept.length > a.max_results ? { more: true } : {}), ...(notes.size ? { note: [...notes].join(" ") } : {}) };
 }
 
 export async function getTask(ctx: ToolCtx, a: GetTaskArgs): Promise<TaskResult> {
   const g = graph(ctx);
   const [task, list] = await Promise.all([readTask(g, a.list_id, a.task_id), oneList(g, a.list_id)]);
-  return { account: ctx.alias, task: toTask(ctx.alias, list, task) };
+  const notes = new Set<string>();
+  const local = localTask(task, await readZone(g, [task]), notes);
+  return { account: ctx.alias, task: toTask(ctx.alias, list, local), ...(notes.size ? { note: [...notes].join(" ") } : {}) };
 }
 
 // ---- writing
@@ -242,13 +294,12 @@ async function messageLink(g: GraphClient, id: string): Promise<{ resource?: Rec
 
 export async function createTask(ctx: ToolCtx, a: CreateTaskArgs): Promise<TaskResult> {
   const g = graph(ctx);
-  const lists = await allLists(g);
-  const list = a.list ? lists.find((l) => l.id === a.list) : lists.find((l) => l.default);
+  const list = a.list ? await oneList(g, a.list) : (await allLists(g)).find((l) => l.default);
   if (!list) throw new ToolError(a.list ? "No such task list in this account." : "This account has no default task list; give a list id from list_task_lists.");
 
   const notes: string[] = [];
   if (a.parent_id) notes.push("parent_id was ignored: Microsoft To Do has no subtasks.");
-  const link = a.link_message_id ? await messageLink(g, a.link_message_id) : {};
+  const link = a.link_message_id ? (ctx.canReadMail ? await messageLink(g, a.link_message_id) : { note: "The link was not added because reading mail is off for this account." }) : {};
   if (link.note) notes.push(link.note);
 
   const zone = a.due_time || a.reminder ? await zoneOf(g) : "UTC";
@@ -260,7 +311,10 @@ export async function createTask(ctx: ToolCtx, a: CreateTaskArgs): Promise<TaskR
   if (link.resource) body.linkedResources = [link.resource];
 
   const made = await found(g.request<GTask>("POST", taskPath(list.id), { body, textBody: true }));
-  return { account: ctx.alias, task: toTask(ctx.alias, list, made, link.resource?.webUrl ?? null), ...(notes.length ? { note: notes.join(" ") } : {}) };
+  const timeNotes = new Set<string>();
+  const local = localTask(made, zone, timeNotes);
+  notes.push(...timeNotes);
+  return { account: ctx.alias, task: toTask(ctx.alias, list, local, link.resource?.webUrl ?? null), ...(notes.length ? { note: notes.join(" ") } : {}) };
 }
 
 export async function updateTask(ctx: ToolCtx, a: UpdateTaskArgs): Promise<TaskResult> {
@@ -277,8 +331,10 @@ export async function updateTask(ctx: ToolCtx, a: UpdateTaskArgs): Promise<TaskR
     else {
       // A new date alone keeps the time the task already has.
       const now = await readTask(g, a.list_id, a.task_id);
-      const kept = dueParts(now.dueDateTime).time;
-      body.dueDateTime = kept ? dueStamp(a.due, kept, now.dueDateTime?.timeZone || "UTC") : dueStamp(a.due, null, "UTC");
+      const currentZone = await readZone(g, [now]);
+      const local = localTask(now, currentZone, new Set());
+      const kept = dueParts(local.dueDateTime).time;
+      body.dueDateTime = kept ? dueStamp(a.due, kept, currentZone || now.dueDateTime?.timeZone || "UTC") : dueStamp(a.due, null, "UTC");
     }
   }
   if (a.reminder === "") body.isReminderOn = false;
@@ -286,14 +342,18 @@ export async function updateTask(ctx: ToolCtx, a: UpdateTaskArgs): Promise<TaskR
 
   await found(g.request("PATCH", taskPath(a.list_id, a.task_id), { body }));
   const [task, list] = await Promise.all([readTask(g, a.list_id, a.task_id), oneList(g, a.list_id)]);
-  return { account: ctx.alias, task: toTask(ctx.alias, list, task) };
+  const notes = new Set<string>();
+  const local = localTask(task, await readZone(g, [task]), notes);
+  return { account: ctx.alias, task: toTask(ctx.alias, list, local), ...(notes.size ? { note: [...notes].join(" ") } : {}) };
 }
 
 export async function completeTask(ctx: ToolCtx, a: CompleteTaskArgs): Promise<TaskResult> {
   const g = graph(ctx);
   await found(g.request("PATCH", taskPath(a.list_id, a.task_id), { body: { status: a.done ? "completed" : "notStarted" } }));
   const [task, list] = await Promise.all([readTask(g, a.list_id, a.task_id), oneList(g, a.list_id)]);
-  return { account: ctx.alias, task: toTask(ctx.alias, list, task) };
+  const notes = new Set<string>();
+  const local = localTask(task, await readZone(g, [task]), notes);
+  return { account: ctx.alias, task: toTask(ctx.alias, list, local), ...(notes.size ? { note: [...notes].join(" ") } : {}) };
 }
 
 export async function deleteTask(ctx: ToolCtx, a: DeleteTaskArgs): Promise<TaskDeleteResult> {

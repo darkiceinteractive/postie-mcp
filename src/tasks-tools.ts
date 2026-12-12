@@ -59,7 +59,7 @@ export interface TaskList {
 
 // `note` says what the provider did not keep, such as a due time on Google.
 export type TaskListsResult = { account: string; lists: TaskList[] };
-export type TasksResult = { account: string; tasks: Task[]; more?: boolean };
+export type TasksResult = { account: string; tasks: Task[]; more?: boolean; note?: string };
 export type TaskResult = { account: string; task: Task; note?: string };
 export type TaskDeleteResult = { account: string; list_id: string; task_id: string; deleted: true };
 export type TaskListResult = { account: string; list: TaskList };

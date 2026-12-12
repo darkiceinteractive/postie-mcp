@@ -296,7 +296,11 @@ function todoRoute(request: Request, url: URL, path: string, mailbox: string, bo
       lists.push(l);
       return HttpResponse.json(l, { status: 201 });
     }
-    return page(lists, url);
+    const top = Number(url.searchParams.get("$top") ?? 10);
+    const skip = Number(url.searchParams.get("$skip") ?? 0);
+    const next = new URL(url);
+    next.searchParams.set("$skip", String(skip + top));
+    return HttpResponse.json({ value: lists.slice(skip, skip + top), ...(skip + top < lists.length ? { "@odata.nextLink": next.toString() } : {}) });
   }
   if ((m = /^todo\/lists\/([^/]+)$/.exec(path))) {
     const l = lists.find((x) => x.id === decodeURIComponent(m![1]));

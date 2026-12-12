@@ -212,6 +212,106 @@ describe("list_tasks", () => {
 });
 
 describe("changes", () => {
+  it("reads UTC Microsoft task times in the mailbox zone", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.timeZones["pat@contoso.test"] = "E. Australia Standard Time";
+    msFake.todoTasks["pat@contoso.test"] = [msTask("tk-1", { dueDateTime: { dateTime: "2026-12-19T23:30:00.0000000", timeZone: "UTC" }, isReminderOn: true, reminderDateTime: { dateTime: "2026-12-19T22:00:00.0000000", timeZone: "UTC" } })];
+    const result = await call("get_task", { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" });
+    expect(result.json.task).toMatchObject({ due: "2026-12-20", due_time: "09:30", reminder: "2026-12-20T08:00" });
+    msFake.timeZones["pat@contoso.test"] = "Unrecognised zone";
+    const unknown = await call("get_task", { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" });
+    expect(unknown.json.note).toMatch(/time zone could not be interpreted/);
+    expect(unknown.json.task.due_time).toBe("23:30");
+  });
+
+  it("updates and clears Microsoft task dates, times, reminders and notes", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.timeZones["pat@contoso.test"] = "E. Australia Standard Time";
+    msFake.todoTasks["pat@contoso.test"] = [msTask("tk-1", { body: { content: "Notes", contentType: "text" } })];
+    const args = { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" };
+    const set = await call("update_task", { ...args, due: "2026-12-20", due_time: "09:30", reminder: "2026-12-20T08:00" });
+    expect(set.json.task).toMatchObject({ due: "2026-12-20", due_time: "09:30", reminder: "2026-12-20T08:00" });
+    const date = await call("update_task", { ...args, due: "2026-12-21" });
+    expect(date.json.task).toMatchObject({ due: "2026-12-21", due_time: "09:30" });
+    const clear = await call("update_task", { ...args, due: "", notes: "", reminder: "" });
+    expect(clear.json.task).toMatchObject({ due: null, due_time: null, notes: null, reminder: null });
+    msFake.settingsDenied.add("pat@contoso.test");
+    expect((await call("update_task", { ...args, due: "2026-12-22", due_time: "09:00" })).text).toMatch(/Could not read this account's time zone/);
+  });
+  it("manages lists for both providers and identifies the Google default", async () => {
+    await seed("a@example.test", { scopes: G_TASKS });
+    await seedMs("pat@contoso.test");
+    fake.taskLists["a@example.test"] = GOOGLE_LISTS.map((l) => ({ ...l }));
+    const lists = await call("list_task_lists", { account: "a" });
+    expect(lists.json.lists).toEqual([expect.objectContaining({ id: "tl-default", default: true }), expect.objectContaining({ id: "tl-work", default: false })]);
+    for (const account of ["a", "pat"]) {
+      const created = await call("create_task_list", { account, name: "Projects" });
+      expect(created.ok).toBe(true);
+      const renamed = await call("rename_task_list", { account, list_id: created.json.list.id, name: "Home" });
+      expect(renamed.json.list.name).toBe("Home");
+    }
+  });
+
+  it("handles Google dropped updates, hidden completed tasks, and parent tasks", async () => {
+    await seed("a@example.test", { scopes: G_TASKS });
+    fake.tasks["a@example.test"] = { "tl-default": [taskFixture({ id: "t1", title: "Parent" }), taskFixture({ id: "t2", title: "Done", done: true, hidden: true })] };
+    const dropped = await call("update_task", { account: "a", list_id: "tl-default", task_id: "t1", importance: "high" });
+    expect(dropped.json.note).toContain("Nothing was changed");
+    expect(taskCalls("a@example.test").some((c) => c.method === "PATCH")).toBe(false);
+    const done = await call("list_tasks", { account: "a", status: "done" });
+    expect(done.json.tasks.map((t: any) => t.id)).toContain("t2");
+    const child = await call("create_task", { account: "a", title: "Child", parent_id: "t1" });
+    expect(child.json.task.parent_id).toBe("t1");
+    await call("update_task", { account: "a", list_id: "tl-default", task_id: "t1", notes: "Some notes", due: "2026-12-20" });
+    const cleared = await call("update_task", { account: "a", list_id: "tl-default", task_id: "t1", notes: "", due: "" });
+    expect(cleared.json.task).toMatchObject({ notes: null, due: null });
+  });
+
+  it("explains Google Tasks API and permission failures", async () => {
+    await seed("a@example.test", { scopes: G_TASKS });
+    fake.tasksApiDisabled.add("a@example.test");
+    expect((await call("list_task_lists", { account: "a" })).text).toMatch(/Tasks API is not enabled/);
+    fake.tasksApiDisabled.clear();
+    fake.tasksDenied.add("a@example.test");
+    expect((await call("list_task_lists", { account: "a" })).text).toMatch(/has not granted the tasks permission/);
+  });
+
+  it("allows task reads while task changes are switched off", async () => {
+    for (const account of [await seed("a@example.test", { scopes: G_TASKS }), await seedMs("pat@contoso.test")]) {
+      await stub().setSwitch(account.sub, { group: "tasks_edit" }, false);
+      expect((await call("list_tasks", { account: account.alias })).ok).toBe(true);
+      expect((await call("create_task", { account: account.alias, title: "New" })).text).toMatch(/switched off/);
+    }
+  });
+  it("does not read a Microsoft message when mail reading is switched off or missing", async () => {
+    const ms = await seedMs("pat@contoso.test");
+    await stub().setSwitch(ms.sub, { group: "read" }, false);
+    const off = await call("create_task", { account: "pat", title: "Follow up", link_message_id: "m1" });
+    expect(off.ok).toBe(true);
+    expect(off.json.task.link).toBeNull();
+    expect(off.json.note).toMatch(/reading mail is off/);
+    expect(msFake.calls.some((c) => c.path.startsWith("messages/"))).toBe(false);
+    await stub().setSwitch(ms.sub, { group: "read" }, true);
+    msFake.mailboxes["pat@contoso.test"] = [msMessage({ id: "m1", conv: "c1", from: "ada@example.test", to: "pat@contoso.test", subject: "Follow up", body: "Hello" })];
+    const on = await call("create_task", { account: "pat", title: "Follow up", link_message_id: "m1" });
+    expect(on.json.task.link).toMatch(/^https:\/\/outlook\.example\.test\//);
+
+    await seedMs("no-mail@contoso.test", [M.write]);
+    const missing = await call("create_task", { account: "no-mail", title: "Follow up", link_message_id: "m1" });
+    expect(missing.ok).toBe(true);
+    expect(missing.json.note).toMatch(/reading mail is off/);
+    expect(msFake.calls.some((c) => c.mailbox === "no-mail@contoso.test" && c.path.startsWith("messages/"))).toBe(false);
+  });
+
+  it("pages Microsoft lists and reads a named list directly", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.todoLists["pat@contoso.test"] = Array.from({ length: 150 }, (_, n) => ({ id: `list-${n}`, displayName: `List ${n}`, wellknownListName: n === 149 ? "defaultList" : "none" }));
+    const lists = await call("list_task_lists", { account: "pat" });
+    expect(lists.json.lists).toHaveLength(150);
+    expect(lists.json.lists[149]).toMatchObject({ id: "list-149", default: true });
+    expect((await call("list_tasks", { account: "pat", list: "list-140" })).ok).toBe(true);
+    expect((await call("list_tasks", { account: "pat" })).ok).toBe(true);
+  });
   it("Google: create keeps the date, drops the due time and the email link, and says so", async () => {
     await seed("a@example.test", { scopes: G_TASKS });
     const r = await call("create_task", { account: "a", title: "Call the bank", due: "2026-12-20", due_time: "09:30", link_message_id: "m1" });

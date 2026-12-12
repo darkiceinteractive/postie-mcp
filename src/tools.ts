@@ -73,6 +73,7 @@ export interface ToolCtx {
   email: string;
   accounts: AccountSummary[];
   baseUrl: string;
+  canReadMail: boolean;
   // Whether the account granted a scope, so a handler can skip an optional part instead of failing. Gating stays in hub.ts.
   hasScope(scope: string): boolean;
 }
