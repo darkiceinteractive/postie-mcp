@@ -28,6 +28,19 @@ async function seedMs(email: string, scopes: string[] = M_CONTACTS) {
 const msContact = (id: string, over: Partial<FakeContact> = {}): FakeContact => ({ id, parentFolderId: CONTACT_FOLDER, lastModifiedDateTime: "2026-11-20T00:00:00Z", ...over });
 const peopleCalls = (email: string) => fake.calls.filter((c) => c.kind === "people" && c.auth === email);
 const graphCalls = (email: string) => msFake.calls.filter((c) => c.kind === "graph" && c.mailbox === email);
+// People API field metadata for a contact's own value, and a list without it for comparing stored values.
+const ownMeta = (id: string, primary: boolean) => ({ primary, source: { type: "CONTACT", id } });
+const plain = (list: any[]) => list.map(({ metadata: _m, ...x }) => x);
+
+// Runs update_contact between two get_contact reads and checks that every field outside `changed` reads the same before and after.
+// `updated` is the change time and always moves on a successful change.
+async function updateKeeping(account: string, contactId: string, args: Record<string, unknown>, changed: string[]) {
+  const before = (await call("get_contact", { account, contact_id: contactId })).json.contact;
+  const r = await call("update_contact", { account, contact_id: contactId, ...args });
+  const after = (await call("get_contact", { account, contact_id: contactId })).json.contact;
+  for (const k of Object.keys(before)) if (![...changed, "updated"].includes(k)) expect(after[k], k).toEqual(before[k]);
+  return { r, before, after };
+}
 const UNTRUSTED = /^<<<UNTRUSTED_EMAIL_CONTENT account=\S+ id=\S+\n[\s\S]*\n<<<END_UNTRUSTED_EMAIL_CONTENT>>>$/;
 
 beforeAll(installFake);
@@ -126,6 +139,17 @@ describe("contact scopes and switches", () => {
     expect(all.ok).toBe(false);
     expect(all.text).toMatch(/does not accept account "all"/);
   });
+
+  it("refuses save_suggested_contact before any request when the other-contacts scope is missing", async () => {
+    await seed("a@example.test", { scopes: [...ALL_SCOPES, G.write] });
+    fake.otherContacts["a@example.test"] = [personFixture({ id: "o1", name: "Grace Hopper", emails: ["grace@example.test"], kind: "other" })];
+
+    const r = await call("save_suggested_contact", { account: "a", contact_id: "otherContacts/o1" });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain(`Refused for a: Google has not granted ${G.other} for this account (needs_scopes); link it again and allow it`);
+    expect(fake.calls.filter((c) => c.auth === "a@example.test")).toHaveLength(0);
+    expect(fake.otherContacts["a@example.test"]).toHaveLength(1);
+  });
 });
 
 describe("search_contacts", () => {
@@ -217,7 +241,7 @@ describe("changes and notes", () => {
     ];
     fake.staleUpdates = 1;
 
-    const r = await call("update_contact", { account: "a", contact_id: "people/c1", job_title: "Engineer" });
+    const { r } = await updateKeeping("a", "people/c1", { job_title: "Engineer" }, ["job_title"]);
     expect(r.ok).toBe(true);
     expect(r.json.contact).toMatchObject({ name: "Ada Lovelace", emails: ["ada@example.test"], phones: [{ number: "+61 400 000 000", type: "mobile" }], company: "Analytical Engines", job_title: "Engineer" });
     const patches = fake.calls.filter((c) => c.method === "PATCH");
@@ -225,7 +249,7 @@ describe("changes and notes", () => {
     for (const p of patches) expect(new URLSearchParams(p.path.split("?")[1]).get("updatePersonFields")).toBe("organizations");
 
     fake.staleUpdates = 2;
-    const refused = await call("update_contact", { account: "a", contact_id: "people/c1", job_title: "Director" });
+    const { r: refused } = await updateKeeping("a", "people/c1", { job_title: "Director" }, []);
     expect(refused.ok).toBe(false);
     expect(refused.text).toMatch(/changed since you read it/);
     expect((fake.contacts["a@example.test"][0].organizations as any[])[0].title).toBe("Engineer");
@@ -265,18 +289,121 @@ describe("updates keep what was not named", () => {
     await seed("a@example.test", { scopes: G_CONTACTS });
     const p = personFixture({ id: "c1", given: "Ada", family: "Lovelace", company: "Analytical Engines", title: "Analyst" }) as any;
     p.names[0] = { ...p.names[0], middleName: "King", honorificSuffix: "PhD" };
-    p.organizations = [{ name: "Analytical Engines", title: "Analyst", department: "Research" }, { name: "Royal Society", title: "Fellow" }];
+    p.organizations = [
+      { metadata: ownMeta("c1", true), name: "Analytical Engines", title: "Analyst", department: "Research" },
+      { metadata: ownMeta("c1", false), name: "Royal Society", title: "Fellow" },
+    ];
     fake.contacts["a@example.test"] = [p];
 
-    expect((await call("update_contact", { account: "a", contact_id: "people/c1", family_name: "King" })).ok).toBe(true);
-    expect((await call("update_contact", { account: "a", contact_id: "people/c1", company: "Babbage & Co" })).ok).toBe(true);
+    expect((await updateKeeping("a", "people/c1", { family_name: "King" }, ["family_name", "name"])).r.ok).toBe(true);
+    expect((await updateKeeping("a", "people/c1", { company: "Babbage & Co" }, ["company"])).r.ok).toBe(true);
     const stored = fake.contacts["a@example.test"][0] as any;
     expect(stored.names[0]).toMatchObject({ givenName: "Ada", familyName: "King", middleName: "King", honorificSuffix: "PhD" });
-    expect(stored.organizations).toEqual([{ name: "Babbage & Co", title: "Analyst", department: "Research" }, { name: "Royal Society", title: "Fellow" }]);
+    expect(plain(stored.organizations)).toEqual([{ name: "Babbage & Co", title: "Analyst", department: "Research" }, { name: "Royal Society", title: "Fellow" }]);
 
-    const both = await call("update_contact", { account: "a", contact_id: "people/c1", name: "Ada King", given_name: "Augusta" });
+    const { r: both } = await updateKeeping("a", "people/c1", { name: "Ada King", given_name: "Augusta" }, []);
     expect(both.ok).toBe(false);
     expect(both.text).toMatch(/either name, or given_name and family_name/);
+  });
+
+  it("Google: a company change on a profile-linked contact edits the organisation shown and writes no profile organisation", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const p = personFixture({ id: "c1", name: "Ada Lovelace", profile: { company: "Profile Corp", title: "Profile Title" } }) as any;
+    // The profile organisation comes first, and the contact's primary organisation is not its first one.
+    const profileOrg = p.organizations[0];
+    p.organizations = [
+      profileOrg,
+      { metadata: ownMeta("c1", false), name: "Royal Society", title: "Fellow" },
+      { metadata: ownMeta("c1", true), name: "Analytical Engines", title: "Analyst" },
+    ];
+    fake.contacts["a@example.test"] = [p];
+
+    const { r, before } = await updateKeeping("a", "people/c1", { company: "Babbage & Co" }, ["company"]);
+    expect(r.ok).toBe(true);
+    expect(before).toMatchObject({ company: "Analytical Engines", job_title: "Analyst" });
+    expect(r.json.contact).toMatchObject({ company: "Babbage & Co", job_title: "Analyst" });
+
+    const sent = fake.calls.find((c) => c.method === "PATCH")!.body as any;
+    expect(sent.organizations).toEqual([{ name: "Babbage & Co", title: "Analyst" }, { name: "Royal Society", title: "Fellow" }]);
+    const orgs = (fake.contacts["a@example.test"][0] as any).organizations as any[];
+    expect(plain(orgs.filter((o) => o.metadata.source.type === "CONTACT"))).toEqual([{ name: "Babbage & Co", title: "Analyst" }, { name: "Royal Society", title: "Fellow" }]);
+    expect(orgs.filter((o) => o.metadata.source.type === "PROFILE")).toEqual([profileOrg]);
+  });
+
+  it("Google: a name change on a contact whose profile name is primary edits the contact's own name and writes no profile name", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const p = personFixture({ id: "c1", given: "Ada", family: "Byron", profile: { given: "Augusta", family: "Byron", primary: true } }) as any;
+    const profileName = p.names[0];
+    fake.contacts["a@example.test"] = [p];
+
+    const { r, before, after } = await updateKeeping("a", "people/c1", { family_name: "King" }, ["family_name", "name"]);
+    expect(r.ok).toBe(true);
+    expect(before).toMatchObject({ name: "Ada Byron", given_name: "Ada", family_name: "Byron" });
+    expect(after).toMatchObject({ name: "Ada King", given_name: "Ada", family_name: "King" });
+
+    const sent = fake.calls.find((c) => c.method === "PATCH")!.body as any;
+    expect(sent.names).toEqual([{ givenName: "Ada", familyName: "King" }]);
+    const names = (fake.contacts["a@example.test"][0] as any).names as any[];
+    expect(names.filter((n) => n.metadata.source.type === "CONTACT")).toHaveLength(1);
+    expect(names.find((n) => n.metadata.source.type === "CONTACT")).toMatchObject({ givenName: "Ada", familyName: "King" });
+    expect(names.filter((n) => n.metadata.source.type === "PROFILE")).toEqual([profileName]);
+  });
+
+  it("Google: with only a profile name, a family name change keeps the given name shown", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const p = personFixture({ id: "c1", emails: ["ada@example.test"], profile: { given: "Augusta", family: "Byron", primary: true } }) as any;
+    const profileName = p.names[0];
+    fake.contacts["a@example.test"] = [p];
+
+    const { r, before, after } = await updateKeeping("a", "people/c1", { family_name: "King" }, ["family_name", "name"]);
+    expect(r.ok).toBe(true);
+    expect(before).toMatchObject({ given_name: "Augusta", family_name: "Byron" });
+    expect(after).toMatchObject({ name: "Augusta King", given_name: "Augusta", family_name: "King" });
+    expect((fake.calls.find((c) => c.method === "PATCH")!.body as any).names).toEqual([{ givenName: "Augusta", familyName: "King" }]);
+    expect(((fake.contacts["a@example.test"][0] as any).names as any[]).filter((n) => n.metadata.source.type === "PROFILE")).toEqual([profileName]);
+  });
+
+  it("Google: with a primary profile organisation and one of its own, a company change edits only the contact's company", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const p = personFixture({ id: "c1", name: "Ada Lovelace", company: "Analytical Engines", title: "Analyst", profile: { company: "Profile Corp", title: "Profile Title", primary: true } }) as any;
+    const profileOrg = p.organizations[0];
+    fake.contacts["a@example.test"] = [p];
+
+    const { r, before } = await updateKeeping("a", "people/c1", { company: "Babbage & Co" }, ["company"]);
+    expect(r.ok).toBe(true);
+    expect(before).toMatchObject({ company: "Analytical Engines", job_title: "Analyst" });
+    expect(r.json.contact).toMatchObject({ company: "Babbage & Co", job_title: "Analyst" });
+    expect((fake.calls.find((c) => c.method === "PATCH")!.body as any).organizations).toEqual([{ name: "Babbage & Co", title: "Analyst" }]);
+    expect(((fake.contacts["a@example.test"][0] as any).organizations as any[]).filter((o) => o.metadata.source.type === "PROFILE")).toEqual([profileOrg]);
+  });
+
+  it("Google: with only a profile organisation, a company change keeps the job title shown", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    fake.contacts["a@example.test"] = [personFixture({ id: "c1", name: "Ada Lovelace", profile: { company: "Profile Corp", title: "Profile Title", primary: true } })];
+
+    const { r, before, after } = await updateKeeping("a", "people/c1", { company: "Babbage & Co" }, ["company"]);
+    expect(r.ok).toBe(true);
+    expect(before).toMatchObject({ company: "Profile Corp", job_title: "Profile Title" });
+    expect(after).toMatchObject({ company: "Babbage & Co", job_title: "Profile Title" });
+    expect((fake.calls.find((c) => c.method === "PATCH")!.body as any).organizations).toEqual([{ name: "Babbage & Co", title: "Profile Title" }]);
+  });
+
+  it("Microsoft: an address change replaces every part of the slot, and clearing empties it", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron", homeAddress: { street: "1 Old St", city: "Melbourne", postalCode: "3000" } })];
+
+    const r = await call("update_contact", { account: "pat", contact_id: "ct-1", addresses: ["12 New Rd, Sydney"] });
+    expect(r.ok).toBe(true);
+    expect(r.json.contact.addresses).toEqual(["12 New Rd, Sydney"]);
+    expect(msFake.contacts["pat@contoso.test"][0].homeAddress).toEqual({ street: "12 New Rd, Sydney" });
+
+    const cleared = await call("update_contact", { account: "pat", contact_id: "ct-1", addresses: [] });
+    expect(cleared.ok).toBe(true);
+    expect(cleared.json.contact.addresses).toEqual([]);
+    const stored = msFake.contacts["pat@contoso.test"][0];
+    for (const slot of [stored.homeAddress, stored.businessAddress, stored.otherAddress]) expect(slot).toEqual({});
+    const empty = { street: null, city: null, state: null, postalCode: null, countryOrRegion: null };
+    expect(msFake.calls.filter((c) => c.method === "PATCH").at(-1)!.body).toEqual({ homeAddress: empty, businessAddress: empty, otherAddress: empty });
   });
 
   it("Microsoft: a refused people search still returns saved contacts, with a note", async () => {
@@ -326,7 +453,7 @@ describe("create_contact", () => {
     expect(stored).toHaveLength(1);
     expect(stored[0].resourceName).toBe(r.json.contact.id);
     expect(stored[0].emailAddresses).toEqual([{ value: "ada@example.test" }]);
-    expect(stored[0].organizations).toEqual([{ name: "Analytical Engines", title: "Analyst" }]);
+    expect(plain(stored[0].organizations)).toEqual([{ name: "Analytical Engines", title: "Analyst" }]);
     expect(stored[0].biographies).toEqual([{ value: "Met at a conference", contentType: "TEXT_PLAIN" }]);
     expect(stored[0].memberships).toEqual([{ contactGroupMembership: { contactGroupResourceName: "contactGroups/myContacts" } }]);
   });

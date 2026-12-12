@@ -74,7 +74,13 @@ export interface PersonSpec {
   groups?: string[];
   // "other" makes an Other contact, which has only names, emails and phones.
   kind?: "saved" | "other";
+  // A linked Google profile: its name and organisation are merged into the person, with source PROFILE, listed before the contact's own
+  // (Google does not promise the primary comes first). With primary, the profile's values are the primary ones instead of the contact's.
+  profile?: { given?: string; family?: string; company?: string; title?: string; primary?: boolean };
 }
+
+// Field metadata as the People API returns it on a merged person: which source the value came from, and whether it is the primary one.
+const fieldMeta = (type: string, id: string, primary: boolean) => ({ primary, source: { type, id } });
 
 /** A saved contact (people/<id>) or, with kind "other", an Other contact (otherContacts/<id>). */
 export function personFixture(s: PersonSpec): FakePerson {
@@ -85,11 +91,22 @@ export function personFixture(s: PersonSpec): FakePerson {
     etag,
     metadata: { sources: [{ type: other ? "OTHER_CONTACT" : "CONTACT", id: s.id, etag, updateTime: "2026-11-20T01:02:03.000Z" }] },
   };
-  if (s.name || s.given || s.family) p.names = [{ metadata: { primary: true }, displayName: s.name ?? [s.given, s.family].filter(Boolean).join(" "), givenName: s.given, familyName: s.family }];
+  // One primary per field: the profile's where it is primary and has a value for that field, else the contact's own.
+  const pr = s.profile;
+  const own = (profileHas: unknown) => fieldMeta(other ? "OTHER_CONTACT" : "CONTACT", s.id, !(pr?.primary && profileHas));
+  if (s.name || s.given || s.family) p.names = [{ metadata: own(pr?.given || pr?.family), displayName: s.name ?? [s.given, s.family].filter(Boolean).join(" "), givenName: s.given, familyName: s.family }];
   if (s.emails) p.emailAddresses = s.emails.map((value) => ({ value }));
   if (s.phones) p.phoneNumbers = s.phones.map((x) => ({ value: x.value, type: x.type ?? "other" }));
   if (other) return p;
-  if (s.company || s.title) p.organizations = [{ name: s.company, title: s.title }];
+  if (s.company || s.title) p.organizations = [{ metadata: own(pr?.company || pr?.title), name: s.company, title: s.title }];
+  if (s.profile) {
+    const pid = `profile-${s.id}`;
+    p.metadata.sources.push({ type: "PROFILE", id: pid, etag: `etag-${pid}`, updateTime: "2026-11-20T01:02:03.000Z" });
+    const { given, family, company, title } = s.profile;
+    const meta = fieldMeta("PROFILE", pid, !!s.profile.primary);
+    if (given || family) p.names = [{ metadata: meta, displayName: [given, family].filter(Boolean).join(" "), givenName: given, familyName: family }, ...((p.names as any[]) ?? [])];
+    if (company || title) p.organizations = [{ metadata: meta, name: company, title }, ...((p.organizations as any[]) ?? [])];
+  }
   if (s.addresses) p.addresses = s.addresses.map((formattedValue) => ({ formattedValue }));
   if (s.birthday) p.birthdays = [{ date: s.birthday.year ? s.birthday : { month: s.birthday.month, day: s.birthday.day } }];
   if (s.notes) p.biographies = [{ value: s.notes, contentType: "TEXT_PLAIN" }];
@@ -216,6 +233,18 @@ const storeNames = (names: any[]) =>
     ...Object.fromEntries(Object.entries(parts).filter(([, v]) => v)),
   }));
 
+// Names and organisations sent for a contact become its own entries (source CONTACT). Entries from a linked profile cannot be written
+// through the contact, so they stay as they were. One entry per field is primary: a primary profile entry stays so, else the first own one.
+const MERGED_FIELDS = ["names", "organizations"];
+function storeOwn(p: FakePerson, field: string, sent: any[]) {
+  const id = p.metadata.sources[0].id;
+  const linked = ((p[field] as any[]) ?? []).filter((x) => x.metadata?.source && x.metadata.source.type !== "CONTACT");
+  const profilePrimary = linked.some((x) => x.metadata.primary);
+  const own = (field === "names" ? storeNames(sent) : sent.map(({ metadata: _m, ...x }) => x)).map((x, i) => ({ ...x, metadata: fieldMeta("CONTACT", id, i === 0 && !profilePrimary) }));
+  if (own.length || linked.length) p[field] = [...own, ...linked];
+  else delete p[field];
+}
+
 const bumpEtag = (p: FakePerson) => {
   const n = Number(/-(\d+)$/.exec(p.etag)?.[1] ?? 1) + 1;
   p.etag = p.etag.replace(/-\d+$/, `-${n}`);
@@ -303,7 +332,7 @@ const handlers = [
     if (path === "people:createContact" && request.method === "POST") {
       const id = `c${++personCounter}`;
       const p = personFixture({ id });
-      for (const [f, v] of Object.entries(body ?? {})) if (PERSON_MASK_FIELDS.has(f) && f !== "metadata") p[f] = f === "names" ? storeNames(v as any[]) : v;
+      for (const [f, v] of Object.entries(body ?? {})) if (PERSON_MASK_FIELDS.has(f) && f !== "metadata") MERGED_FIELDS.includes(f) ? storeOwn(p, f, v as any[]) : (p[f] = v);
       saved.push(p);
       return HttpResponse.json(project(p, parseMask(q.get("personFields")) ?? [...PERSON_MASK_FIELDS]));
     }
@@ -314,7 +343,8 @@ const handlers = [
       const copyMask = String(body?.copyMask ?? "").split(",").filter(Boolean);
       if (!copyMask.length || !copyMask.every((f) => OTHER_FIELDS.includes(f))) return apiError(400, "copyMask is required and takes names, emailAddresses or phoneNumbers.", "INVALID_ARGUMENT");
       const p = personFixture({ id: `c${++personCounter}` });
-      for (const f of copyMask) if (f in from) p[f] = from[f];
+      // The copy's names are the new contact's own.
+      for (const f of copyMask) if (f in from) p[f] = MERGED_FIELDS.includes(f) ? (from[f] as any[]).map((x, i) => ({ ...x, metadata: fieldMeta("CONTACT", p.metadata.sources[0].id, i === 0) })) : from[f];
       p.memberships = [{ contactGroupMembership: { contactGroupResourceName: "contactGroups/myContacts" } }];
       other.splice(other.indexOf(from), 1);
       saved.push(p);
@@ -340,8 +370,9 @@ const handlers = [
       }
       for (const f of fields) {
         const v = body?.[f];
-        if (!Array.isArray(v) || !v.length) delete p[f];
-        else p[f] = f === "names" ? storeNames(v) : v;
+        if (MERGED_FIELDS.includes(f)) storeOwn(p, f, Array.isArray(v) ? v : []);
+        else if (!Array.isArray(v) || !v.length) delete p[f];
+        else p[f] = v;
       }
       bumpEtag(p);
       return HttpResponse.json(project(p, parseMask(q.get("personFields")) ?? [...PERSON_MASK_FIELDS]));

@@ -223,7 +223,16 @@ function contactsRoute(request: Request, url: URL, path: string, mailbox: string
     }
     if (request.method === "PATCH") {
       if (badPhones(body)) return err(400, "Too many phone numbers");
-      Object.assign(c, body, { lastModifiedDateTime: "2026-11-25T00:00:00Z" });
+      // As Graph does, a structured address is merged part by part: a part left out keeps its old value, and null clears it.
+      const update = { ...body };
+      for (const k of ["homeAddress", "businessAddress", "otherAddress"] as const) {
+        const sent = update[k];
+        if (!sent || typeof sent !== "object") continue;
+        const merged: Record<string, unknown> = { ...c[k], ...sent };
+        for (const [part, v] of Object.entries(merged)) if (v === null) delete merged[part];
+        update[k] = merged;
+      }
+      Object.assign(c, update, { lastModifiedDateTime: "2026-11-25T00:00:00Z" });
     }
     return HttpResponse.json(c);
   }

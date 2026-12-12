@@ -162,10 +162,11 @@ function phoneSlots(phones: ContactPhone[]): { mobilePhone: string | null; homeP
 }
 
 // Free-text addresses go whole into the street line of home, business and other, in that order.
+// Graph merges a structured property on PATCH, so every part is sent, null where unused, or an old city would survive.
 function addressSlots(addresses: string[]) {
   if (addresses.length > 3) throw new ToolError("Outlook contacts hold at most 3 postal addresses (home, business, other)");
-  const [home, business, other] = addresses.map((street) => ({ street }));
-  return { homeAddress: home ?? {}, businessAddress: business ?? {}, otherAddress: other ?? {} };
+  const slot = (street?: string): GAddress => ({ street: street ?? null, city: null, state: null, postalCode: null, countryOrRegion: null });
+  return { homeAddress: slot(addresses[0]), businessAddress: slot(addresses[1]), otherAddress: slot(addresses[2]) };
 }
 
 /** Only the fields given. A structured field (phones, addresses, emails) is sent whole, so it replaces what was there. */

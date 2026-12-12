@@ -35,6 +35,8 @@ const GROUP_MAX_PAGES = 5;
 
 interface Meta {
   primary?: boolean;
+  // Per field: where the value comes from. Only CONTACT values belong to the contact; PROFILE and DOMAIN_PROFILE are merged in for reading.
+  source?: { type?: string; id?: string };
   sources?: { type?: string; id?: string; etag?: string; updateTime?: string }[];
 }
 interface GPerson {
@@ -87,6 +89,28 @@ function segment(id: string, kind: "people" | "otherContacts"): string {
 const primary = <T extends { metadata?: Meta }>(list: T[] | undefined): T | undefined => list?.find((x) => x.metadata?.primary) ?? list?.[0];
 const clean = (s: string | undefined) => (s && s.trim() ? s : null);
 
+const isOwn = (x: { metadata?: Meta }) => x.metadata?.source?.type === "CONTACT";
+
+/**
+ * The entry of a merged list (names, organisations) that is shown and edited: the contact's own primary, else its first own entry,
+ * else the primary across all sources (a linked profile) when the contact has none of its own. Read and update both use it.
+ */
+function shown<T extends { metadata?: Meta }>(list: T[] | undefined): T | undefined {
+  const own = (list ?? []).filter(isOwn);
+  return own.find((x) => x.metadata?.primary) ?? own[0] ?? primary(list);
+}
+
+/**
+ * For an update: the entry shown, then the contact's other own entries, metadata dropped. Other profile entries are left out, so they
+ * are never written back as contact data. When the contact has no entry of its own, the shown profile entry seeds the new one, so the
+ * parts the caller does not name keep the values the caller saw.
+ */
+function toEdit<T extends { metadata?: Meta }>(list: T[] | undefined): [Omit<T, "metadata"> | undefined, Omit<T, "metadata">[]] {
+  const edit = shown(list);
+  const strip = ({ metadata: _m, ...x }: T) => x;
+  return [edit && strip(edit), (list ?? []).filter((x) => isOwn(x) && x !== edit).map(strip)];
+}
+
 function addressText(a: NonNullable<GPerson["addresses"]>[number]): string | null {
   if (clean(a.formattedValue)) return a.formattedValue!.replace(/\s*\n\s*/g, ", ");
   const parts = [a.streetAddress, a.city, a.region, a.postalCode, a.country].filter((p): p is string => !!clean(p));
@@ -96,8 +120,8 @@ function addressText(a: NonNullable<GPerson["addresses"]>[number]): string | nul
 function toContact(ctx: ToolCtx, p: GPerson): Contact {
   const id = p.resourceName ?? "";
   const saved = id.startsWith("people/");
-  const name = primary(p.names);
-  const org = primary(p.organizations);
+  const name = shown(p.names);
+  const org = shown(p.organizations);
   const date = primary(p.birthdays)?.date;
   const note = clean(primary(p.biographies)?.value);
   const phones: ContactPhone[] = (p.phoneNumbers ?? []).filter((x) => clean(x.value)).map((x) => ({ number: x.value!, type: (x.type || "other").toLowerCase() }));
@@ -196,7 +220,8 @@ function personBody(f: Fields, current?: GPerson): { body: GPerson & Record<stri
   };
 
   if (f.name !== undefined || f.given_name !== undefined || f.family_name !== undefined) {
-    const now = primary(current?.names);
+    // A contact holds one name of its own.
+    const [now] = toEdit(current?.names);
     if (f.given_name === undefined && f.family_name === undefined) {
       set("names", f.name ? [{ unstructuredName: f.name }] : []);
     } else {
@@ -204,19 +229,18 @@ function personBody(f: Fields, current?: GPerson): { body: GPerson & Record<stri
       const givenName = f.given_name ?? now?.givenName ?? "";
       const familyName = f.family_name ?? now?.familyName ?? "";
       // Middle name, prefix, suffix and phonetic parts are kept; the derived and free-form names are dropped so Google rebuilds them.
-      const { metadata: _m, displayName: _d, displayNameLastFirst: _l, unstructuredName: _u, ...kept } = (now ?? {}) as Record<string, unknown>;
+      const { displayName: _d, displayNameLastFirst: _l, unstructuredName: _u, ...kept } = (now ?? {}) as Record<string, unknown>;
       set("names", givenName || familyName ? [{ ...kept, givenName, familyName }] : []);
     }
   }
   if (f.emails !== undefined) set("emailAddresses", f.emails.map((value) => ({ value })));
   if (f.phones !== undefined) set("phoneNumbers", f.phones.map((p) => ({ value: p.number, type: p.type })));
   if (f.company !== undefined || f.job_title !== undefined) {
-    const now = current?.organizations ?? [];
-    const name = f.company ?? now[0]?.name ?? "";
-    const title = f.job_title ?? now[0]?.title ?? "";
-    // Only name and title of the first organisation change; its other fields and any other organisations stay.
-    const kept = now.map(({ metadata: _m, ...o }) => o);
-    set("organizations", [...(name || title ? [{ ...kept[0], name, title }] : []), ...kept.slice(1)]);
+    const [now, others] = toEdit(current?.organizations);
+    const name = f.company ?? now?.name ?? "";
+    const title = f.job_title ?? now?.title ?? "";
+    // Only name and title of the organisation shown change; its other fields and the contact's other organisations stay.
+    set("organizations", [...(name || title ? [{ ...now, name, title }] : []), ...others]);
   }
   if (f.addresses !== undefined) set("addresses", f.addresses.map((formattedValue) => ({ formattedValue })));
   if (f.birthday !== undefined) {
