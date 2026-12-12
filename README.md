@@ -1,4 +1,6 @@
-# Postie
+<h1 align="center"><img src="docs/images/postie-mark.png" alt="" width="72"><br>Postie</h1>
+
+<p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
 <p align="center"><img src="docs/images/postie-hero.jpg" alt="Your mail. Your AI. Your clarity. Mail from Google and Microsoft, work and personal, flows into one cube and leaves as a single clear line" width="800"></p>
 
