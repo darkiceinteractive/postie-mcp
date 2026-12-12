@@ -40,6 +40,10 @@ export type FakeDriveItem = {
   // Graph permission objects, returned as they are by GET permissions.
   permissions?: unknown[];
   trashed?: boolean;
+  // Leave size out of the item's metadata, as Graph can.
+  noSize?: boolean;
+  // Serve this many bytes from the download host as a stream instead of `content`.
+  streamBytes?: number;
 };
 
 export const DRIVE_ROOT = "drive-root";
@@ -79,9 +83,9 @@ export function msMessage(m: { id: string; conv: string; from: string; to: strin
   };
 }
 
-export function msDriveItem(i: { id: string; name: string; parent?: string; folder?: true; text?: string; bytes?: Uint8Array; mime?: string; shared?: boolean; permissions?: unknown[] }): FakeDriveItem {
+export function msDriveItem(i: { id: string; name: string; parent?: string; folder?: true; text?: string; bytes?: Uint8Array; mime?: string; shared?: boolean; permissions?: unknown[]; noSize?: boolean; streamBytes?: number }): FakeDriveItem {
   const content = i.folder ? undefined : (i.bytes ?? new TextEncoder().encode(i.text ?? ""));
-  return { id: i.id, name: i.name, parent: i.parent ?? DRIVE_ROOT, folder: i.folder, mime: i.mime ?? "text/plain", content, shared: i.shared, permissions: i.permissions };
+  return { id: i.id, name: i.name, parent: i.parent ?? DRIVE_ROOT, folder: i.folder, mime: i.mime ?? "text/plain", content, shared: i.shared, permissions: i.permissions, noSize: i.noSize, streamBytes: i.streamBytes };
 }
 
 export const msFake = {
@@ -102,7 +106,11 @@ export const msFake = {
   photos: {} as Record<string, "sized" | "plain">,
   // When true, every refresh hands back a new refresh token, as Entra does.
   rotate: false,
-  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch" | "upload"; prefer?: string; authorization?: string }[],
+  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch" | "upload" | "download"; prefer?: string; authorization?: string }[],
+  // Bytes the download host has handed out from streamed items.
+  downloadPulled: 0,
+  // Where /content redirects to; a test may set a non-https address.
+  downloadBase: "https://download.test",
   // Paths to answer once with 429 and Retry-After: 0.
   throttleOnce: new Set<string>(),
   // Paths to answer once with 503.
@@ -126,6 +134,8 @@ export const msFake = {
     this.calls = [];
     this.tokenForms = [];
     this.drafts = 0;
+    this.downloadPulled = 0;
+    this.downloadBase = "https://download.test";
     this.throttleOnce.clear();
     this.unavailableOnce.clear();
     this.attachmentSize = 16;
@@ -165,7 +175,7 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
 const driveJson = (box: FakeDriveItem[], i: FakeDriveItem) => ({
   id: i.id,
   name: i.name,
-  size: i.folder ? 0 : (i.content?.length ?? 0),
+  ...(i.noSize ? {} : { size: i.folder ? 0 : (i.content?.length ?? 0) }),
   ...(i.folder ? { folder: { childCount: box.filter((c) => c.parent === i.id && !c.trashed).length } } : { file: { mimeType: i.mime ?? "application/octet-stream" } }),
   createdDateTime: "2026-12-01T00:00:00Z",
   lastModifiedDateTime: i.modified ?? "2026-12-02T00:00:00Z",
@@ -229,6 +239,25 @@ const handlers = [
     if (session.conflict !== "rename" && box.some((c) => c.parent === session.parent && !c.trashed && c.name === session.name)) return err(409, "nameAlreadyExists");
     return HttpResponse.json(driveJson(box, addDriveItem(box, session.parent, freeName(box, session.parent, session.name), bytes)), { status: 201 });
   }),
+  // The pre-authenticated download host Graph redirects /content to. It needs no token, so it records the one it was sent.
+  http.get("https://download.test/:mailbox/:id", ({ request, params }) => {
+    const mailbox = String(params.mailbox);
+    msFake.calls.push({ method: "GET", path: `download/${params.id}`, query: {}, body: undefined, mailbox, kind: "download", authorization: request.headers.get("authorization") ?? "" });
+    const item = (msFake.drives[mailbox] ?? []).find((i) => i.id === params.id && !i.trashed);
+    if (!item || item.folder) return err(404, "itemNotFound");
+    if (item.streamBytes === undefined) return new HttpResponse(item.content, { headers: { "content-type": item.mime ?? "application/octet-stream" } });
+    let left = item.streamBytes;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (left <= 0) return c.close();
+        const n = Math.min(left, 65536);
+        left -= n;
+        msFake.downloadPulled += n;
+        c.enqueue(new Uint8Array(n));
+      },
+    });
+    return new HttpResponse(body, { headers: { "content-type": item.mime ?? "application/octet-stream" } });
+  }),
   http.all(/^https:\/\/graph\.test\/v1\.0\/me\/drive(\/.*)?$/, async ({ request }) => {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/v1\.0\/me\//, "");
@@ -281,7 +310,8 @@ const handlers = [
     if (!item) return err(404, `unhandled ${path}`);
     if (op === "content" && request.method === "GET") {
       if (item.folder) return err(400, "folder has no content");
-      return new HttpResponse(item.content, { headers: { "content-type": item.mime ?? "application/octet-stream" } });
+      // Graph answers with a redirect to a pre-authenticated address on another host.
+      return new HttpResponse(null, { status: 302, headers: { location: `${msFake.downloadBase}/${encodeURIComponent(mailbox)}/${encodeURIComponent(item.id)}` } });
     }
     if (op === "permissions" && request.method === "GET") return HttpResponse.json({ value: item.permissions ?? [] });
     if (op === "invite" && request.method === "POST") {

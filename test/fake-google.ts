@@ -101,6 +101,8 @@ export const fake = {
   drive: {} as Record<string, DriveSpec[]>,
   driveSeq: 0,
   driveDown: new Set<string>(),
+  // Drive requests whose path and query contain one of these get a single 401; the entry is then removed.
+  driveUnauthorizedOnce: new Set<string>(),
   invalidGrant: new Set<string>(),
   gmailDown: new Set<string>(),
   mailboxes: {} as Record<string, ReturnType<typeof gmailMessage>[][]>,
@@ -128,6 +130,7 @@ export const fake = {
     this.invalidGrant.clear();
     this.gmailDown.clear();
     this.driveDown.clear();
+    this.driveUnauthorizedOnce.clear();
     this.drive = {};
     this.driveSeq = 0;
     this.unauthorized.clear();
@@ -191,6 +194,11 @@ const handlers = [
     }
     fake.calls.push({ method: request.method, path: (upload ? "upload/" : "") + path + url.search, body, auth: email, kind: "drive" });
     if (fake.unauthorized.has(email)) return HttpResponse.json({ error: { message: "invalid credentials" } }, { status: 401 });
+    const once = [...fake.driveUnauthorizedOnce].find((s) => (path + url.search).includes(s));
+    if (once !== undefined) {
+      fake.driveUnauthorizedOnce.delete(once);
+      return HttpResponse.json({ error: { message: "invalid credentials" } }, { status: 401 });
+    }
     if (fake.driveDown.has(email)) return HttpResponse.json({ error: { message: "backend error" } }, { status: 500 });
     const files = (fake.drive[email] ??= []);
     const notFound = (id: string) => HttpResponse.json({ error: { message: `File not found: ${id}.` } }, { status: 404 });

@@ -113,6 +113,19 @@ describe("files tools on a Google account", () => {
     expect(driveCalls().some((c) => c.path.includes("alt=media"))).toBe(false);
   });
 
+  it("lets only the first Drive request of a tool call refresh the token on a 401", async () => {
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
+    fillGoogle();
+    fake.driveUnauthorizedOnce.add("files/f1?fields");
+    fake.driveUnauthorizedOnce.add("alt=media");
+    const r = await call("read_file", { account: GOOGLE, file_id: "f1" });
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/401/);
+    // The first token plus one refresh, for the metadata request. The download's 401 is not retried.
+    expect(fake.calls.filter((c) => c.kind === "token")).toHaveLength(2);
+    expect(driveCalls().filter((c) => c.path.includes("alt=media"))).toHaveLength(1);
+  });
+
   it("lets drive.readonly run the read tools only, and keeps the account ok without any drive scope", async () => {
     const readOnly = await seed("ro@example.test", { scopes: [...GMAIL, G.read] });
     fillGoogle("ro@example.test");
@@ -196,6 +209,38 @@ describe("files tools on a Microsoft account", () => {
     expect(r.ok).toBe(false);
     expect(r.text).toMatch(/over the 1000000 byte limit/);
     expect(oneDriveCalls().some((c) => c.path.endsWith("/content"))).toBe(false);
+  });
+
+  it("downloads content from Graph's redirect address without the account's token", async () => {
+    await seedMs(MS, [...MS_BASE_SCOPES, M.write]);
+    fillOneDrive();
+    const r = await call("read_file", { account: MS, file_id: "i1" });
+    expect(r.ok, r.text).toBe(true);
+    expect(atob(r.json.data)).toBe("Quarterly budget notes");
+    const content = msFake.calls.filter((c) => c.path === "drive/items/i1/content");
+    expect(content).toHaveLength(1);
+    const downloads = msFake.calls.filter((c) => c.kind === "download");
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0].authorization).toBe("");
+  });
+
+  it("refuses a download address that is not https", async () => {
+    await seedMs(MS, [...MS_BASE_SCOPES, M.write]);
+    fillOneDrive();
+    msFake.downloadBase = "http://download.test";
+    const r = await call("read_file", { account: MS, file_id: "i1" });
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/not https/);
+    expect(msFake.calls.some((c) => c.kind === "download")).toBe(false);
+  });
+
+  it("stops reading a file with no stored size once it passes the limit", async () => {
+    await seedMs(MS, [...MS_BASE_SCOPES, M.write]);
+    msFake.drives[MS] = [msDriveItem({ id: "nosize", name: "Stream.bin", noSize: true, streamBytes: 20_000_000, mime: "application/octet-stream" })];
+    const r = await call("read_file", { account: MS, file_id: "nosize" });
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/over the 1000000 byte limit/);
+    expect(msFake.downloadPulled).toBeLessThan(2_000_000);
   });
 
   it("lets Files.Read run the read tools only, and refuses every files tool without a Files permission", async () => {

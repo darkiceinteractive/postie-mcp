@@ -44,8 +44,9 @@ export class GraphClient {
   ) {}
 
   // `textBody` asks for plain text bodies. `binary` returns the raw bytes and content type.
+  // `location` does not follow a redirect and returns its Location as `{ location }`, so the token is never sent to the redirect's host.
   // `path` is relative to /me unless it starts with "/" (then relative to /v1.0); "" is /me itself.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean } = {}): Promise<T> {
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean; location?: boolean } = {}): Promise<T> {
     const url = new URL(`${graphBase(this.env)}/v1.0${path.startsWith("/") ? path : path ? `/me/${path}` : "/me"}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
     // As in GmailClient: only a client's first call may retry, so follow-up calls cannot each add a refresh.
@@ -61,7 +62,7 @@ export class GraphClient {
       const prefer = ['IdType="ImmutableId"', ...(opts.textBody ? ['outlook.body-content-type="text"'] : [])];
       const headers: Record<string, string> = { authorization: `Bearer ${access.token}`, prefer: prefer.join(", ") };
       if (opts.body !== undefined) headers["content-type"] = "application/json";
-      const res = await fetch(url, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
+      const res = await fetch(url, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, ...(opts.location ? { redirect: "manual" as const } : {}) });
       if (res.status === 401 && !refreshed && mayRetry) {
         refreshed = true;
         continue;
@@ -75,6 +76,10 @@ export class GraphClient {
         await new Promise((r) => setTimeout(r, wait * 1000));
         if (!refreshed) rejected = undefined;
         continue;
+      }
+      if (opts.location && (res.ok || (res.status >= 300 && res.status < 400))) {
+        await res.body?.cancel();
+        return { location: res.headers.get("location") ?? "" } as T;
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;

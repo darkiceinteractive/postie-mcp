@@ -13,7 +13,7 @@ import {
   fileContent,
   uploadBytes,
 } from "./files-tools";
-import { ToolError } from "./tool-common";
+import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
 type Identity = { displayName?: string; email?: string };
@@ -136,6 +136,43 @@ async function putToSession(uploadUrl: string, bytes: Uint8Array): Promise<Drive
   return item;
 }
 
+// Graph answers /content with a redirect to a pre-authenticated download address on another host. It is fetched without the
+// account's token, and read in chunks that stop once past the limit, since the item may report no size.
+async function download(location: string): Promise<Uint8Array> {
+  let url: URL;
+  try {
+    url = new URL(location);
+  } catch {
+    throw new ToolError("OneDrive did not give a download address.");
+  }
+  if (url.protocol !== "https:") throw new ToolError("OneDrive returned a download address that is not https.");
+  const res = await fetch(url);
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new ToolError(`OneDrive refused the download (${res.status}).`);
+  }
+  const reader = res.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_ATTACHMENT_BYTES) {
+      await reader.cancel();
+      throw new ToolError(`File is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
 export const oneDrive: FileHandlers = {
   async search_files(ctx, a) {
     const page = await graph(ctx).request<Page>("GET", searchPath(a.query), { query: { $top: a.max_results, $select: FIELDS } });
@@ -162,8 +199,8 @@ export const oneDrive: FileHandlers = {
     const item = toItem(ctx, await metadata(g, a.file_id));
     if (item.kind === "folder") throw new ToolError("That is a folder, not a file. Use list_folder.");
     checkFileSize(item.size);
-    const res = await g.request<{ bytes: ArrayBuffer }>("GET", `${itemPath(a.file_id)}/content`, { binary: true });
-    const bytes = new Uint8Array(res.bytes);
+    const { location } = await g.request<{ location: string }>("GET", `${itemPath(a.file_id)}/content`, { location: true });
+    const bytes = await download(location);
     if (a.as_text) {
       try {
         new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);

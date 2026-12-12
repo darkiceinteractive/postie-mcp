@@ -38,11 +38,17 @@ type Query = Record<string, string | number | boolean | undefined>;
 
 // The tools get a GmailClient and no Drive client, so Drive calls borrow the account's token cache from it.
 // This is the one place that reaches into the client; swap it for the shared Google request when that exists.
+// Clients that have already made a Drive request. The hub makes one client per tool call, so this keys one tool call.
+const driveUsed = new WeakSet<object>();
+
+// As in GmailClient, only a client's first Drive request may retry a 401, so later calls cannot each add a refresh.
 function authorisation(ctx: ToolCtx): { tokens: TokenCache; retryOn401: boolean } {
   if (ctx.provider !== "google") throw new ToolError("This tool needs a Google account");
   const client = ctx.gmail as unknown as { tokens?: TokenCache; retryOn401?: boolean };
   if (!client.tokens) throw new ToolError("This tool needs a Google account");
-  return { tokens: client.tokens, retryOn401: client.retryOn401 !== false };
+  const first = !driveUsed.has(client);
+  driveUsed.add(client);
+  return { tokens: client.tokens, retryOn401: client.retryOn401 !== false && first };
 }
 
 async function driveError(res: Response): Promise<ToolError> {
@@ -50,7 +56,7 @@ async function driveError(res: Response): Promise<ToolError> {
   return new ToolError(`Google Drive error ${res.status}: ${data?.error?.message ?? "request failed"}`);
 }
 
-// One refresh and one repeat on a 401, as GmailClient does. Budgeted fan-out turns the repeat off.
+// One refresh and one repeat on a 401, on the client's first Drive request only. Budgeted fan-out turns the repeat off.
 async function send(ctx: ToolCtx, method: string, path: string, opts: { query?: Query; headers?: Record<string, string>; body?: string | Uint8Array } = {}): Promise<Response> {
   const { tokens, retryOn401 } = authorisation(ctx);
   const url = new URL(`${API}${path}`);
