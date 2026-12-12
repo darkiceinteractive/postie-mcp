@@ -22,6 +22,10 @@ describe("areas", () => {
     expect(derived.services.contacts.scopes).toEqual(contacts.scopes);
     for (const group of contacts.groups) expect(GROUPS[group.id]).toEqual({ label: group.label, defaultOn: group.defaultOn });
     for (const tool of contacts.tools) expect(TOOL_BY_NAME.get(tool.name)).toBe(tool);
+    const tasks = AREAS.find((area) => area.id === "tasks")!;
+    expect(derived.services.tasks.scopes).toEqual(tasks.scopes);
+    for (const group of tasks.groups) expect(GROUPS[group.id]).toEqual({ label: group.label, defaultOn: group.defaultOn });
+    for (const tool of tasks.tools) expect(TOOL_BY_NAME.get(tool.name)).toBe(tool);
   });
 
   it("derives a second area's tool, switch and permission from its registration", () => {

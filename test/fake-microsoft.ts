@@ -78,7 +78,28 @@ export type FakePerson = {
   jobTitle?: string;
 };
 
+// To Do. A task keeps its `listId` here only; it is left out of every answer, as Graph does.
+export type FakeTodoList = { id: string; displayName: string; wellknownListName: "none" | "defaultList" | "flaggedEmails" };
+type FakeDateTime = { dateTime: string; timeZone: string } | null;
+export type FakeTodoTask = {
+  id: string;
+  listId: string;
+  title: string;
+  body?: { content: string; contentType: string };
+  status: "notStarted" | "inProgress" | "completed" | "waitingOnOthers" | "deferred";
+  importance: "low" | "normal" | "high";
+  isReminderOn: boolean;
+  dueDateTime?: FakeDateTime;
+  reminderDateTime?: FakeDateTime;
+  completedDateTime?: FakeDateTime;
+  recurrence?: unknown;
+  // Only sent when the request asks for $expand=linkedResources.
+  linkedResources?: { id: string; webUrl?: string; applicationName?: string; displayName?: string; externalId?: string }[];
+  lastModifiedDateTime: string;
+};
+
 export const CONTACT_FOLDER = "cf-contacts";
+export const TODO_DEFAULT_LIST = "tl-default";
 
 export const FOLDER_IDS: Record<string, string> = {
   inbox: "f-inbox",
@@ -227,6 +248,13 @@ export const msFake = {
   // Mailboxes whose token lacks People.Read: /me/people answers 403.
   peopleDenied: new Set<string>(),
   contactSeq: 0,
+  // To Do lists and tasks per mailbox. A mailbox with no entry has the default list "Tasks" (TODO_DEFAULT_LIST) and no tasks.
+  todoLists: {} as Record<string, FakeTodoList[]>,
+  todoTasks: {} as Record<string, FakeTodoTask[]>,
+  // Time zone per mailbox for /me/mailboxSettings/timeZone; "UTC" when not set. A mailbox in `settingsDenied` answers 403.
+  timeZones: {} as Record<string, string>,
+  settingsDenied: new Set<string>(),
+  todoSeq: 0,
   tokenForms: [] as Record<string, string>[],
   drafts: 0,
   newEvents: 0,
@@ -259,6 +287,11 @@ export const msFake = {
     this.people = {};
     this.peopleDenied.clear();
     this.contactSeq = 0;
+    this.todoLists = {};
+    this.todoTasks = {};
+    this.timeZones = {};
+    this.settingsDenied.clear();
+    this.todoSeq = 0;
   },
 };
 
@@ -481,6 +514,100 @@ function addDriveItem(box: FakeDriveItem[], parent: string, name: string, conten
   return item;
 }
 
+// Graph writes a date-time with seven fraction digits.
+const stamp = (d: { dateTime: string; timeZone: string } | null | undefined): FakeDateTime | undefined =>
+  d === undefined ? undefined : d === null ? null : { ...d, dateTime: /\.\d+$/.test(d.dateTime) ? d.dateTime : `${d.dateTime}.0000000` };
+
+// /me/todo/lists, their tasks, and /me/mailboxSettings/timeZone. Returns undefined for any other path.
+function todoRoute(request: Request, url: URL, path: string, mailbox: string, body: any) {
+  let m: RegExpExecArray | null;
+  if (path === "mailboxSettings/timeZone") {
+    if (msFake.settingsDenied.has(mailbox)) return err(403, "Access is denied.");
+    return HttpResponse.json({ "@odata.context": "https://graph.test/v1.0/$metadata#Me/mailboxSettings/timeZone", value: msFake.timeZones[mailbox] ?? "UTC" });
+  }
+  if (!path.startsWith("todo/lists")) return undefined;
+  const lists = (msFake.todoLists[mailbox] ??= [{ id: TODO_DEFAULT_LIST, displayName: "Tasks", wellknownListName: "defaultList" }]);
+  const tasks = (msFake.todoTasks[mailbox] ??= []);
+  const missing = () => err(404, "The specified object was not found in the store.");
+  const out = (t: FakeTodoTask, expand: boolean) => {
+    const { listId: _listId, linkedResources, ...rest } = t;
+    return { ...rest, ...(expand ? { linkedResources: linkedResources ?? [] } : {}) };
+  };
+  if (path === "todo/lists") {
+    if (request.method === "POST") {
+      const l: FakeTodoList = { id: `tl-${++msFake.todoSeq}`, displayName: body.displayName, wellknownListName: "none" };
+      lists.push(l);
+      return HttpResponse.json(l, { status: 201 });
+    }
+    const top = Number(url.searchParams.get("$top") ?? 10);
+    const skip = Number(url.searchParams.get("$skip") ?? 0);
+    const next = new URL(url);
+    next.searchParams.set("$skip", String(skip + top));
+    return HttpResponse.json({ value: lists.slice(skip, skip + top), ...(skip + top < lists.length ? { "@odata.nextLink": next.toString() } : {}) });
+  }
+  if ((m = /^todo\/lists\/([^/]+)$/.exec(path))) {
+    const l = lists.find((x) => x.id === decodeURIComponent(m![1]));
+    if (!l) return missing();
+    if (request.method === "DELETE") {
+      // Graph refuses to delete the default list; Postie should not even ask.
+      if (l.wellknownListName === "defaultList") return err(400, "The default list cannot be deleted.");
+      lists.splice(lists.indexOf(l), 1);
+      for (let i = tasks.length - 1; i >= 0; i--) if (tasks[i].listId === l.id) tasks.splice(i, 1);
+      return new HttpResponse(null, { status: 204 });
+    }
+    if (request.method === "PATCH") Object.assign(l, { displayName: body.displayName ?? l.displayName });
+    return HttpResponse.json(l);
+  }
+  if ((m = /^todo\/lists\/([^/]+)\/tasks$/.exec(path))) {
+    const listId = decodeURIComponent(m[1]);
+    if (!lists.some((x) => x.id === listId)) return missing();
+    const expand = (url.searchParams.get("$expand") ?? "") === "linkedResources";
+    if (request.method === "POST") {
+      if (!body?.title) return err(400, "title is required");
+      const t: FakeTodoTask = {
+        status: "notStarted",
+        importance: "normal",
+        isReminderOn: false,
+        ...body,
+        id: `tk-${++msFake.todoSeq}`,
+        listId,
+        dueDateTime: stamp(body.dueDateTime),
+        reminderDateTime: stamp(body.reminderDateTime),
+        linkedResources: (body.linkedResources ?? []).map((r: object, i: number) => ({ id: `lr-${msFake.todoSeq}-${i}`, ...r })),
+        lastModifiedDateTime: "2026-12-01T00:00:00Z",
+      };
+      tasks.push(t);
+      return HttpResponse.json(out(t, false), { status: 201 });
+    }
+    const filter = url.searchParams.get("$filter") ?? "";
+    let mine = tasks.filter((t) => t.listId === listId);
+    if (/status eq 'completed'/.test(filter)) mine = mine.filter((t) => t.status === "completed");
+    else if (/status ne 'completed'/.test(filter)) mine = mine.filter((t) => t.status !== "completed");
+    const top = Number(url.searchParams.get("$top") ?? 10);
+    return HttpResponse.json({ value: mine.slice(0, top).map((t) => out(t, expand)), ...(mine.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
+  }
+  if ((m = /^todo\/lists\/([^/]+)\/tasks\/([^/]+)$/.exec(path))) {
+    const listId = decodeURIComponent(m[1]);
+    if (!lists.some((x) => x.id === listId)) return missing();
+    const t = tasks.find((x) => x.listId === listId && x.id === decodeURIComponent(m![2]));
+    if (!t) return missing();
+    if (request.method === "DELETE") {
+      tasks.splice(tasks.indexOf(t), 1);
+      return new HttpResponse(null, { status: 204 });
+    }
+    if (request.method === "PATCH") {
+      const { dueDateTime, reminderDateTime, linkedResources: _l, ...rest } = body;
+      Object.assign(t, rest, { lastModifiedDateTime: "2026-12-02T00:00:00Z" });
+      if (dueDateTime !== undefined) t.dueDateTime = stamp(dueDateTime);
+      if (reminderDateTime !== undefined) t.reminderDateTime = stamp(reminderDateTime);
+      if (body.status === "completed") t.completedDateTime = { dateTime: "2026-12-02T00:00:00.0000000", timeZone: "UTC" };
+      else if (body.status) t.completedDateTime = null;
+    }
+    return HttpResponse.json(out(t, (url.searchParams.get("$expand") ?? "") === "linkedResources"));
+  }
+  return undefined;
+}
+
 const handlers = [
   http.post("https://mslogin.test/common/oauth2/v2.0/token", async ({ request }) => {
     const form = Object.fromEntries((await request.formData()).entries()) as Record<string, string>;
@@ -640,6 +767,8 @@ const handlers = [
     if (path === "mailFolders/inbox" && request.method === "GET") return HttpResponse.json({ id: FOLDER_IDS.inbox });
     const viaContacts = contactsRoute(request as unknown as Request, url, path, mailbox, body);
     if (viaContacts) return viaContacts;
+    const viaTodo = todoRoute(request as unknown as Request, url, path, mailbox, body);
+    if (viaTodo) return viaTodo;
     const box = (msFake.mailboxes[mailbox] ??= []);
     const find = (id: string) => box.find((m) => m.id === decodeURIComponent(id));
     let m: RegExpExecArray | null;
@@ -694,7 +823,8 @@ const handlers = [
         box.splice(box.indexOf(msg), 1);
         return new HttpResponse(null, { status: 204 });
       }
-      return HttpResponse.json(msg);
+      // A webLink is only there when asked for, as in Graph.
+      return HttpResponse.json(url.searchParams.get("$select")?.includes("webLink") ? { ...msg, webLink: `https://outlook.example.test/owa/?ItemID=${encodeURIComponent(msg.id)}` } : msg);
     }
     if (path === "outlook/masterCategories") {
       if (request.method === "POST") {

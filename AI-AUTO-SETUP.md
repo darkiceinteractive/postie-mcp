@@ -58,7 +58,7 @@ Keep the `url` it prints. That is their server address. Below it is written `<ad
 npx postie-mcp google-steps --url <address>
 ```
 
-This prints numbered steps with the exact values for their address, and `human_only_steps`. Read them out one at a time and stop after each. The order matters: project and Gmail API (plus Calendar API, Drive API or People API for those optional services), Google Auth Platform, Branding (all 3 fields), Publish app (status "In production"), scopes, then the Web application client with both redirect URIs. Google shows the client secret once, so they copy the Client ID and secret before leaving the page.
+This prints numbered steps with the exact values for their address, and `human_only_steps`. Read them out one at a time and stop after each. The order matters: project and Gmail API (plus Calendar API, Drive API, People API or Tasks API for those optional services), Google Auth Platform, Branding (all 3 fields), Publish app (status "In production"), scopes, then the Web application client with both redirect URIs. Google shows the client secret once, so they copy the Client ID and secret before leaving the page.
 
 ## 4. Hand over the Google values
 

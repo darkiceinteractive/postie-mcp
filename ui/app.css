@@ -176,7 +176,7 @@ main.narrow h1 { margin-bottom: 1.25rem; }
 .notice .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* The board */
-.board-wrap { min-width: 0; max-width: 100%; overflow-x: auto; margin-bottom: .75rem; }
+.board-wrap { position: relative; min-width: 0; max-width: 100%; overflow-x: auto; margin-bottom: .75rem; }
 .board { width: 100%; border-collapse: separate; border-spacing: 0; display: block; }
 .board thead { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .board tbody, .board tr, .board th, .board td { display: block; text-align: start; font-weight: inherit; }
@@ -394,7 +394,7 @@ body:not(.solo):not(.setup) .masthead { max-width: 82rem; box-shadow: 0 0 0 100v
 body:not(.solo):not(.setup) .masthead::after { content: none; }
 .dash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
 .dash-main, .dash-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; min-width: 0; }
-.panel, .dash .section { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1.1rem 1.25rem 1.25rem; }
+.panel, .dash .section { min-width: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1.1rem 1.25rem 1.25rem; }
 .dash .section, .dash .section:first-of-type { border-top: 1px solid var(--rule); }
 .panel-head { margin-bottom: .5rem; }
 .panel h2, .dash .section h2 { font-family: var(--body); font-size: 1.0625rem; font-weight: 650; color: var(--text); margin-bottom: .25rem; }

@@ -585,6 +585,7 @@ export class Hub extends DurableObject<Env> {
       accounts: this.summaries(),
       baseUrl,
       callBudget: callBudget(share, retryOn401),
+      canReadMail: this.gate(view, TOOL_BY_NAME.get("get_thread")!) === null,
       hasScope: (scope) => PROVIDERS[r.provider].hasScope(view.scopes, scope),
     };
     try {
@@ -616,7 +617,7 @@ export class Hub extends DurableObject<Env> {
         const accounts = this.listAccounts();
         if (accounts.length > 0 && !accounts.some((a) => this.toolOn(a, def))) return fail(`${name} is switched off`);
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
-        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl, hasScope: () => false }, input)) };
+        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl, canReadMail: false, hasScope: () => false }, input)) };
       }
       if (input.account?.toLowerCase() === "all") {
         if (!def.allowAll) return fail(`${name} does not accept account "all"`);

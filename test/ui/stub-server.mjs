@@ -33,15 +33,16 @@ export const STUB_SETUP_CODE = "stub-setup-code-0001";
 export const STUB_TOO_MANY = "stub-too-many-0001";
 export const STUB_SIGN_IN = "stub-sign-in-0001";
 export const STUB_MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
-const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite", "Calendars.Read", "Calendars.ReadWrite", "Files.ReadWrite", "Contacts.ReadWrite", "People.Read"] };
+const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite", "Calendars.Read", "Calendars.ReadWrite", "Files.ReadWrite", "Contacts.ReadWrite", "People.Read", "Tasks.ReadWrite"] };
 const SERVICES = [
   { id: "settings", label: "Mail settings", description: "Filters or inbox rules, send-as addresses" },
   { id: "calendar", label: "Calendar", description: "Read and change calendar events" },
   { id: "files", label: "Files", description: "Find, read and organise files" },
   { id: "contacts", label: "Contacts", description: "Search and change contacts" },
+  { id: "tasks", label: "Tasks", description: "List and change tasks" },
 ];
 const SETUP_REQUIRED_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose"];
-const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/contacts", "https://www.googleapis.com/auth/contacts.other.readonly"];
+const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic", "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/contacts", "https://www.googleapis.com/auth/contacts.other.readonly", "https://www.googleapis.com/auth/tasks"];
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 const CONSENT_CSP = "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -62,6 +63,9 @@ const GROUPS = [
   { id: "contacts", label: "Contacts", defaultOn: true },
   { id: "contacts_edit", label: "Contact changes", defaultOn: true },
   { id: "contacts_delete", label: "Delete contacts", defaultOn: false },
+  { id: "tasks", label: "Tasks", defaultOn: true },
+  { id: "tasks_edit", label: "Task changes", defaultOn: true },
+  { id: "tasks_delete", label: "Delete tasks", defaultOn: false },
   { id: "accounts", label: "Accounts", defaultOn: true },
 ];
 const TOOLS = [
@@ -103,23 +107,27 @@ const TOOLS = [
   ["search_contacts", "contacts", "Search saved contacts."],
   ["create_contact", "contacts_edit", "Create a contact."],
   ["delete_contact", "contacts_delete", "Delete a contact."],
+  ["list_tasks", "tasks", "List tasks."],
+  ["create_task", "tasks_edit", "Create a task."],
+  ["delete_task", "tasks_delete", "Delete a task."],
   ["add_account", "accounts", "Return the link where the owner adds another Google account."],
 ].map(([name, group, description]) => ({ name, group, scope: group === "accounts" ? null : "https://example.test/scope/" + group, description }));
 
 const AREAS = [
-  { id: "mail", label: "Mail", description: "Read, organise and draft mail", included: true, groups: GROUPS.filter((g) => !["calendar", "calendar_edit", "invite", "files", "files_edit", "share", "contacts", "contacts_edit", "contacts_delete"].includes(g.id)).map((g) => ({ ...g, description: g.label, hidden: g.id === "accounts" })), tools: TOOLS.filter((t) => !["calendar", "calendar_edit", "invite", "files", "files_edit", "share", "contacts", "contacts_edit", "contacts_delete"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
+  { id: "mail", label: "Mail", description: "Read, organise and draft mail", included: true, groups: GROUPS.filter((g) => !["calendar", "calendar_edit", "invite", "files", "files_edit", "share", "contacts", "contacts_edit", "contacts_delete", "tasks", "tasks_edit", "tasks_delete"].includes(g.id)).map((g) => ({ ...g, description: g.label, hidden: g.id === "accounts" })), tools: TOOLS.filter((t) => !["calendar", "calendar_edit", "invite", "files", "files_edit", "share", "contacts", "contacts_edit", "contacts_delete", "tasks", "tasks_edit", "tasks_delete"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
   { id: "calendar", label: "Calendar", description: "Read and change calendar events", groups: GROUPS.filter((g) => ["calendar", "calendar_edit", "invite"].includes(g.id)).map((g) => ({ ...g, description: g.id === "invite" ? "events with guests, and replies to invitations" : g.label })), tools: TOOLS.filter((t) => ["calendar", "calendar_edit", "invite"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
   { id: "files", label: "Files", description: "Find, read and organise files", groups: GROUPS.filter((g) => ["files", "files_edit", "share"].includes(g.id)).map((g) => ({ ...g, description: g.id === "share" ? "Share files and folders with other people" : g.label })), tools: TOOLS.filter((t) => ["files", "files_edit", "share"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
   { id: "contacts", label: "Contacts", description: "Search and change contacts", groups: GROUPS.filter((g) => ["contacts", "contacts_edit", "contacts_delete"].includes(g.id)).map((g) => ({ ...g, description: g.label })), tools: TOOLS.filter((t) => ["contacts", "contacts_edit", "contacts_delete"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
+  { id: "tasks", label: "Tasks", description: "List and change tasks", groups: GROUPS.filter((g) => ["tasks", "tasks_edit", "tasks_delete"].includes(g.id)).map((g) => ({ ...g, description: g.label })), tools: TOOLS.filter((t) => ["tasks", "tasks_edit", "tasks_delete"].includes(t.group)).map((t) => t.name), providers: ["google", "microsoft"] },
 ];
 
 const OWNER = "owner@example.test";
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
-  const groups = { read: true, organise: true, draft: true, send: false, settings: false, calendar: true, calendar_edit: true, invite: false, files: true, files_edit: true, share: false, contacts: true, contacts_edit: true, contacts_delete: false, accounts: true, ...(extra.groups || {}) };
+  const groups = { read: true, organise: true, draft: true, send: false, settings: false, calendar: true, calendar_edit: true, invite: false, files: true, files_edit: true, share: false, contacts: true, contacts_edit: true, contacts_delete: false, tasks: true, tasks_edit: true, tasks_delete: false, accounts: true, ...(extra.groups || {}) };
   const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
-  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, ...["calendar", "files", "contacts"].map((id) => ({ id, state: services[id] ? "on" : "needs_permission" }))], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
+  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, ...["calendar", "files", "contacts", "tasks"].map((id) => ({ id, state: services[id] ? "on" : "needs_permission" }))], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }
 
 function fixtures(name) {

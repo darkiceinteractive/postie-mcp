@@ -42,7 +42,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 <img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
 
-1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. For Calendar, Files or Contacts, enable the Google Calendar API, Google Drive API or People API respectively in the same project.
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. For Calendar, Files, Contacts or Tasks, enable the Google Calendar API, Google Drive API, People API or Tasks API respectively in the same project.
 2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
 3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
    - Application home page: `<your address>`
@@ -87,10 +87,13 @@ Each mailbox has its own switches:
 | Contacts | Search and read contacts, list contact groups | on |
 | Contact changes | Create and update contacts, save a suggested contact | on |
 | Delete contacts | Delete a contact | off |
+| Tasks | List task lists, list and read tasks | on |
+| Task changes | Create, update and complete tasks, create and rename task lists | on |
+| Delete tasks | Delete a task or a task list | off |
 
 Files, File changes and Share need the Files service below. Without it an account keeps working for mail and the file tools are refused with a message saying what is missing. There is no tool that deletes a file for good: trash goes to the provider's own trash or recycle bin, and you can restore it there.
 
-The three contact switches work only once the account has been given the Contacts service (see below). Without it, contact tools are refused with a message that says which permission is missing.
+The three contact switches work only once the account has been given the Contacts service, and the three task switches only once it has been given the Tasks service (see below). Without it, contact tools are refused with a message that says which permission is missing.
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
@@ -106,12 +109,13 @@ A service is a named bundle of extra permissions at the provider:
 | Calendar | `calendar.readonly`, `calendar.events` | `Calendars.Read`, `Calendars.ReadWrite` | The calendar tools |
 | Files | `drive` (Drive API must be enabled in your project) | `Files.ReadWrite` | Files, File changes and Share tools |
 | Contacts | `contacts`, `contacts.other.readonly` | `Contacts.ReadWrite`, `People.Read` | Contact tools, including suggested contacts |
+| Tasks | `tasks` | `Tasks.ReadWrite` | Task tools |
 
 Calendar is never asked for unless you tick it. A mailbox linked without it stays fully working for mail, and the calendar tools are refused for it with a message saying the permission is missing.
 
 The read tools accept the read-only permission or the read and write one, but Postie asks for the read and write one so a single sign-in covers every file tool. On Google, `drive` is a restricted scope. Your own unverified app can use it for your own accounts, as it does Gmail, with the 100-user cap. Microsoft's `Files.ReadWrite` covers the account's own OneDrive; it does not reach files other people shared with the account.
 
-The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. You can give a service in two ways:
+The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. Read-only task permissions (`tasks.readonly`, `Tasks.Read`) are enough for listing and reading tasks, but not for changes. You can give a service in two ways:
 
 - Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
@@ -128,7 +132,7 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, and `Contacts.ReadWrite People.Read` for Contacts.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, `Contacts.ReadWrite People.Read` for Contacts, and `Tasks.ReadWrite` for Tasks.
 4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.

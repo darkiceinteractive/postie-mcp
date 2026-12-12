@@ -43,6 +43,7 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 | Outgoing mail | Gmail messages are built by `src/mime.ts`, which emits only the allowed headers and rejects CR or LF in any header value. Outlook drafts are Graph JSON built in `src/outlook-tools.ts` |
 | File tools | Rows and zod inputs in `src/files-tools.ts`; Google Drive calls in `src/google-drive.ts`, OneDrive calls in `src/onedrive.ts`. Groups `files`, `files_edit` and `share` in `src/tools.ts`; the `files` service in `SERVICES` |
 | Contact tools | `src/contacts-tools.ts` holds the rows and the shared contact shape. Google calls the People API, Microsoft calls Graph contacts and `/me/people`. `src/areas/contacts.ts` declares the scopes and the `contacts`, `contacts_edit` and `contacts_delete` groups |
+| Task tools | `src/tasks-tools.ts` holds the rows and shared task shape. Google calls the Tasks API, Microsoft calls Graph To Do. `src/areas/tasks.ts` declares the scopes and groups. Microsoft keeps a due time; Google drops it and the result says so |
 | Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
 | Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
 | Linking a mailbox | `src/google-link.ts` and `src/microsoft-link.ts` |

@@ -44,6 +44,7 @@ export interface AccountSummary {
  * for a Google account `graph` is unset.
  */
 export interface ToolCtx {
+  canReadMail: boolean;
   gmail: GmailClient;
   google?: GoogleApiClient;
   // Set for Microsoft accounts only.

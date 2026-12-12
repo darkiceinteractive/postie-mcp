@@ -22,6 +22,8 @@ export const MS_SCOPES = {
   contactsRead: "Contacts.Read",
   contactsWrite: "Contacts.ReadWrite",
   people: "People.Read",
+  tasksRead: "Tasks.Read",
+  tasksWrite: "Tasks.ReadWrite",
 } as const;
 
 // Status "ok" needs all of these. MailboxSettings.Read lists categories (labels) and inbox rules.
@@ -65,6 +67,7 @@ const IMPLIED: Record<string, string> = {
   "calendars.read": "calendars.readwrite",
   [FILE_SCOPES.microsoft.read.toLowerCase()]: FILE_SCOPES.microsoft.write.toLowerCase(),
   [MS_SCOPES.contactsRead.toLowerCase()]: MS_SCOPES.contactsWrite.toLowerCase(),
+  [MS_SCOPES.tasksRead.toLowerCase()]: MS_SCOPES.tasksWrite.toLowerCase(),
 };
 
 /** True when `required` was granted, or a permission that includes it was. Compared without case. */

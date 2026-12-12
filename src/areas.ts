@@ -2,6 +2,7 @@ import { mail } from "./areas/mail";
 import { calendar } from "./areas/calendar";
 import { files } from "./areas/files";
 import { contacts } from "./areas/contacts";
+import { tasks } from "./areas/tasks";
 import type { Provider, ToolDef } from "./mail-tools";
 
 export interface AreaGroup {
@@ -24,7 +25,7 @@ export interface Area {
   included?: boolean;
 }
 
-export const AREAS: Area[] = [mail, calendar, files, contacts];
+export const AREAS: Area[] = [mail, calendar, files, contacts, tasks];
 
 export function deriveAreas(areas: Area[]) {
   const tools = areas.flatMap((area) => area.tools);

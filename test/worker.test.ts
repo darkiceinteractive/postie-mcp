@@ -7,6 +7,7 @@ import { SCOPES } from "../src/tools";
 import { CALENDAR_SCOPES } from "../src/calendar-tools";
 import { FILE_SCOPES } from "../src/files-tools";
 import { CONTACT_SCOPES } from "../src/contacts-tools";
+import { TASK_SCOPES } from "../src/tasks-tools";
 import type { Env } from "../src/env";
 import { resolveEnv } from "../src/setup";
 
@@ -623,6 +624,7 @@ describe("services on Google accounts", () => {
     expect(acct.services.calendar).toBe(false);
     expect(acct.services.files).toBe(false);
     expect(acct.services.contacts).toBe(false);
+    expect(acct.services.tasks).toBe(false);
     await stub().setAlias(acct.sub, "office");
     await stub().setSwitch(acct.sub, { group: "send" }, true);
     const { jar } = await uiLogin(OWNER);
@@ -683,7 +685,10 @@ describe("services on Google accounts", () => {
     expect(state.services.find((s: any) => s.id === "contacts")).toEqual({ id: "contacts", label: "Contacts", description: expect.any(String) });
     expect(state.accounts.find((x: any) => x.alias === "a").services.contacts).toBe(false);
     expect(state.accounts.find((x: any) => x.alias === "b").services.contacts).toBe(false);
-    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other]));
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other, TASK_SCOPES.google.write]));
+    expect(state.services.find((s: any) => s.id === "tasks")).toEqual({ id: "tasks", label: "Tasks", description: expect.any(String) });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.tasks).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.tasks).toBe(false);
   });
 });
 
@@ -752,7 +757,7 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(s).toMatchObject({ origin: ORIGIN, homeUrl: ORIGIN, privacyUrl: `${ORIGIN}/privacy`, authorizedDomain: "example.com" });
     expect(s.redirectUris).toEqual([`${ORIGIN}/login/callback`, `${ORIGIN}/google/callback`]);
     expect(s.scopes.required).toEqual(["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose]);
-    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events, FILE_SCOPES.google.write, CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other]));
+    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events, FILE_SCOPES.google.write, CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other, TASK_SCOPES.google.write]));
     expect(s.setupCodeTooShort).toBeUndefined();
     expect(JSON.stringify(s)).not.toContain(CODE);
   });
