@@ -1,4 +1,4 @@
-// Fake Google for tests: Google's sign-in and token endpoints and the Gmail API, answered by msw handlers with no network.
+// Fake Google for tests: Google's sign-in and token endpoints, the Gmail API and the Calendar API, answered by msw handlers with no network.
 // Tests set mailboxes and failures on `fake`, call fake.reset() between tests, and read fake.calls to see what the server sent.
 // The access token carries the mailbox address, which is how a handler finds the mailbox. Unmocked requests throw. All values are fake.
 import { HttpResponse, getResponse, http } from "msw";
@@ -49,13 +49,42 @@ export function gmailMessage(m: MsgSpec) {
   };
 }
 
+export interface FakeCalendarEvent {
+  id: string;
+  status?: string;
+  summary?: string;
+  description?: string;
+  location?: string;
+  start: { date?: string; dateTime?: string; timeZone?: string };
+  end: { date?: string; dateTime?: string; timeZone?: string };
+  attendees?: { email: string; displayName?: string; responseStatus?: string; self?: boolean; organizer?: boolean; comment?: string }[];
+  organizer?: { email: string; displayName?: string; self?: boolean };
+  recurrence?: string[];
+  htmlLink?: string;
+}
+
+export interface FakeCalendar {
+  id: string;
+  summary: string;
+  primary?: boolean;
+  accessRole: "freeBusyReader" | "reader" | "writer" | "owner";
+  timeZone: string;
+  events: FakeCalendarEvent[];
+}
+
 export const fake = {
+  // Calendars of each mailbox, found through the address in the access token like mailboxes. "primary" is the calendar with primary set.
+  calendars: {} as Record<string, FakeCalendar[]>,
+  calendarDown: new Set<string>(),
+  // Calendars per calendarList page, so a test can make the list span pages.
+  calendarPageSize: 250,
+  eventSeq: 0,
   invalidGrant: new Set<string>(),
   gmailDown: new Set<string>(),
   mailboxes: {} as Record<string, ReturnType<typeof gmailMessage>[][]>,
   codes: {} as Record<string, { sub: string; email: string; scope: string; refresh?: string; emailVerified?: boolean }>,
   // kind "token" marks a refresh-token request to the OAuth endpoint; everything else is a Gmail call.
-  calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" }[],
+  calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" | "calendar" }[],
   unauthorized: new Set<string>(),
   revoked: [] as string[],
   attachmentSize: 1200,
@@ -78,6 +107,10 @@ export const fake = {
     this.gmailDown.clear();
     this.unauthorized.clear();
     this.mailboxes = {};
+    this.calendars = {};
+    this.calendarDown.clear();
+    this.calendarPageSize = 250;
+    this.eventSeq = 0;
     this.codes = {};
     this.calls = [];
     this.revoked = [];
@@ -122,6 +155,107 @@ const handlers = [
     if (fake.revokeFails) return HttpResponse.json({ error: "server_error" }, { status: 500 });
     fake.revoked.push(String((await request.formData()).get("token") ?? ""));
     return HttpResponse.json({});
+  }),
+  // The Calendar API lives on www.googleapis.com, which msw intercepts here; gapi.test matches a GOOGLE_API_BASE override.
+  http.all(/^https:\/\/(?:gapi\.test|www\.googleapis\.com)\/calendar\/v3\/(.*)$/, async ({ request }) => {
+    const url = new URL(request.url);
+    const path = url.pathname.replace("/calendar/v3/", "");
+    const { auth, email } = mailboxFor(request as unknown as Request);
+    const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
+    const body = text ? JSON.parse(text) : undefined;
+    fake.calls.push({ method: request.method, path: path + url.search, body, auth: email, kind: "calendar" });
+    if (fake.unauthorized.has(email)) return HttpResponse.json({ error: { message: "invalid credentials" } }, { status: 401 });
+    if (fake.calendarDown.has(email)) return HttpResponse.json({ error: { message: "backend error" } }, { status: 500 });
+    const calendars = fake.calendars[email] ?? [];
+    const find = (id: string) => (id === "primary" ? calendars.find((c) => c.primary) : calendars.find((c) => c.id === id));
+    const notFound = () => HttpResponse.json({ error: { message: "Not Found", errors: [{ reason: "notFound" }] } }, { status: 404 });
+    const when = (t: { date?: string; dateTime?: string }) => Date.parse(t.dateTime ?? t.date ?? "");
+
+    if (path === "users/me/calendarList") {
+      const offset = Number(url.searchParams.get("pageToken") ?? 0);
+      const page = calendars.slice(offset, offset + fake.calendarPageSize);
+      return HttpResponse.json({
+        items: page.map((c) => ({ id: c.id, summary: c.summary, primary: c.primary, accessRole: c.accessRole, timeZone: c.timeZone })),
+        ...(calendars.length > offset + fake.calendarPageSize ? { nextPageToken: String(offset + fake.calendarPageSize) } : {}),
+      });
+    }
+
+    if (path === "freeBusy" && request.method === "POST") {
+      const min = Date.parse(body.timeMin);
+      const max = Date.parse(body.timeMax);
+      const out: Record<string, unknown> = {};
+      for (const item of body.items as { id: string }[]) {
+        const c = find(item.id);
+        out[item.id] = c
+          ? {
+              busy: c.events
+                .filter((e) => e.status !== "cancelled" && when(e.end) > min && when(e.start) < max)
+                .map((e) => ({ start: new Date(when(e.start)).toISOString(), end: new Date(when(e.end)).toISOString() })),
+            }
+          : { errors: [{ domain: "global", reason: "notFound" }] };
+      }
+      return HttpResponse.json({ kind: "calendar#freeBusy", timeMin: body.timeMin, timeMax: body.timeMax, calendars: out });
+    }
+
+    const m = /^calendars\/([^/]+)\/events(?:\/([^/]+))?$/.exec(path);
+    if (!m) return HttpResponse.json({ error: { message: `unhandled ${path}` } }, { status: 404 });
+    const cal = find(decodeURIComponent(m[1]));
+    if (!cal) return notFound();
+    const eventId = m[2] ? decodeURIComponent(m[2]) : undefined;
+
+    if (!eventId && request.method === "GET") {
+      const min = Date.parse(url.searchParams.get("timeMin") ?? "");
+      const max = Date.parse(url.searchParams.get("timeMax") ?? "");
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      const maxResults = Number(url.searchParams.get("maxResults") ?? 250);
+      const items = cal.events
+        .filter((e) => e.status !== "cancelled" && when(e.end) > min && when(e.start) < max)
+        .filter((e) => !q || [e.summary, e.description, e.location].some((v) => v?.toLowerCase().includes(q)))
+        .sort((a, b) => when(a.start) - when(b.start))
+        .slice(0, maxResults);
+      return HttpResponse.json({ kind: "calendar#events", timeZone: cal.timeZone, items });
+    }
+
+    if (!eventId && request.method === "POST") {
+      const id = `ev${++fake.eventSeq}`;
+      const attendees = (body.attendees as { email: string }[] | undefined)?.map((a) => ({ ...a, responseStatus: "needsAction" }));
+      const event: FakeCalendarEvent = {
+        ...body,
+        id,
+        status: "confirmed",
+        htmlLink: `https://calendar.test/event?eid=${id}`,
+        organizer: { email: cal.id, self: true },
+        ...(attendees ? { attendees: [{ email: cal.id, self: true, organizer: true, responseStatus: "accepted" }, ...attendees] } : {}),
+      };
+      cal.events.push(event);
+      return HttpResponse.json(event);
+    }
+
+    const event = cal.events.find((e) => e.id === eventId);
+    if (!event) return notFound();
+    if (request.method === "GET") return HttpResponse.json(event);
+    if (request.method === "DELETE") {
+      cal.events.splice(cal.events.indexOf(event), 1);
+      return new HttpResponse(null, { status: 204 });
+    }
+    if (request.method === "PATCH") {
+      const { attendeesOmitted, ...rest } = body;
+      for (const [key, value] of Object.entries(rest)) {
+        if (value === null) delete (event as unknown as Record<string, unknown>)[key];
+        else if (key === "start" || key === "end") {
+          // A patched time replaces the stored one; a null member removes that member.
+          (event as unknown as Record<string, unknown>)[key] = Object.fromEntries(Object.entries(value as object).filter(([, v]) => v !== null));
+        } else if (key === "attendees" && attendeesOmitted) {
+          // With attendeesOmitted only the answers of the attendees sent are applied.
+          for (const a of value as { email: string }[]) {
+            const stored = event.attendees?.find((x) => x.email === a.email);
+            if (stored) Object.assign(stored, a);
+          }
+        } else (event as unknown as Record<string, unknown>)[key] = value;
+      }
+      return HttpResponse.json(event);
+    }
+    return HttpResponse.json({ error: { message: `unhandled ${request.method} ${path}` } }, { status: 405 });
   }),
   http.all(/^https:\/\/gmail\.test\/gmail\/v1\/users\/me\/(.*)$/, async ({ request }) => {
     const url = new URL(request.url);

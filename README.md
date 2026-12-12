@@ -72,8 +72,8 @@ To add another mailbox, open your server address in a browser (Claude gives you 
 
 - One connector for claude.ai, Claude Desktop, Claude Code and other MCP clients.
 - A page to add and remove accounts, give each a short name, pick a default and check each one is working.
-- Switches per account for what Claude can do: Read, Organise, Draft, Send, Settings. Send is off until you turn it on.
-- Services: extra permissions an account can be given later, such as Mail settings, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
+- Switches per account for what Claude can do: Read, Organise, Draft, Send, Settings, Calendar, Calendar changes, Invites. Send and Invites are off until you turn them on.
+- Services: extra permissions an account can be given later, such as Mail settings or Calendar, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
 - Search one account by name, or all of them at once. Results say which account each came from.
 - Your own server, your own Google app (and Microsoft app, if you add Microsoft mailboxes), your own tokens. Nothing goes through anyone else.
 
@@ -118,7 +118,7 @@ The steps that are yours: signing in to Cloudflare, the Google console clicks, s
 Optional. Outlook.com, Hotmail and Microsoft 365 work or school mailboxes go in the same connector as your Gmail accounts. You still sign in to the server with your Google owner address.
 
 1. In the Microsoft Entra admin center, register an app for "Accounts in any organizational directory and personal Microsoft accounts", with a Web redirect URI of `https://<your-address>/microsoft/callback`.
-2. Make a client secret and add the Microsoft Graph delegated permissions `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read` (plus `MailboxSettings.ReadWrite` for the Mail settings service).
+2. Make a client secret and add the Microsoft Graph delegated permissions `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read` (plus `MailboxSettings.ReadWrite` for the Mail settings service, and `Calendars.Read Calendars.ReadWrite` for the Calendar service).
 3. Sign in to your server and paste the client ID and secret value under **Add a Microsoft account**. Then add each mailbox.
 
 The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp microsoft-steps --url https://<your-address>` prints them. To keep the app as server secrets instead, set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
@@ -145,9 +145,14 @@ Then open the account page at your server address and add each mailbox.
 | Draft | `create_draft`, `reply_draft`, `forward_draft`, `update_draft`, `delete_draft` | on |
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
+| Calendar | `list_calendars`, `list_events`, `get_event`, `find_free_time` | on |
+| Calendar changes | `create_event`, `update_event`, `delete_event` (events with no guests) | on |
+| Invites | the same three for events with guests, and `respond_event` | off |
 | Accounts | `add_account` (returns the link to the account page) | on |
 
-Every tool takes an `account`: a short name, an address, or `all` for `search` and `check_new_mail`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
+Every tool takes an `account`: a short name, an address, or `all` for `search`, `check_new_mail`, `list_calendars` and `list_events`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
+
+Calendar is an optional service. Tick it when you add a Google or Microsoft account, or press Allow on an existing account's Permissions panel, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, event descriptions are passed to Claude as untrusted text, and an event with guests or an answer to an invitation needs the Invites switch.
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 

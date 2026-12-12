@@ -2,6 +2,7 @@
 // The pure parts live here: name, base scopes, how a granted scope is matched, which scope a tool needs and which handler runs it.
 // The parts that hold state (tokens, API clients, revoke, the live check, photos, new mail) are an exhaustive switch in hub.ts
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
+import { CALENDAR_SCOPES, MS_CALENDAR_SCOPES } from "./calendar-tools";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
 
@@ -48,7 +49,7 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   },
 };
 
-export type ServiceId = "settings";
+export type ServiceId = "settings" | "calendar";
 
 export interface ServiceInfo {
   label: string;
@@ -66,6 +67,15 @@ export const SERVICES: Record<ServiceId, ServiceInfo> = {
     label: "Mail settings",
     description: "Filters, inbox rules and send-as addresses. Needed for the Settings switch.",
     scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite] },
+  },
+  // Google needs calendar.readonly as well: calendarList and freeBusy do not accept calendar.events.
+  calendar: {
+    label: "Calendar",
+    description: "Read calendars and events, find free time, and change events. Needed for the Calendar, Calendar changes and Invites switches.",
+    scopes: {
+      google: [CALENDAR_SCOPES.read, CALENDAR_SCOPES.events],
+      microsoft: [MS_CALENDAR_SCOPES.read, MS_CALENDAR_SCOPES.readWrite],
+    },
   },
 };
 

@@ -42,7 +42,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 <img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
 
-1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable.
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. If you will give any account the Calendar service, also enable the **Google Calendar API** in the same project.
 2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
 3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
    - Application home page: `<your address>`
@@ -78,12 +78,24 @@ Each mailbox has its own switches:
 | Draft | Write, reply and forward as drafts | on |
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
+| Calendar | List calendars and events, open one event, find free time | on |
+| Calendar changes | Create, change and delete events that have no guests | on |
+| Invites | Create, change or delete events that have guests, and answer invitations | off |
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
+The three calendar switches only matter for a mailbox that was given the Calendar service (see below). Anything that invites other people, or answers an invitation, stays off until you switch Invites on for that mailbox.
+
 ### Services and permissions
 
-A service is a named bundle of extra permissions at the provider. This release has one, **Mail settings** (Google `gmail.settings.basic`, Microsoft `MailboxSettings.ReadWrite`), which the Settings tools need. You can give it in two ways:
+A service is a named bundle of extra permissions at the provider. There are two:
+
+| Service | Google | Microsoft | Needed for |
+|---|---|---|---|
+| Mail settings | `gmail.settings.basic` | `MailboxSettings.ReadWrite` | The Settings tools |
+| Calendar | `calendar.readonly`, `calendar.events` | `Calendars.Read`, `Calendars.ReadWrite` | The calendar tools |
+
+Calendar is never asked for unless you tick it. A mailbox linked without it stays fully working for mail, and the calendar tools are refused for it with a message saying the permission is missing. You can give a service in two ways:
 
 - Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
@@ -100,7 +112,7 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service, and `Calendars.Read Calendars.ReadWrite` if you want the Calendar service.
 4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.

@@ -5,11 +5,13 @@
 import { z } from "zod";
 import { fromB64, toB64 } from "./crypto";
 import type { GmailClient } from "./gmail";
+import type { GoogleApiClient } from "./google-api";
 import type { GraphClient } from "./graph";
 import { MS_SCOPES } from "./microsoft";
 import * as outlook from "./outlook-tools";
 import { buildMessage, toRaw } from "./mime";
-import { MAX_ATTACHMENT_BYTES, ToolError, bareAddress, splitAddresses, untrusted } from "./tool-common";
+import { CALENDAR_TOOLS } from "./calendar-tools";
+import { MAX_ATTACHMENT_BYTES, ToolError, bareAddress, splitAddresses, stringList, untrusted } from "./tool-common";
 
 /** Gmail OAuth scopes. Each tool row names the one it needs. */
 export const SCOPES = {
@@ -23,7 +25,7 @@ export const SCOPES = {
 export const BASE_SCOPES: string[] = [SCOPES.read, SCOPES.modify, SCOPES.compose];
 
 /** The tool groups. The owner switches them on or off per account. GROUPS gives the starting state. */
-export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts";
+export type Group = "read" | "organise" | "draft" | "send" | "settings" | "calendar" | "calendar_edit" | "invite" | "accounts";
 
 /** `label` is shown on the account page. `defaultOn` is the starting switch: Send and Settings start off. */
 export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
@@ -32,6 +34,10 @@ export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   draft: { label: "Draft", defaultOn: true },
   send: { label: "Send", defaultOn: false },
   settings: { label: "Settings", defaultOn: false },
+  calendar: { label: "Calendar", defaultOn: true },
+  calendar_edit: { label: "Calendar changes", defaultOn: true },
+  // Any event with attendees, and replies to invitations.
+  invite: { label: "Invites", defaultOn: false },
   accounts: { label: "Accounts", defaultOn: true },
 };
 
@@ -55,6 +61,8 @@ export interface AccountSummary {
  */
 export interface ToolCtx {
   gmail: GmailClient;
+  // Google APIs other than Gmail (Calendar). Set for Google accounts only.
+  google?: GoogleApiClient;
   // Set for Microsoft accounts only.
   graph?: GraphClient;
   provider: Provider;
@@ -84,6 +92,9 @@ export interface ToolDef {
   allowAll?: boolean;
   // Fan-out lowers `max_results` per account to fit the subrequest budget.
   budgeted?: boolean;
+  // Calendar rows that change events: whether this call involves people other than the account (attendees given, or on the
+  // stored event). hub.ts then also requires the invite group. It may read the event, so the hub calls it only when Invites is off.
+  withAttendees?: (ctx: ToolCtx, args: any) => Promise<boolean>;
   readOnly?: boolean;
   destructive?: boolean;
 }
@@ -105,22 +116,6 @@ const threadId = mailId("Thread id (a Gmail thread id or an Outlook conversation
 const messageId = mailId("Message id");
 const draftId = mailId("Draft id");
 const htmlBody = z.string().min(1).optional().describe("Optional HTML version of the body, for tables, headings or links. Gmail drafts keep body as the plain-text part. Outlook drafts keep only the HTML and ignore body, which is still required.");
-// Some clients send an array argument as a string: a JSON array or a comma-separated list.
-// Anything that still does not parse falls through to the array check and is rejected there.
-function listFromString(v: unknown): unknown {
-  if (typeof v !== "string") return v;
-  const s = v.trim();
-  if (s.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(s);
-      if (Array.isArray(parsed)) return parsed;
-    } catch {
-      // Not JSON, for example "[Team] <team@example.test>": treat it as a comma-separated list.
-    }
-  }
-  return splitAddresses(s);
-}
-const stringList = <T extends z.ZodType>(inner: T) => z.preprocess(listFromString, inner);
 const addresses = (min = 0) => stringList(z.array(z.string().min(1)).min(min).max(50));
 const labelList = () => stringList(z.array(z.string()).default([]));
 
@@ -601,6 +596,8 @@ export const TOOLS: ToolDef[] = [
     input: z.object({ account }),
     handler: async (ctx) => ({ account: ctx.alias, ...((await ctx.gmail.listSendAs()) as object) }),
   }),
+
+  ...CALENDAR_TOOLS,
 
   // Accounts: needs no mailbox. It only gives the link where the owner adds an account.
   tool({

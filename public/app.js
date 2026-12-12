@@ -33,8 +33,16 @@ const GROUP_HINT = {
   draft: "Write, reply and forward as drafts",
   send: "Send a draft you have reviewed",
   settings: "Filters or inbox rules, send-as addresses",
+  calendar: "List calendars and events, find free time",
+  calendar_edit: "Create, change and delete events with no guests",
+  invite: "Events with guests, and replies to invitations",
   accounts: "Hand out the link to this page",
 };
+
+// Groups that work only once the account has been given a service's permissions. Switches stay usable; the page says the permission is missing.
+const GROUP_SERVICE = { calendar: "calendar", calendar_edit: "calendar", invite: "calendar" };
+// Switches that get the amber style: they act on other people or change what the account may do.
+const CAREFUL = new Set(["send", "settings", "invite"]);
 
 const LEGEND = {
   read: "search and open",
@@ -42,6 +50,9 @@ const LEGEND = {
   draft: "write, reply, forward as drafts",
   send: "send a reviewed draft",
   settings: "filters or inbox rules, send-as",
+  calendar: "read events, find free time",
+  calendar_edit: "create, change, delete events without guests",
+  invite: "events with guests, replies to invitations",
 };
 
 // Keep in step with the prompts in src/mcp.ts.
@@ -716,15 +727,26 @@ function accountCell(a) {
   );
 }
 
-// One group switch. Send and Settings get the "careful" (amber) style.
+// The service this group needs, when the account has not been given it. Null when none is needed or it is granted.
+function missingService(state, a, g) {
+  const id = GROUP_SERVICE[g.id];
+  if (!id || a.services?.[id] !== false) return null;
+  return state.services.find((s) => s.id === id) || null;
+}
+
+const allowHref = (a, id) => `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(id)}`;
+
+// One group switch. Send, Settings and Invites get the "careful" (amber) style.
 function switchCell(state, a, i, g) {
   const hintId = `hint-${i}-${g.id}`;
   const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });
   input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { group: g.id, on: input.checked }), a.sub));
-  const careful = g.id === "send" || g.id === "settings";
+  const careful = CAREFUL.has(g.id);
+  const missing = missingService(state, a, g);
+  const hint = missing ? `${GROUP_HINT[g.id] || ""}. ${missing.label} is not allowed for this account yet.` : GROUP_HINT[g.id] || "";
   return role(
     "cell",
-    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, GROUP_HINT[g.id] || "")))),
+    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}${missing ? " not-granted" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, hint)))),
   );
 }
 
@@ -739,7 +761,15 @@ function toolsRow(state, a, i, span) {
         input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { tool: t.name, on: input.checked }), a.sub));
         return el("li", {}, el("label", { class: "tool", title: t.description }, input, el("span", { class: "tool-name" }, t.name)));
       });
-    return el("div", { class: `tool-group${on ? "" : " is-off"}` }, el("h3", {}, g.label, on ? "" : el("span", { class: "off" }, " (switched off)")), el("ul", {}, list));
+    const missing = missingService(state, a, g);
+    const again = missing && el("a", { class: "not-granted-link", href: allowHref(a, missing.id), "data-fk": `${a.sub}|again:${g.id}` }, `Allow ${missing.label}`, vh(` for ${a.alias}`));
+    return el(
+      "div",
+      { class: `tool-group${on ? "" : " is-off"}${missing ? " not-granted" : ""}` },
+      el("h3", {}, g.label, on ? "" : el("span", { class: "off" }, " (switched off)"), missing ? el("span", { class: "off" }, " (not granted)") : ""),
+      again ? el("p", { class: "perm-note" }, `${missing.label} is not allowed for this account yet. `, again, ".") : "",
+      el("ul", {}, list),
+    );
   });
   const row = role("row", el("tr", { class: "tools-row", id: `tools-${i}`, hidden: !open.has(a.sub) }, role("cell", el("td", { colspan: span }, el("div", { class: "tools-panel" }, el("div", { class: "tool-groups" }, groups))))));
   return row;
@@ -751,7 +781,7 @@ function permsRow(state, a, i, span) {
     el("li", {}, el("div", {}, el("span", { class: "perm-name" }, "Mail"), el("span", { class: "perm-desc" }, "Read, organise and draft mail")), el("span", { class: "perm-state" }, "Always included")),
     ...state.services.map((s) => {
       const granted = a.services[s.id] === true;
-      const href = `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(s.id)}`;
+      const href = allowHref(a, s.id);
       return el(
         "li",
         {},
@@ -860,7 +890,7 @@ function board(state, cols) {
   const heads = [
     role("columnheader", el("th", { class: "l c-berth", scope: "col" }, "Short name")),
     role("columnheader", el("th", { class: "l", scope: "col" }, "Account")),
-    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${g.id === "send" || g.id === "settings" ? " hot" : ""}`, scope: "col" }, g.label))),
+    ...cols.map((g) => role("columnheader", el("th", { class: `c-sw${CAREFUL.has(g.id) ? " hot" : ""}`, scope: "col" }, g.label))),
     role("columnheader", el("th", { class: "c-act", scope: "col" }, vh("Actions"))),
   ];
   const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));

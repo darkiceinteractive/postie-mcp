@@ -1,5 +1,7 @@
-// Helpers shared by the Gmail tools (tools.ts) and the Outlook tools (outlook-tools.ts).
+// Helpers shared by the Gmail tools (tools.ts), the Outlook tools (outlook-tools.ts) and the calendar tools (calendar-tools.ts).
 // Both providers wrap message bodies and attachment text with untrusted() and use the same attachment limit. Subjects, senders and snippets are not wrapped.
+
+import { z } from "zod";
 
 /** Largest attachment a tool will fetch. Both providers check it before returning any data. */
 export const MAX_ATTACHMENT_BYTES = 1_000_000;
@@ -37,3 +39,20 @@ export function splitAddresses(value: string): string[] {
 
 /** Returns the address inside <...>, or the trimmed input when there are no angle brackets. */
 export const bareAddress = (s: string) => (/<([^<>]+)>/.exec(s)?.[1] ?? s).trim();
+
+// Some clients send an array argument as a string: a JSON array or a comma-separated list.
+// Anything that still does not parse falls through to the array check and is rejected there.
+function listFromString(v: unknown): unknown {
+  if (typeof v !== "string") return v;
+  const s = v.trim();
+  if (s.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(s);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      // Not JSON, for example "[Team] <team@example.test>": treat it as a comma-separated list.
+    }
+  }
+  return splitAddresses(s);
+}
+export const stringList = <T extends z.ZodType>(inner: T) => z.preprocess(listFromString, inner);

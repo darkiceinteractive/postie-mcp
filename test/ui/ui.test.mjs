@@ -630,6 +630,38 @@ describe("account page in headless Chrome", { skip }, () => {
       ]);
     });
 
+    test("calendar adds three switches; Invites is amber and off, and ungranted calendar groups say so with an add-again link", async () => {
+      await visit("three");
+      const r = await ev(`JSON.stringify((() => {
+        const heads = [...document.querySelectorAll('.board thead th.c-sw')].map((h) => [h.textContent, h.classList.contains('hot')]);
+        const sw = (alias, g) => { const i = __t.row(alias).querySelector('input[aria-label="' + g + ' for ' + alias + '"]'); return { checked: i.checked, careful: i.closest('.switch').classList.contains('careful'), missing: i.closest('.switch').classList.contains('not-granted'), hint: i.closest('.switch').querySelector('small').textContent }; };
+        const groups = (alias) => [...__t.row(alias).querySelectorAll('.tool-group')].filter((g) => /Calendar|Invites/.test(g.querySelector('h3').textContent)).map((g) => ({ h: g.querySelector('h3').textContent, link: g.querySelector('.not-granted-link')?.getAttribute('href') || null }));
+        return { heads, personalCal: sw('personal', 'Calendar'), personalInvite: sw('personal', 'Invites'), studioCal: sw('studio', 'Calendar'), personalGroups: groups('personal'), studioGroups: groups('studio'), legend: document.querySelector('.legend').textContent };
+      })())`).then(JSON.parse);
+      assert.deepEqual(r.heads.map((h) => h[0]).slice(-3), ["Calendar", "Calendar changes", "Invites"]);
+      assert.deepEqual(r.heads.map((h) => h[1]).slice(-3), [false, false, true]);
+      assert.deepEqual([r.personalInvite.checked, r.personalInvite.careful], [false, true]);
+      assert.equal(r.personalCal.checked, true);
+      assert.equal(r.personalCal.careful, false);
+      assert.equal(r.personalCal.missing, true);
+      assert.match(r.personalCal.hint, /Calendar is not allowed for this account yet/);
+      assert.match(r.legend, /Invites events with guests/);
+      const personal = await subOf("personal");
+      assert.deepEqual(r.personalGroups.map((g) => g.link), Array(3).fill(`/google/start?account=${personal}&services=calendar`));
+      assert.ok(r.personalGroups.every((g) => /\(not granted\)/.test(g.h)));
+      assert.ok(r.studioGroups.every((g) => g.link));
+    });
+
+    test("a calendar group of an account that has been given Calendar shows no not-granted state", async () => {
+      await visit("three");
+      const personal = await subOf("personal");
+      await send("Page.navigate", { url: `${base}/google/start?account=${personal}&services=calendar` });
+      await waitFor("location.pathname === '/' && !!document.querySelector('tbody.berth')", "page after Allow");
+      await ev(PAGE_HELPERS);
+      const r = await ev(`JSON.stringify({ sw: __t.row('personal').querySelectorAll('.switch.not-granted').length, links: __t.row('personal').querySelectorAll('.not-granted-link').length, other: __t.row('studio').querySelectorAll('.switch.not-granted').length })`).then(JSON.parse);
+      assert.deepEqual(r, { sw: 0, links: 0, other: 3 });
+    });
+
     test("a Microsoft account's Allow goes to the Microsoft start route", async () => {
       await visit("three");
       await send("Page.navigate", { url: `${base}/microsoft/start` });
