@@ -38,6 +38,7 @@ import {
 } from "./events";
 import { GmailClient, GmailError, ReauthRequired, TokenCache } from "./gmail";
 import { revokeToken, type TokenResponse } from "./google";
+import { GoogleApiClient, GoogleApiError } from "./google-api";
 import { type Folders, GraphClient, GraphError } from "./graph";
 import {
   MS_BASE_SCOPES,
@@ -539,14 +540,14 @@ export class Hub extends DurableObject<Env> {
   }
 
   // The API clients a handler gets for one account.
-  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph"> {
+  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph" | "google"> {
     switch (r.provider) {
       case "google":
-        return { gmail: this.clientFor(r, env, retryOn401), graph: undefined };
+        return { gmail: this.clientFor(r, env, retryOn401), graph: undefined, google: new GoogleApiClient(env, this.tokenCache(r, env), retryOn401) };
       case "microsoft": {
         // A Microsoft account gets a Gmail client that throws if a handler touches it.
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
-        return { gmail: none, graph: this.graphFor(r, env, retryOn401) };
+        return { gmail: none, graph: this.graphFor(r, env, retryOn401), google: undefined };
       }
       default:
         return unknownProvider(r.provider);
@@ -566,7 +567,8 @@ export class Hub extends DurableObject<Env> {
 
   private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
-    const reason = this.gate(this.view(r), def);
+    const view = this.view(r);
+    const reason = this.gate(view, def);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
     const env = await this.live();
     const ctx: ToolCtx = {
@@ -576,6 +578,7 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       accounts: this.summaries(),
       baseUrl,
+      hasScope: (scope) => PROVIDERS[r.provider].hasScope(view.scopes, scope),
     };
     try {
       // gate() has refused any tool without a handler for this provider.
@@ -602,7 +605,7 @@ export class Hub extends DurableObject<Env> {
         const accounts = this.listAccounts();
         if (accounts.length > 0 && !accounts.some((a) => this.toolOn(a, def))) return fail(`${name} is switched off`);
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
-        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl }, input)) };
+        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl, hasScope: () => false }, input)) };
       }
       if (input.account?.toLowerCase() === "all") {
         if (!def.allowAll) return fail(`${name} does not accept account "all"`);
@@ -620,6 +623,7 @@ export class Hub extends DurableObject<Env> {
     if (e instanceof ToolError || e instanceof MimeError) return e.message;
     if (e instanceof GmailError) return `Gmail API error ${e.status}: ${e.message}`;
     if (e instanceof GraphError) return `Microsoft Graph error ${e.status}: ${e.message}`;
+    if (e instanceof GoogleApiError) return `Google API error ${e.status}: ${e.message}`;
     if (e instanceof MicrosoftAuthError) return e.message;
     console.error("tool failure", e instanceof Error ? e.message : e);
     return "Unexpected error";
@@ -725,6 +729,7 @@ export class Hub extends DurableObject<Env> {
     }
     let args = input;
     let limit: number | undefined;
+    let fitNote: string | undefined;
     const asked = (input as { max_results?: number }).max_results;
     if (def.budgeted && typeof asked === "number" && eligible.length > 0) {
       // Per account: 1 list call, 1 call per thread, and up to 1 token refresh.
@@ -734,13 +739,18 @@ export class Hub extends DurableObject<Env> {
         args = { ...(input as object), max_results: cap };
       }
     }
-    // A 401 retry costs another subrequest, so it is off for budgeted tools.
-    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, !def.budgeted)));
+    if (def.fitBudget && eligible.length > 0) {
+      const fit = def.fitBudget(input, Math.floor(subrequestBudget(this.env) / eligible.length));
+      args = fit.args;
+      fitNote = fit.note;
+    }
+    // A 401 retry costs another subrequest, so it is off for tools that fit their calls to the budget.
+    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, !(def.budgeted || def.fitBudget))));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });
     });
-    if (limit === undefined) return { results, errors };
+    if (limit === undefined) return fitNote ? { results, errors, note: fitNote } : { results, errors };
     return {
       results,
       errors,

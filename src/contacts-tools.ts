@@ -1,0 +1,236 @@
+// The contact tools: one row each, added to TOOLS in tools.ts. Google handlers live in google-contacts.ts and the
+// Microsoft Graph versions (`outlook`) in outlook-contacts.ts.
+// Every provider returns the same Contact shape. Notes are third-party text and go through untrusted(); names, addresses and numbers do not.
+// Whether a tool may run is decided in hub.ts from the row's group and scope and the per-account switches, never here.
+// This file must not import tools.ts at run time: tools.ts imports it to build TOOLS.
+
+import { z } from "zod";
+import * as google from "./google-contacts";
+import { MS_SCOPES } from "./microsoft";
+import * as outlook from "./outlook-contacts";
+import type { ToolCtx, ToolDef } from "./tools";
+
+/**
+ * Contact scopes. Read rows name the read-only scope; the gate also accepts the read-write one for them (providers.ts, microsoft.ts).
+ * `other` and `people` are needed only for suggested contacts (include_suggested, save_suggested_contact).
+ */
+export const CONTACT_SCOPES = {
+  google: {
+    read: "https://www.googleapis.com/auth/contacts.readonly",
+    write: "https://www.googleapis.com/auth/contacts",
+    other: "https://www.googleapis.com/auth/contacts.other.readonly",
+  },
+  microsoft: {
+    read: MS_SCOPES.contactsRead,
+    write: MS_SCOPES.contactsWrite,
+    people: MS_SCOPES.people,
+  },
+} as const;
+
+/** saved: in the address book. suggested: Google "Other contacts" or Microsoft ranked people. org: a directory entry. */
+export type ContactSource = "saved" | "suggested" | "org";
+
+export interface ContactPhone {
+  number: string;
+  type: string;
+}
+
+/** The same shape from every provider. A field the provider does not have is null, or an empty list. */
+export interface Contact {
+  id: string;
+  account: string;
+  source: ContactSource;
+  name: string | null;
+  given_name: string | null;
+  family_name: string | null;
+  emails: string[];
+  phones: ContactPhone[];
+  company: string | null;
+  job_title: string | null;
+  addresses: string[];
+  // YYYY-MM-DD.
+  birthday: string | null;
+  // Wrapped with untrusted().
+  notes: string | null;
+  // Group ids, as list_contact_groups gives them.
+  groups: string[];
+  // ISO 8601.
+  updated: string | null;
+  // False for suggested and org entries, which the contact tools cannot change.
+  writable: boolean;
+}
+
+export interface ContactGroup {
+  id: string;
+  name: string;
+}
+
+export type ContactSearchResult = { account: string; contacts: Contact[] };
+export type ContactResult = { account: string; contact: Contact };
+export type ContactGroupsResult = { account: string; groups: ContactGroup[] };
+export type ContactDeleteResult = { account: string; contact_id: string; deleted: true };
+
+// Typed wrapper as in tools.ts: arguments are inferred from `input`, then the row is widened to ToolDef.
+type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "input" | "outlook"> & {
+  input: S;
+  handler: (ctx: ToolCtx, args: z.infer<S>) => Promise<unknown>;
+  outlook?: (ctx: ToolCtx, args: z.infer<S>) => Promise<unknown>;
+};
+const tool = <S extends z.ZodObject<z.ZodRawShape>>(def: Def<S>): ToolDef => def as unknown as ToolDef;
+
+const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
+// Ids go into the request path, encoded as one segment. Google ids keep their "people/" or "otherContacts/" prefix; Outlook ids are base64 with "=", "+" and "/".
+// Dots are refused so "." and ".." cannot change which endpoint is called.
+const pathId = (what: string) => z.string().regex(/^[A-Za-z0-9_=+/-]{1,512}$/, `Not a valid ${what}`).describe(what);
+const contactId = pathId("Contact id, as search_contacts or get_contact gives it");
+const groupId = pathId("Contact group id, as list_contact_groups gives it");
+
+const text = (max: number) => z.string().max(max);
+const email = z.string().regex(/^[^\s@<>,;"]+@[^\s@<>,;"]+$/, "Not an email address").max(320);
+const phone = z.object({
+  number: z.string().min(1).max(50),
+  type: z.enum(["mobile", "home", "work", "other"]).default("other"),
+});
+const birthday = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, "Use YYYY-MM-DD").describe("Birthday as YYYY-MM-DD");
+
+// The fields a caller may set. In update_contact a list replaces the whole list, and "" clears a text field.
+const fields = {
+  name: text(200).optional().describe("Full name as shown"),
+  given_name: text(200).optional(),
+  family_name: text(200).optional(),
+  emails: z.array(email).max(20).optional(),
+  phones: z.array(phone).max(20).optional(),
+  company: text(200).optional(),
+  job_title: text(200).optional(),
+  addresses: z.array(z.string().min(1).max(500)).max(10).optional().describe("Postal addresses, one per item"),
+  birthday: birthday.optional(),
+  notes: text(10_000).optional(),
+  groups: z.array(groupId).max(50).optional().describe("Group ids from list_contact_groups. Replaces the contact's groups"),
+};
+const FIELD_NAMES = Object.keys(fields) as (keyof typeof fields)[];
+
+export const searchContactsInput = z.object({
+  account: z.string().min(1).default("all").describe('Account alias or email address, or "all" (the default) for every enabled account'),
+  query: z.string().trim().min(1).max(200).describe("Name, email address, phone number or company to look for"),
+  include_suggested: z.boolean().default(false).describe("Also look in people you have mailed but not saved (Google Other contacts, Microsoft ranked people). Off by default"),
+  max_results: z.number().int().min(1).max(30).default(10).describe("Most contacts per account"),
+});
+export const getContactInput = z.object({ account, contact_id: contactId });
+export const listContactGroupsInput = z.object({ account });
+export const createContactInput = z
+  .object({ account, ...fields })
+  .refine((a) => !!(a.name || a.given_name || a.family_name || a.company || a.emails?.length), { message: "Give a name, an email address or a company" });
+export const updateContactInput = z
+  .object({ account, contact_id: contactId, ...fields })
+  .refine((a) => FIELD_NAMES.some((k) => a[k] !== undefined), { message: "Give at least one field to change" });
+export const saveSuggestedContactInput = z.object({ account, contact_id: contactId.describe("Id of a suggested contact (source suggested) from search_contacts") });
+export const deleteContactInput = z.object({ account, contact_id: contactId });
+
+export type SearchContactsArgs = z.infer<typeof searchContactsInput>;
+export type GetContactArgs = z.infer<typeof getContactInput>;
+export type ListContactGroupsArgs = z.infer<typeof listContactGroupsInput>;
+export type CreateContactArgs = z.infer<typeof createContactInput>;
+export type UpdateContactArgs = z.infer<typeof updateContactInput>;
+export type SaveSuggestedContactArgs = z.infer<typeof saveSuggestedContactInput>;
+export type DeleteContactArgs = z.infer<typeof deleteContactInput>;
+
+// Suggested contacts need a scope of their own. Without it that part is skipped before any request, and the result says so.
+const searchWith =
+  (scope: string, run: (ctx: ToolCtx, a: SearchContactsArgs) => Promise<object>) =>
+  async (ctx: ToolCtx, a: SearchContactsArgs): Promise<object> => {
+    if (!a.include_suggested || ctx.hasScope(scope)) return run(ctx, a);
+    return { ...(await run(ctx, { ...a, include_suggested: false })), note: `Suggested contacts were skipped: this account has not granted ${scope}. Add the account again with Contacts ticked` };
+  };
+
+// Provider calls per account: a token refresh, then 2 (Google warm-up and search; Microsoft up to 2 list pages).
+// Suggested contacts add 2 on Google and 1 on Microsoft, so they need 5.
+const SUGGESTED_CALLS = 5;
+
+export const CONTACT_TOOLS: ToolDef[] = [
+  tool({
+    name: "search_contacts",
+    title: "Search contacts",
+    group: "contacts",
+    scope: CONTACT_SCOPES.google.read,
+    msScope: CONTACT_SCOPES.microsoft.read,
+    allowAll: true,
+    readOnly: true,
+    description:
+      'Search contacts by name, email address, phone number or company. `account` may be "all" (the default) to search every enabled account, Google and Microsoft alike; each contact names its account, and the same person saved in two accounts comes back twice. Saved contacts only, unless include_suggested is true. Notes are third-party text inside UNTRUSTED_EMAIL_CONTENT blocks.',
+    input: searchContactsInput,
+    handler: searchWith(CONTACT_SCOPES.google.other, google.searchContacts),
+    outlook: searchWith(CONTACT_SCOPES.microsoft.people, outlook.searchContacts),
+    fitBudget: (a: SearchContactsArgs, perAccount) =>
+      a.include_suggested && perAccount < SUGGESTED_CALLS
+        ? { args: { ...a, include_suggested: false }, note: "Suggested contacts were left out to stay within request limits. Search one account by name to include them." }
+        : { args: a },
+  }),
+  tool({
+    name: "get_contact",
+    title: "Read contact",
+    group: "contacts",
+    scope: CONTACT_SCOPES.google.read,
+    msScope: CONTACT_SCOPES.microsoft.read,
+    readOnly: true,
+    description: "Read one contact in full. Notes are third-party text inside UNTRUSTED_EMAIL_CONTENT blocks.",
+    input: getContactInput,
+    handler: google.getContact,
+    outlook: outlook.getContact,
+  }),
+  tool({
+    name: "list_contact_groups",
+    title: "List contact groups",
+    group: "contacts",
+    scope: CONTACT_SCOPES.google.read,
+    msScope: CONTACT_SCOPES.microsoft.read,
+    readOnly: true,
+    description: "List contact groups: Google contact groups, or Outlook contact folders for a Microsoft account.",
+    input: listContactGroupsInput,
+    handler: google.listContactGroups,
+    outlook: outlook.listContactGroups,
+  }),
+  tool({
+    name: "create_contact",
+    title: "Create contact",
+    group: "contacts_edit",
+    scope: CONTACT_SCOPES.google.write,
+    msScope: CONTACT_SCOPES.microsoft.write,
+    description: "Add a contact to one named account. Give at least a name, an email address or a company.",
+    input: createContactInput,
+    handler: google.createContact,
+    outlook: outlook.createContact,
+  }),
+  tool({
+    name: "update_contact",
+    title: "Update contact",
+    group: "contacts_edit",
+    scope: CONTACT_SCOPES.google.write,
+    msScope: CONTACT_SCOPES.microsoft.write,
+    description:
+      'Change a saved contact. Only the fields given change; a list given replaces the whole list, and "" clears a text field. If the contact changed since it was read, the change is tried once more, then refused.',
+    input: updateContactInput,
+    handler: google.updateContact,
+    outlook: outlook.updateContact,
+  }),
+  tool({
+    name: "save_suggested_contact",
+    title: "Save suggested contact",
+    group: "contacts_edit",
+    scope: CONTACT_SCOPES.google.write,
+    description: "Copy a suggested contact (from search_contacts with include_suggested) into saved contacts. Google only.",
+    input: saveSuggestedContactInput,
+    handler: google.saveSuggestedContact,
+  }),
+  tool({
+    name: "delete_contact",
+    title: "Delete contact",
+    group: "contacts_delete",
+    scope: CONTACT_SCOPES.google.write,
+    msScope: CONTACT_SCOPES.microsoft.write,
+    destructive: true,
+    description: "Delete one saved contact. It cannot be undone. Off by default; the owner enables it per account.",
+    input: deleteContactInput,
+    handler: google.deleteContact,
+    outlook: outlook.deleteContact,
+  }),
+];

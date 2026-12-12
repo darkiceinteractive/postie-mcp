@@ -1,7 +1,7 @@
 {
   "name": "postie-skills",
-  "version": "0.2.0",
-  "description": "Mail workflows for the Postie connector: triage, replies in your voice, follow-ups, clean-up, receipts and a morning digest, across every linked Gmail and Microsoft account.",
+  "version": "0.3.0",
+  "description": "Mail workflows for the Postie connector: triage, replies in your voice, follow-ups, clean-up, receipts, a morning digest and contacts (find, save, tidy), across every linked Gmail and Microsoft account.",
   "author": { "name": "Dark Ice Interactive" },
   "homepage": "https://github.com/darkiceinteractive/postie-mcp",
   "repository": "https://github.com/darkiceinteractive/postie-mcp",

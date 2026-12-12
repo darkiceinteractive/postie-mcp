@@ -27,6 +27,39 @@ export type FakeMsg = {
   hasAttachments: boolean;
 };
 
+type FakeAddress = { street?: string; city?: string; state?: string; countryOrRegion?: string; postalCode?: string };
+export type FakeContact = {
+  id: string;
+  displayName?: string;
+  givenName?: string;
+  surname?: string;
+  emailAddresses?: { name?: string; address: string }[];
+  mobilePhone?: string | null;
+  homePhones?: string[];
+  businessPhones?: string[];
+  companyName?: string;
+  jobTitle?: string;
+  homeAddress?: FakeAddress;
+  businessAddress?: FakeAddress;
+  otherAddress?: FakeAddress;
+  birthday?: string | null;
+  personalNotes?: string;
+  parentFolderId: string;
+  lastModifiedDateTime: string;
+};
+// A /me/people entry. `subclass` is personType.subclass: ImplicitContact is a person from mail, PersonalContact a saved contact.
+export type FakePerson = {
+  id: string;
+  displayName: string;
+  scoredEmailAddresses: { address: string; relevanceScore: number }[];
+  subclass: "ImplicitContact" | "PersonalContact" | "OrganizationUser";
+  phones?: { type: string; number: string }[];
+  companyName?: string;
+  jobTitle?: string;
+};
+
+export const CONTACT_FOLDER = "cf-contacts";
+
 export const FOLDER_IDS: Record<string, string> = {
   inbox: "f-inbox",
   archive: "f-archive",
@@ -82,6 +115,13 @@ export const msFake = {
   // Paths to answer once with 503.
   unavailableOnce: new Set<string>(),
   attachmentSize: 16,
+  // Contacts and ranked people per mailbox. contactFolders are shared by every mailbox.
+  contacts: {} as Record<string, FakeContact[]>,
+  contactFolders: [{ id: CONTACT_FOLDER, displayName: "Contacts" }] as { id: string; displayName: string }[],
+  people: {} as Record<string, FakePerson[]>,
+  // Mailboxes whose token lacks People.Read: /me/people answers 403.
+  peopleDenied: new Set<string>(),
+  contactSeq: 0,
   tokenForms: [] as Record<string, string>[],
   drafts: 0,
   reset() {
@@ -100,6 +140,11 @@ export const msFake = {
     this.throttleOnce.clear();
     this.unavailableOnce.clear();
     this.attachmentSize = 16;
+    this.contacts = {};
+    this.contactFolders = [{ id: CONTACT_FOLDER, displayName: "Contacts" }];
+    this.people = {};
+    this.peopleDenied.clear();
+    this.contactSeq = 0;
   },
 };
 
@@ -131,6 +176,66 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   const skip = Number(url.searchParams.get("$skip") ?? 0);
   out = out.slice(skip);
   return HttpResponse.json({ value: out.slice(0, top), ...(out.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
+}
+
+const unquote = (s: string) => s.replace(/''/g, "'");
+
+// Pages a list as Graph does: $top items from $skip, with a nextLink while more remain.
+function page<T>(items: T[], url: URL) {
+  const top = Number(url.searchParams.get("$top") ?? 10);
+  const skip = Number(url.searchParams.get("$skip") ?? 0);
+  const rest = items.slice(skip);
+  return HttpResponse.json({ value: rest.slice(0, top), ...(rest.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
+}
+
+// Graph holds at most two home and two business numbers per contact.
+const badPhones = (b: Partial<FakeContact>) => (b.homePhones?.length ?? 0) > 2 || (b.businessPhones?.length ?? 0) > 2;
+
+// /me/contacts, /me/contactFolders and /me/people. Returns undefined for any other path.
+function contactsRoute(request: Request, url: URL, path: string, mailbox: string, body: any) {
+  let m: RegExpExecArray | null;
+  const all = (msFake.contacts[mailbox] ??= []);
+  const create = (folder: string) => {
+    if (badPhones(body)) return err(400, "Too many phone numbers");
+    const c: FakeContact = { id: `ct-${++msFake.contactSeq}`, ...body, parentFolderId: folder, lastModifiedDateTime: "2026-11-24T00:00:00Z" };
+    all.push(c);
+    return HttpResponse.json(c, { status: 201 });
+  };
+  if (path === "contactFolders" && request.method === "GET") return HttpResponse.json({ value: msFake.contactFolders });
+  if ((m = /^contactFolders\/([^/]+)\/contacts$/.exec(path))) {
+    const folder = decodeURIComponent(m[1]);
+    if (!msFake.contactFolders.some((f) => f.id === folder)) return err(404, "The specified folder could not be found in the store.");
+    return request.method === "POST" ? create(folder) : page(all.filter((c) => c.parentFolderId === folder), url);
+  }
+  if (path === "contacts") {
+    if (request.method === "POST") return create(CONTACT_FOLDER);
+    let out = [...all];
+    const mail = /address eq '((?:[^']|'')*)'/.exec(url.searchParams.get("$filter") ?? "");
+    if (mail) out = out.filter((c) => (c.emailAddresses ?? []).some((e) => e.address.toLowerCase() === unquote(mail[1]).toLowerCase()));
+    return page(out, url);
+  }
+  if ((m = /^contacts\/([^/]+)$/.exec(path))) {
+    const c = all.find((x) => x.id === decodeURIComponent(m![1]));
+    if (!c) return err(404, "The specified object was not found in the store.");
+    if (request.method === "DELETE") {
+      all.splice(all.indexOf(c), 1);
+      return new HttpResponse(null, { status: 204 });
+    }
+    if (request.method === "PATCH") {
+      if (badPhones(body)) return err(400, "Too many phone numbers");
+      Object.assign(c, body, { lastModifiedDateTime: "2026-11-25T00:00:00Z" });
+    }
+    return HttpResponse.json(c);
+  }
+  if (path === "people") {
+    if (msFake.peopleDenied.has(mailbox)) return err(403, "Access is denied. Check credentials and try again.");
+    const q = (url.searchParams.get("$search") ?? "").replace(/^"|"$/g, "").toLowerCase();
+    const out = (msFake.people[mailbox] ?? [])
+      .filter((p) => `${p.displayName} ${p.scoredEmailAddresses.map((e) => e.address).join(" ")}`.toLowerCase().includes(q))
+      .map(({ subclass, ...p }) => ({ ...p, personType: { class: "Person", subclass } }));
+    return page(out, url);
+  }
+  return undefined;
 }
 
 const handlers = [
@@ -182,6 +287,8 @@ const handlers = [
     }
     if (msFake.noMailbox.has(mailbox)) return err(404, "The mailbox is either inactive, soft-deleted, or is hosted on-premise.");
     if (path === "mailFolders/inbox" && request.method === "GET") return HttpResponse.json({ id: FOLDER_IDS.inbox });
+    const viaContacts = contactsRoute(request as unknown as Request, url, path, mailbox, body);
+    if (viaContacts) return viaContacts;
     const box = (msFake.mailboxes[mailbox] ??= []);
     const find = (id: string) => box.find((m) => m.id === decodeURIComponent(id));
     let m: RegExpExecArray | null;

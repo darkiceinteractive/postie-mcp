@@ -2,6 +2,7 @@
 // The pure parts live here: name, base scopes, how a granted scope is matched, which scope a tool needs and which handler runs it.
 // The parts that hold state (tokens, API clients, revoke, the live check, photos, new mail) are an exhaustive switch in hub.ts
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
+import { CONTACT_SCOPES } from "./contacts-tools";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
 
@@ -17,10 +18,15 @@ export interface ProviderInfo {
   handlerFor(def: ToolDef): ToolDef["handler"] | undefined;
 }
 
-// gmail.modify also covers gmail.readonly.
+// A read-only Google scope and the broader scope that also covers it.
+const GOOGLE_IMPLIED: Record<string, string> = {
+  [SCOPES.read]: SCOPES.modify,
+  [CONTACT_SCOPES.google.read]: CONTACT_SCOPES.google.write,
+};
+
 function hasGoogleScope(granted: string[], required: string): boolean {
   if (granted.includes(required)) return true;
-  return required === SCOPES.read && granted.includes(SCOPES.modify);
+  return Object.hasOwn(GOOGLE_IMPLIED, required) && granted.includes(GOOGLE_IMPLIED[required]);
 }
 
 // Graph permission for a tool: its own msScope, else the one that matches its Gmail scope.
@@ -48,7 +54,7 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   },
 };
 
-export type ServiceId = "settings";
+export type ServiceId = "settings" | "contacts";
 
 export interface ServiceInfo {
   label: string;
@@ -66,6 +72,14 @@ export const SERVICES: Record<ServiceId, ServiceInfo> = {
     label: "Mail settings",
     description: "Filters, inbox rules and send-as addresses. Needed for the Settings switch.",
     scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite] },
+  },
+  contacts: {
+    label: "Contacts",
+    description: "Search, read, add and change contacts, including people mailed but not saved. Needed for the Contacts switches.",
+    scopes: {
+      google: [CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other],
+      microsoft: [CONTACT_SCOPES.microsoft.write, CONTACT_SCOPES.microsoft.people],
+    },
   },
 };
 

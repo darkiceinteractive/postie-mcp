@@ -18,6 +18,9 @@ export const MS_SCOPES = {
   send: "Mail.Send",
   settingsRead: "MailboxSettings.Read",
   settingsWrite: "MailboxSettings.ReadWrite",
+  contactsRead: "Contacts.Read",
+  contactsWrite: "Contacts.ReadWrite",
+  people: "People.Read",
 } as const;
 
 // Status "ok" needs all of these. MailboxSettings.Read lists categories (labels) and inbox rules.
@@ -57,6 +60,7 @@ export function normaliseScopes(scope: string | undefined): string[] {
 const IMPLIED: Record<string, string> = {
   [MS_SCOPES.read.toLowerCase()]: MS_SCOPES.readWrite.toLowerCase(),
   [MS_SCOPES.settingsRead.toLowerCase()]: MS_SCOPES.settingsWrite.toLowerCase(),
+  [MS_SCOPES.contactsRead.toLowerCase()]: MS_SCOPES.contactsWrite.toLowerCase(),
 };
 
 /** True when `required` was granted, or a permission that includes it was. Compared without case. */

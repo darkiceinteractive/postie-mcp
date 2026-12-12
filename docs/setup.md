@@ -42,7 +42,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 <img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
 
-1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable.
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. If you want the Contacts service, also enable the **People API** here, the same way. Without it, contact tools fail with an API-not-enabled error.
 2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
 3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
    - Application home page: `<your address>`
@@ -78,12 +78,17 @@ Each mailbox has its own switches:
 | Draft | Write, reply and forward as drafts | on |
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
+| Contacts | Search and read contacts, list contact groups | on |
+| Contact changes | Create and update contacts, save a suggested contact | on |
+| Delete contacts | Delete a contact | off |
+
+The three contact switches work only once the account has been given the Contacts service (see below). Without it, contact tools are refused with a message that says which permission is missing.
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
 ### Services and permissions
 
-A service is a named bundle of extra permissions at the provider. This release has one, **Mail settings** (Google `gmail.settings.basic`, Microsoft `MailboxSettings.ReadWrite`), which the Settings tools need. You can give it in two ways:
+A service is a named bundle of extra permissions at the provider. There are two. **Mail settings** (Google `gmail.settings.basic`, Microsoft `MailboxSettings.ReadWrite`) is what the Settings tools need. **Contacts** (Google `contacts` and `contacts.other.readonly`, Microsoft `Contacts.ReadWrite` and `People.Read`) is what the contact tools need; the "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. You can give a service in two ways:
 
 - Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
@@ -100,7 +105,7 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service, and `Contacts.ReadWrite` and `People.Read` if you want the Contacts service.
 4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.

@@ -5,7 +5,7 @@ import { normUrl, readInputs, collectSecretValues, clip } from "./validate.mjs";
 import { MIN_NODE, nodeVersionOk, nodeVersionMessage } from "../node-check.mjs";
 import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
 import { googleSteps, GOOGLE_SCOPES, GCLOUD_NOTE } from "./google.mjs";
-import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES } from "./microsoft.mjs";
+import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES, MICROSOFT_CONTACTS_SCOPES } from "./microsoft.mjs";
 import { applySecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { listClients, isConnectorUrl } from "./clients.mjs";
@@ -68,7 +68,7 @@ export function cmdMicrosoftSteps(ctx, args) {
       console: `${url}/`,
       detail: "Sign in as the owner, then fill in Add a Microsoft account. To keep them as server secrets instead, set MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET " +
         "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
-  return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES], steps: all,
+  return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES, ...MICROSOFT_CONTACTS_SCOPES], steps: all,
     human_only_steps: all.map((s) => s.n),
     next_action: "Person completes the steps, then adds Microsoft accounts on the accounts page" }, 0];
 }

@@ -153,6 +153,7 @@ describe("account page in headless Chrome", { skip }, () => {
       );
       assert.deepEqual(rows.map((r) => r.switches.send), [false, true, false]);
       assert.deepEqual(rows.map((r) => r.switches.settings), [false, false, false]);
+      assert.deepEqual(rows.map((r) => [r.switches.contacts, r.switches["contact changes"], r.switches["delete contacts"]]), [[true, true, false], [true, true, false], [true, true, false]]);
       assert.deepEqual(rows.map((r) => [r.switches.read, r.switches.organise, r.switches.draft]), [[true, true, true], [true, true, true], [true, true, true]]);
       const tally = await ev("document.getElementById('tally').textContent");
       assert.equal(tally, "3 linked, 2 need attention");
@@ -165,7 +166,7 @@ describe("account page in headless Chrome", { skip }, () => {
       const state = await ev("fetch('/api/state').then((r) => r.json())");
       const rows = await info();
       state.accounts.forEach((a, i) => {
-        for (const g of ["read", "organise", "draft", "send", "settings"]) assert.equal(rows[i].switches[g], a.groups[g], `${a.alias} ${g}`);
+        for (const [g, label] of [["read", "read"], ["organise", "organise"], ["draft", "draft"], ["send", "send"], ["settings", "settings"], ["contacts", "contacts"], ["contacts_edit", "contact changes"], ["contacts_delete", "delete contacts"]]) assert.equal(rows[i].switches[label], a.groups[g], `${a.alias} ${g}`);
       });
     });
 

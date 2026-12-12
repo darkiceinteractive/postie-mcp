@@ -3,8 +3,10 @@
 // providers.ts says which handler and scope of a row each provider uses. A row with no `outlook` handler is refused for Microsoft accounts. Message bodies and attachment text go through untrusted(); subjects, senders and snippets do not.
 
 import { z } from "zod";
+import { CONTACT_TOOLS } from "./contacts-tools";
 import { fromB64, toB64 } from "./crypto";
 import type { GmailClient } from "./gmail";
+import type { GoogleApiClient } from "./google-api";
 import type { GraphClient } from "./graph";
 import { MS_SCOPES } from "./microsoft";
 import * as outlook from "./outlook-tools";
@@ -23,9 +25,9 @@ export const SCOPES = {
 export const BASE_SCOPES: string[] = [SCOPES.read, SCOPES.modify, SCOPES.compose];
 
 /** The tool groups. The owner switches them on or off per account. GROUPS gives the starting state. */
-export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts";
+export type Group = "read" | "organise" | "draft" | "send" | "settings" | "accounts" | "contacts" | "contacts_edit" | "contacts_delete";
 
-/** `label` is shown on the account page. `defaultOn` is the starting switch: Send and Settings start off. */
+/** `label` is shown on the account page. `defaultOn` is the starting switch: Send, Settings and Delete contacts start off. */
 export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   read: { label: "Read", defaultOn: true },
   organise: { label: "Organise", defaultOn: true },
@@ -33,6 +35,9 @@ export const GROUPS: Record<Group, { label: string; defaultOn: boolean }> = {
   send: { label: "Send", defaultOn: false },
   settings: { label: "Settings", defaultOn: false },
   accounts: { label: "Accounts", defaultOn: true },
+  contacts: { label: "Contacts", defaultOn: true },
+  contacts_edit: { label: "Contact changes", defaultOn: true },
+  contacts_delete: { label: "Delete contacts", defaultOn: false },
 };
 
 /** The most accounts one call with account "all" will run against. */
@@ -51,17 +56,21 @@ export interface AccountSummary {
 
 /**
  * What a handler receives for one account. For a Microsoft account `gmail` is a stand-in that throws, and `graph` is set;
- * for a Google account `graph` is unset.
+ * for a Google account `graph` is unset and `google` (other Google APIs, such as People) is set.
  */
 export interface ToolCtx {
   gmail: GmailClient;
   // Set for Microsoft accounts only.
   graph?: GraphClient;
+  // Set for Google accounts only.
+  google?: GoogleApiClient;
   provider: Provider;
   alias: string;
   email: string;
   accounts: AccountSummary[];
   baseUrl: string;
+  // Whether the account granted a scope, so a handler can skip an optional part instead of failing. Gating stays in hub.ts.
+  hasScope(scope: string): boolean;
 }
 
 /**
@@ -84,6 +93,8 @@ export interface ToolDef {
   allowAll?: boolean;
   // Fan-out lowers `max_results` per account to fit the subrequest budget.
   budgeted?: boolean;
+  // Fan-out passes the provider calls each account may spend; the tool returns the arguments that fit and a note on anything left out.
+  fitBudget?: (args: any, perAccount: number) => { args: any; note?: string };
   readOnly?: boolean;
   destructive?: boolean;
 }
@@ -613,6 +624,9 @@ export const TOOLS: ToolDef[] = [
     input: z.object({}),
     handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add a Google account or Add a Microsoft account." }),
   }),
+
+  // Contacts: rows in contacts-tools.ts.
+  ...CONTACT_TOOLS,
 ];
 
 export const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));

@@ -116,6 +116,7 @@
                 <li>Create a project. Give it a name you will recognise.</li>
                 <li>Go to APIs and Services, then Library.</li>
                 <li>Find the Gmail API and choose Enable.</li>
+                <li>For the Contacts service, also find the People API and choose Enable. Without it, contact tools fail with an API-not-enabled error.</li>
               </ul>
             </div>
           </li>
@@ -174,6 +175,8 @@ https://www.googleapis.com/auth/gmail.readonly
 https://www.googleapis.com/auth/gmail.modify
 https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="button">Copy</button></li>
                 <li class="wide"><span class="k">Optional, only for the Mail settings service</span><code class="v">https://www.googleapis.com/auth/gmail.settings.basic</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Contacts service</span><pre class="v">https://www.googleapis.com/auth/contacts
+https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">A "verification required" notice appears. For your own use you do not need to submit for verification.</p>
             </div>
@@ -275,6 +278,7 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
               <ul class="vals">
                 <li><span class="k">Permissions</span><code class="v">openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read</code><button class="copy" type="button">Copy</button></li>
                 <li><span class="k">Optional, for the Mail settings service</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Contacts service</span><code class="v">Contacts.ReadWrite People.Read</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
             </div>
