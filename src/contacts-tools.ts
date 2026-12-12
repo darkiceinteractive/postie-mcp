@@ -8,7 +8,6 @@ import { z } from "zod";
 import * as google from "./google-contacts";
 import { MS_SCOPES } from "./microsoft";
 import * as outlook from "./outlook-contacts";
-import { ToolError } from "./tool-common";
 import type { ToolCtx, ToolDef } from "./tools";
 
 /**
@@ -143,13 +142,6 @@ const searchWith =
     return { ...(await run(ctx, { ...a, include_suggested: false })), note: `Suggested contacts were skipped: this account has not granted ${scope}. Add the account again with Contacts ticked` };
   };
 
-// Google's copy also needs the other-contacts scope, which the row's gate does not check. Refused before any request, worded as the gate words it.
-const saveSuggestedGoogle = async (ctx: ToolCtx, a: SaveSuggestedContactArgs): Promise<object> => {
-  const scope = CONTACT_SCOPES.google.other;
-  if (!ctx.hasScope(scope)) throw new ToolError(`Refused for ${ctx.alias}: Google has not granted ${scope} for this account (needs_scopes); link it again and allow it`);
-  return google.saveSuggestedContact(ctx, a);
-};
-
 // Provider calls per account: a token refresh, then 2 (Google warm-up and search; Microsoft up to 2 list pages).
 // Suggested contacts add 2 on Google and 1 on Microsoft, so they need 5.
 const SUGGESTED_CALLS = 5;
@@ -225,9 +217,10 @@ export const CONTACT_TOOLS: ToolDef[] = [
     title: "Save suggested contact",
     group: "contacts_edit",
     scope: CONTACT_SCOPES.google.write,
+    additionalScope: CONTACT_SCOPES.google.other,
     description: "Copy a suggested contact (from search_contacts with include_suggested) into saved contacts. Google only.",
     input: saveSuggestedContactInput,
-    handler: saveSuggestedGoogle,
+    handler: google.saveSuggestedContact,
   }),
   tool({
     name: "delete_contact",

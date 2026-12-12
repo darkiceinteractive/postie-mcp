@@ -218,16 +218,23 @@ function personBody(f: Fields, current?: GPerson): { body: GPerson & Record<stri
     body[field] = value;
     mask.push(field);
   };
+  const refuseProfileFallback = (clearing: boolean, remaining: number, entries: { metadata?: Meta }[] | undefined) => {
+    if (clearing && !remaining && entries?.some((entry) => !isOwn(entry))) {
+      throw new ToolError("This value comes from the person's Google profile and cannot be removed from the contact.");
+    }
+  };
 
   if (f.name !== undefined || f.given_name !== undefined || f.family_name !== undefined) {
     // A contact holds one name of its own.
     const [now] = toEdit(current?.names);
     if (f.given_name === undefined && f.family_name === undefined) {
+      refuseProfileFallback(f.name === "", f.name ? 1 : 0, current?.names);
       set("names", f.name ? [{ unstructuredName: f.name }] : []);
     } else {
       if (f.name !== undefined) throw new ToolError("Give either name, or given_name and family_name, not both");
       const givenName = f.given_name ?? now?.givenName ?? "";
       const familyName = f.family_name ?? now?.familyName ?? "";
+      refuseProfileFallback(f.given_name === "" || f.family_name === "", givenName || familyName ? 1 : 0, current?.names);
       // Middle name, prefix, suffix and phonetic parts are kept; the derived and free-form names are dropped so Google rebuilds them.
       const { displayName: _d, displayNameLastFirst: _l, unstructuredName: _u, ...kept } = (now ?? {}) as Record<string, unknown>;
       set("names", givenName || familyName ? [{ ...kept, givenName, familyName }] : []);
@@ -236,9 +243,11 @@ function personBody(f: Fields, current?: GPerson): { body: GPerson & Record<stri
   if (f.emails !== undefined) set("emailAddresses", f.emails.map((value) => ({ value })));
   if (f.phones !== undefined) set("phoneNumbers", f.phones.map((p) => ({ value: p.number, type: p.type })));
   if (f.company !== undefined || f.job_title !== undefined) {
-    const [now, others] = toEdit(current?.organizations);
+    let [now, others] = toEdit(current?.organizations);
+    if (!current?.organizations?.some(isOwn) && now) now = { name: now.name, title: now.title };
     const name = f.company ?? now?.name ?? "";
     const title = f.job_title ?? now?.title ?? "";
+    refuseProfileFallback(f.company === "" || f.job_title === "", (name || title ? 1 : 0) + others.length, current?.organizations);
     // Only name and title of the organisation shown change; its other fields and the contact's other organisations stay.
     set("organizations", [...(name || title ? [{ ...now, name, title }] : []), ...others]);
   }

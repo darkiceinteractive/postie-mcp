@@ -82,6 +82,7 @@ export interface ToolDef {
   title: string;
   group: Group;
   scope: string | null;
+  additionalScope?: string;
   description: string;
   input: z.ZodObject<z.ZodRawShape>;
   handler: (ctx: ToolCtx, args: any) => Promise<unknown>;

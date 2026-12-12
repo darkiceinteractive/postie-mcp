@@ -299,8 +299,9 @@ export class Hub extends DurableObject<Env> {
     const p = PROVIDERS[a.provider];
     if (!p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
     if (!this.toolOn(a, def)) return `${def.name} is switched off for this account`;
-    const need = p.scopeFor(def);
-    if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    for (const need of [p.scopeFor(def), def.additionalScope]) {
+      if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    }
     return null;
   }
 

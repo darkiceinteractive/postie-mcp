@@ -285,6 +285,35 @@ describe("changes and notes", () => {
 });
 
 describe("updates keep what was not named", () => {
+  it("Google: refuses clears that would expose a profile entry without writing", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const cases = [
+      { person: personFixture({ id: "c1", given: "Ada", profile: { given: "Augusta", family: "King" } }), args: { given_name: "" } },
+      { person: personFixture({ id: "c2", emails: ["ada@example.test"], profile: { given: "Augusta" } }), args: { name: "" } },
+      { person: personFixture({ id: "c3", company: "Own Co", profile: { company: "Profile Co", title: "Director" } }), args: { company: "" } },
+      { person: personFixture({ id: "c4", title: "Analyst", profile: { title: "Director" } }), args: { job_title: "" } },
+      { person: personFixture({ id: "c5", family: "King", profile: { family: "Byron" } }), args: { family_name: "" } },
+    ];
+    fake.contacts["a@example.test"] = cases.map((c) => c.person);
+    for (const { person, args } of cases) {
+      const id = person.resourceName!;
+      const { r, before, after } = await updateKeeping("a", id, args, []);
+      expect(r.ok).toBe(false);
+      expect(r.text).toContain("This value comes from the person's Google profile and cannot be removed from the contact.");
+      expect(after).toEqual(before);
+    }
+    expect(fake.calls.filter((c) => c.method === "PATCH")).toHaveLength(0);
+  });
+
+  it("Google: clears name and organisation without a profile", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    fake.contacts["a@example.test"] = [personFixture({ id: "c1", given: "Ada", company: "Own Co" })];
+    expect((await call("update_contact", { account: "a", contact_id: "people/c1", given_name: "" })).ok).toBe(true);
+    const cleared = await call("update_contact", { account: "a", contact_id: "people/c1", company: "" });
+    expect(cleared.ok).toBe(true);
+    expect(cleared.json.contact).toMatchObject({ given_name: null, company: null });
+  });
+
   it("Google: a name or company change keeps the middle name, suffix, department and other organisations", async () => {
     await seed("a@example.test", { scopes: G_CONTACTS });
     const p = personFixture({ id: "c1", given: "Ada", family: "Lovelace", company: "Analytical Engines", title: "Analyst" }) as any;
@@ -379,7 +408,9 @@ describe("updates keep what was not named", () => {
 
   it("Google: with only a profile organisation, a company change keeps the job title shown", async () => {
     await seed("a@example.test", { scopes: G_CONTACTS });
-    fake.contacts["a@example.test"] = [personFixture({ id: "c1", name: "Ada Lovelace", profile: { company: "Profile Corp", title: "Profile Title", primary: true } })];
+    const person = personFixture({ id: "c1", name: "Ada Lovelace", profile: { company: "Profile Corp", title: "Profile Title", primary: true } }) as any;
+    Object.assign(person.organizations[0], { department: "Research", location: "Brisbane", costCenter: "123", domain: "example.test", type: "work", formattedType: "Work" });
+    fake.contacts["a@example.test"] = [person];
 
     const { r, before, after } = await updateKeeping("a", "people/c1", { company: "Babbage & Co" }, ["company"]);
     expect(r.ok).toBe(true);
