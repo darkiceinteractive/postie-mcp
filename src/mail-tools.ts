@@ -6,6 +6,7 @@ import { z } from "zod";
 import { fromB64, toB64 } from "./crypto";
 import type { GmailClient } from "./gmail";
 import type { GraphClient } from "./graph";
+import type { GoogleSlidesClient } from "./google-slides";
 import { MS_SCOPES } from "./microsoft";
 import * as outlook from "./outlook-tools";
 import { buildMessage, toRaw } from "./mime";
@@ -46,6 +47,8 @@ export interface ToolCtx {
   gmail: GmailClient;
   // Set for Microsoft accounts only.
   graph?: GraphClient;
+  slides?: GoogleSlidesClient;
+  callBudget?: number;
   provider: Provider;
   alias: string;
   email: string;

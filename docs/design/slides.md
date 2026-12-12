@@ -93,6 +93,8 @@ and WorkDrive coverage for edits are to confirm.
 
 ## Open questions
 
+- Google presentations are native files, so `original` exports a PowerPoint
+  `.pptx` copy through Drive rather than native Google file bytes.
 - Microsoft Graph documents PDF conversion for PowerPoint files through
   `GET /me/drive/items/{item-id}/content?format=pdf`; the response redirects to
   a temporary download URL. Original files use the content endpoint without a

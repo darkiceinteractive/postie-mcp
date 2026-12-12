@@ -4,6 +4,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { decryptToken, encryptToken, fromB64, randomToken, toB64 } from "./crypto";
 import { missingSecrets, ownerEmails, subrequestBudget, type Env } from "./env";
+import { GoogleSlidesClient } from "./google-slides";
 import {
   DROP_AFTER_FAILING_MS,
   ERR,
@@ -539,10 +540,10 @@ export class Hub extends DurableObject<Env> {
   }
 
   // The API clients a handler gets for one account.
-  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph"> {
+  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph" | "slides"> {
     switch (r.provider) {
       case "google":
-        return { gmail: this.clientFor(r, env, retryOn401), graph: undefined };
+        return { gmail: this.clientFor(r, env, retryOn401), graph: undefined, slides: new GoogleSlidesClient(env, this.tokenCache(r, env)) };
       case "microsoft": {
         // A Microsoft account gets a Gmail client that throws if a handler touches it.
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
@@ -576,6 +577,7 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       accounts: this.summaries(),
       baseUrl,
+      callBudget: subrequestBudget(env) - 1,
     };
     try {
       // gate() has refused any tool without a handler for this provider.

@@ -663,7 +663,7 @@ describe("services on Google accounts", () => {
     expect(state.accounts.find((x: any) => x.alias === "a").areas).toContainEqual({ id: "mail", state: "on" });
     expect(state.accounts.find((x: any) => x.alias === "a").services.settings).toBe(false);
     expect(state.accounts.find((x: any) => x.alias === "b").services.settings).toBe(true);
-    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings]);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings, "https://www.googleapis.com/auth/presentations.readonly", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/presentations"]);
   });
 });
 
@@ -732,7 +732,7 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(s).toMatchObject({ origin: ORIGIN, homeUrl: ORIGIN, privacyUrl: `${ORIGIN}/privacy`, authorizedDomain: "example.com" });
     expect(s.redirectUris).toEqual([`${ORIGIN}/login/callback`, `${ORIGIN}/google/callback`]);
     expect(s.scopes.required).toEqual(["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose]);
-    expect(s.scopes.optional).toEqual([SCOPES.settings]);
+    expect(s.scopes.optional).toEqual([SCOPES.settings, "https://www.googleapis.com/auth/presentations.readonly", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/presentations"]);
     expect(s.setupCodeTooShort).toBeUndefined();
     expect(JSON.stringify(s)).not.toContain(CODE);
   });

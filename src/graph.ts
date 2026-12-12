@@ -5,6 +5,8 @@
 import type { Env } from "./env";
 import { type AccessToken, TokenCache } from "./gmail";
 import { graphBase } from "./microsoft";
+import { boundedBytes } from "./slides-bytes";
+import { ToolError } from "./tool-common";
 
 /** `status` is Graph's HTTP status. The tools check it, for example for a 404. */
 export class GraphError extends Error {
@@ -42,6 +44,24 @@ export class GraphClient {
     private folderCache: { value?: Folders },
     private retryOn401 = true,
   ) {}
+
+  async download(path: string, budget: number): Promise<{ bytes: number; base64: string; truncated?: boolean; note?: string }> {
+    if (budget < 2) throw new ToolError("Request budget exceeded");
+    const token = await this.tokens.get();
+    const res = await fetch(`${graphBase(this.env)}/v1.0/me/${path}`, { headers: { authorization: `Bearer ${token.token}` }, redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location || new URL(location).protocol !== "https:") throw new ToolError("Microsoft returned an invalid download URL");
+      const content = await fetch(location, { redirect: "manual" });
+      if (!content.ok) throw new GraphError(content.status, "Download failed");
+      return boundedBytes(content);
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({})) as { error?: { message?: string } };
+      throw new GraphError(res.status, data.error?.message ?? "Download failed");
+    }
+    return boundedBytes(res);
+  }
 
   // `textBody` asks for plain text bodies. `binary` returns the raw bytes and content type.
   // `path` is relative to /me unless it starts with "/" (then relative to /v1.0); "" is /me itself.

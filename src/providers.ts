@@ -21,6 +21,7 @@ export interface ProviderInfo {
 // gmail.modify also covers gmail.readonly.
 function hasGoogleScope(granted: string[], required: string): boolean {
   if (granted.includes(required)) return true;
+  if (required === "https://www.googleapis.com/auth/presentations.readonly" && granted.includes("https://www.googleapis.com/auth/presentations")) return true;
   return required === SCOPES.read && granted.includes(SCOPES.modify);
 }
 

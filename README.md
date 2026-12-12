@@ -146,6 +146,9 @@ Then open the account page at your server address and add each mailbox.
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
 | Accounts | `add_account` (returns the link to the account page) | on |
+| Slides | `get_presentation`, `read_slides`, `export_presentation` | on |
+| Slide changes | `create_presentation`, `append_slide` | on |
+| Replace slide text | `replace_slide_text` | off |
 
 Every tool takes an `account`: a short name, an address, or `all` for `search` and `check_new_mail`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
 
