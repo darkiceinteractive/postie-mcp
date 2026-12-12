@@ -1,3 +1,4 @@
+// Finds the package folder, the Worker name and the wrangler command to run. It only reads files and starts nothing.
 import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -28,6 +29,7 @@ export function stripJsonc(text) {
   return out.replace(/,(\s*[}\]])/g, "$1");
 }
 
+/** The `name` in wrangler.jsonc text, or null if it is missing or the text cannot be parsed. */
 export function parseWorkerName(jsoncText) {
   try {
     const name = JSON.parse(stripJsonc(jsoncText)).name;

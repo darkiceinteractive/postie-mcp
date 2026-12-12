@@ -136,7 +136,7 @@ const setScenario = (name) => ({ "set-cookie": `scenario=${name}; Path=/; SameSi
 
 const esc = (s) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const page = (title, body, status = 200, csp = CSP) =>
-  [status, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/style.css"><main class="narrow"><h1>${esc(title)}</h1>${body}</main></html>`, { "content-type": "text/html; charset=utf-8", "content-security-policy": csp }];
+  [status, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><link rel="stylesheet" href="/style.css">${csp === CSP ? '<script src="/prefs.js"></script>' : ""}<main class="narrow"><h1>${esc(title)}</h1>${body}</main></html>`, { "content-type": "text/html; charset=utf-8", "content-security-policy": csp }];
 
 const SAMPLES = {
   consent: () =>

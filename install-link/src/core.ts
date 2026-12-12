@@ -1,7 +1,14 @@
+// The logic of the install-link Worker: tag parsing, the page cached from GitHub, and the counting. index.ts supplies the real fetch, clock and bundled copy.
+// Privacy rule: the only things recorded are the 5 values in Hit. Never store an IP address, the user agent or anything that ties two fetches together.
+/** The part of an Analytics Engine binding this Worker uses. */
 export interface Dataset {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
 }
 
+/**
+ * Bindings and variables. Everything is optional: with no SOURCE_URL only the bundled page is served, and counting is off without FETCHES.
+ * Google Analytics forwarding runs only when both GA values are set.
+ */
 export interface Env {
   FETCHES?: Dataset;
   SOURCE_URL?: string;
@@ -9,10 +16,12 @@ export interface Env {
   GA_API_SECRET?: string;
 }
 
+/** The part of the Workers execution context this Worker uses. */
 export interface Ctx {
   waitUntil(promise: Promise<unknown>): void;
 }
 
+/** Everything with side effects, passed in so tests can fake it. `bundled` is the copy of the page built into the Worker. */
 export interface Deps {
   fetch: typeof fetch;
   now: () => number;
@@ -20,6 +29,7 @@ export interface Deps {
   newId: () => string;
 }
 
+/** What is recorded for one fetch. medium and campaign are empty strings when absent. */
 export interface Hit {
   source: string;
   medium: string;
@@ -28,16 +38,22 @@ export interface Hit {
   country: string;
 }
 
+/** Sources counted by name. Any other tag is stored as `other`; add new ones here and redeploy. */
 export const SOURCES = new Set([
   "linkedin", "readme", "medium", "github", "npm", "x", "reddit", "hn", "youtube", "newsletter", "docs", "site",
 ]);
 
+// Shape kept for medium and campaign tags.
 const TAG = /^[a-z0-9_-]{1,32}$/;
+// How long a good copy from GitHub is reused.
 const CACHE_MS = 5 * 60 * 1000;
+// After a failed fetch, how long to leave GitHub alone.
 const RETRY_MS = 60 * 1000;
 const FETCH_TIMEOUT_MS = 3000;
+// Largest page accepted from GitHub, measured in UTF-16 code units (string length), not bytes.
 const MAX_BYTES = 100_000;
 
+/** `src` or `utm_source`, as a name from SOURCES, `other` if unlisted, or `none` if there is no tag. */
 export function sourceOf(params: URLSearchParams): string {
   const raw = params.get("src") || params.get("utm_source");
   if (!raw) return "none";
@@ -61,11 +77,13 @@ export function familyOf(userAgent: string | null): string {
   return "other";
 }
 
+/** The 2-letter country Cloudflare reports, or XX when it is missing or not in that shape. */
 export function countryOf(request: Request): string {
   const country = (request as { cf?: { country?: unknown } }).cf?.country;
   return typeof country === "string" && /^[A-Z]{2}$/.test(country) ? country : "XX";
 }
 
+/** Reduces a request to the 5 recorded values. */
 export function hitOf(request: Request): Hit {
   const params = new URL(request.url).searchParams;
   return {
@@ -77,14 +95,17 @@ export function hitOf(request: Request): Hit {
   };
 }
 
+// Held per Worker instance, so it lasts only as long as the instance does.
 let cached: { text: string; at: number } | null = null;
 let failedAt: number | null = null;
 
+/** Clears the held copy and the retry timer. For tests. */
 export function resetCache(): void {
   cached = null;
   failedAt = null;
 }
 
+// Accepts only text that starts with a top-level heading and is within MAX_BYTES.
 function usable(text: string): boolean {
   return text.startsWith("# ") && text.length <= MAX_BYTES;
 }
@@ -116,6 +137,7 @@ export async function loadPage(env: Env, deps: Deps): Promise<{ text: string; fr
   return { text: deps.bundled, from: "bundled" };
 }
 
+/** The Google Analytics Measurement Protocol body for one fetch. The location is left out when the country is XX. */
 export function gaBody(hit: Hit, clientId: string): string {
   const campaign: Record<string, string> = { source: hit.source };
   if (hit.medium) campaign.medium = hit.medium;
@@ -139,6 +161,7 @@ export function gaBody(hit: Hit, clientId: string): string {
   });
 }
 
+// Sends one fetch to GA4. Any failure is swallowed.
 async function forwardToGa(env: Env, deps: Deps, hit: Hit): Promise<void> {
   const url = new URL("https://www.google-analytics.com/mp/collect");
   url.searchParams.set("measurement_id", env.GA_MEASUREMENT_ID!);
@@ -156,6 +179,10 @@ async function forwardToGa(env: Env, deps: Deps, hit: Hit): Promise<void> {
   }
 }
 
+/**
+ * Serves /install.md for GET and HEAD and answers 404 or 405 otherwise. Only GET is counted.
+ * A data point holds source, medium, campaign, client family and country, in that order.
+ */
 export async function handle(request: Request, env: Env, ctx: Ctx, deps: Deps): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname !== "/install.md") return new Response("Not found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });

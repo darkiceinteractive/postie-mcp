@@ -1,4 +1,4 @@
-import { reset, abortAllDurableObjects } from "cloudflare:test";
+import { reset, abortAllDurableObjects, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CLIENT_ID, OWNER, fake, installFake } from "./fake-google";
@@ -817,6 +817,14 @@ describe("first-run setup with SETUP_CODE", () => {
     const { jar } = await uiLogin(SETUP_OWNER);
     await linkAccount(jar, "work@example.test");
     expect((await stub().listAccounts())[0].status).toBe("ok");
+    const subCount = () => runInDurableObject(stub(), (_i, state) => state.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM event_subs").one().n);
+    await runInDurableObject(stub(), (_i, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, cursor, pending, active, created_at) VALUES ('s1', ?, 'https://hooks.test/x', 'email.received', '{}', 'x', 'x', 1, 'c', '[]', 1, 0)",
+        SETUP_OWNER,
+      );
+    });
+    expect(await subCount()).toBe(1);
 
     const NEW_CODE = "fake-setup-code-0002";
     vars.SETUP_CODE = NEW_CODE;
@@ -827,6 +835,7 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(again.status).toBe(200);
     expect((await getSetup()).setup).toBe("ready");
     expect((await stub().listAccounts())[0].status).toBe("reauth_needed");
+    expect(await subCount()).toBe(0);
     expect((await go(jar, "/api/state")).status).toBe(401);
   });
 

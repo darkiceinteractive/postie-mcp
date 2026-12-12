@@ -1,3 +1,6 @@
+// Worker entry point. The OAuth provider wraps everything: it sends /mcp to mcp.ts after checking the token, and every other path to defaultHandler.
+// defaultHandler routes sign-in (authorize.ts), account linking (google-link.ts, microsoft-link.ts), /api/* (api.ts) and static files.
+// Env is resolved first (setup.ts resolveEnv) so values saved on the setup page reach every handler.
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { handleApi } from "./api";
 import { handleAuthorize, handleLoginCallback, handleUiLogin, logout } from "./authorize";
@@ -13,6 +16,7 @@ export { Hub } from "./hub";
 
 const ONE_YEAR = 365 * 24 * 3600;
 
+// Everything the OAuth provider does not handle itself.
 const defaultHandler: ExportedHandler<Env> = {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
@@ -27,6 +31,7 @@ const defaultHandler: ExportedHandler<Env> = {
     if (pathname === "/microsoft/start" && request.method === "GET") return handleMicrosoftStart(request, env);
     if (pathname === "/microsoft/callback" && request.method === "GET") return handleMicrosoftCallback(request, env);
     if (pathname.startsWith("/api/")) return handleApi(request, env);
+    // Anything left over is a static file from public/. A missing file gets a plain 404; found files get the security headers.
     if (request.method === "GET" || request.method === "HEAD") {
       const asset = await env.ASSETS.fetch(request);
       return asset.status === 404 ? new Response("Not found", { status: 404 }) : withSecurityHeaders(asset);
@@ -37,6 +42,7 @@ const defaultHandler: ExportedHandler<Env> = {
 
 const providers = new Map<string, OAuthProvider<Env>>();
 
+// One provider per origin, reused, because its metadata URLs are built from the origin.
 function providerFor(origin: string): OAuthProvider<Env> {
   let provider = providers.get(origin);
   if (!provider) {
@@ -66,6 +72,7 @@ function providerFor(origin: string): OAuthProvider<Env> {
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/** Worker entry. Resolves env, upgrades plain http to https where the public origin is not loopback, then hands over to the OAuth provider. */
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const live = await resolveEnv(env);

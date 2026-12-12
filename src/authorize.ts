@@ -1,3 +1,6 @@
+// Owner sign-in. Two flows share /login/callback: an MCP client authorising through the OAuth provider (/authorize), and the accounts page signing in directly (/login).
+// Both prove identity with Google (google.ts) and allow only addresses in OWNER_EMAILS. The first owner sign-in marks the server claimed in the Hub.
+// Tokens for MCP clients are issued by the OAuth provider library; this file runs the consent and upstream steps.
 import { AuthorizationError, CimdFetchError, authorizationErrorRedirect, type ConsentDescription } from "@cloudflare/workers-oauth-provider";
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
@@ -5,8 +8,10 @@ import { setupState } from "./setup";
 import { GoogleAuthError, authUrl, exchangeCode, identityFromIdToken } from "./google";
 import { clearCookie, cookies, escapeHtml, openCookie, page, sealCookie, setCookie, startSession, withSecurityHeaders } from "./session";
 
+// A Google `state` starting with this belongs to the accounts-page sign-in; any other value is an OAuth provider flow.
 const UI_STATE_PREFIX = "ui~";
 const UI_LOGIN_COOKIE = "__Host-ui-login";
+/** The only scope an MCP client is granted. */
 export const MCP_SCOPE = "mcp";
 
 const redirect = (location: string, headers: Headers = new Headers()) => {
@@ -14,6 +19,7 @@ const redirect = (location: string, headers: Headers = new Headers()) => {
   return new Response(null, { status: 302, headers });
 };
 
+// Consent page body. Every value the client supplied is escaped, and the page says whether the client's name is verified.
 function consentPage(d: ConsentDescription, handle: string): string {
   const origin = d.clientDomain
     ? `Published by <strong>${escapeHtml(d.clientDomain)}</strong>.`
@@ -26,12 +32,14 @@ ${d.redirectIsLoopback ? "<p><strong>This sends access to an app on your compute
 <button name="decision" value="approve">Allow</button> <button name="decision" value="deny" class="secondary">Deny</button></form>`;
 }
 
+// Shows OAuth library errors to the user. Anything unexpected is rethrown.
 function errorPage(e: unknown): Response {
   if (e instanceof AuthorizationError) return page("Cannot continue", `<p>${escapeHtml(e.description)}</p>`, 400);
   if (e instanceof CimdFetchError) return page("Cannot continue", "<p>This app could not be verified.</p>", 400);
   throw e;
 }
 
+// Null when all required secrets are set. Otherwise a redirect to the home page, which shows setup (GET while setup is open), or else a 503 page listing the names, never the values.
 function notReady(env: Env, request: Request): Response | null {
   const missing = missingSecrets(env);
   if (!missing.length) return null;
@@ -39,6 +47,7 @@ function notReady(env: Env, request: Request): Response | null {
   return page("Setup needed", `<p>These secrets are not set: ${escapeHtml(missing.join(", "))}.</p>`, 503);
 }
 
+/** GET shows the consent page. POST approves or denies; approval sends the owner to Google to prove who they are, and the grant completes in handleLoginCallback. */
 export async function handleAuthorize(request: Request, env: Env): Promise<Response> {
   const blocked = notReady(env, request);
   if (blocked) return blocked;
@@ -48,8 +57,9 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       const authRequest = await oauth.parseAuthRequest(request);
       const details = await oauth.describeConsent(authRequest);
       const consent = await oauth.beginConsent(authRequest);
-      const res = page("Allow access", consentPage(details, consent.handle));
+      const res = page("Allow access", consentPage(details, consent.handle), 200, false);
       for (const [k, v] of consent.headers) res.headers.append(k, v);
+      // This page loads no script, so its policy allows none.
       res.headers.set("content-security-policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'");
       return res;
     }
@@ -77,6 +87,7 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
   }
 }
 
+/** Starts the accounts-page sign-in. A random nonce goes in the Google `state` and in a signed ten minute cookie; the callback requires both to match. */
 export async function handleUiLogin(request: Request, env: Env): Promise<Response> {
   const blocked = notReady(env, request);
   if (blocked) return blocked;
@@ -94,6 +105,7 @@ export async function handleUiLogin(request: Request, env: Env): Promise<Respons
   );
 }
 
+// Exchanges the Google code and returns the identity only if its address is an owner. It also marks the server claimed in the Hub.
 async function ownerIdentity(request: Request, env: Env, code: string) {
   const tokens = await exchangeCode(env, code, `${publicOrigin(env, request)}/login/callback`);
   const identity = identityFromIdToken(env, tokens.id_token);
@@ -104,6 +116,7 @@ async function ownerIdentity(request: Request, env: Env, code: string) {
 
 const forbidden = () => page("Not allowed", "<p>This Google account is not an owner of this server.</p>", 403);
 
+/** Google redirects here for both flows. A `state` starting with ui~ is the page sign-in; any other is resumed through the OAuth provider (finishUpstream). */
 export async function handleLoginCallback(request: Request, env: Env): Promise<Response> {
   const blocked = notReady(env, request);
   if (blocked) return blocked;
@@ -114,6 +127,7 @@ export async function handleLoginCallback(request: Request, env: Env): Promise<R
     if (state.startsWith(UI_STATE_PREFIX)) {
       const saved = await openCookie<{ nonce: string; exp: number }>(env, "ui-login", cookies(request)[UI_LOGIN_COOKIE]);
       const headers = new Headers({ "set-cookie": clearCookie(UI_LOGIN_COOKIE) });
+      // Login CSRF check: the nonce Google returns must match the one in this browser's cookie.
       if (!saved || saved.nonce !== state.slice(UI_STATE_PREFIX.length)) return page("Sign-in expired", '<p>Start again from <a href="/">the home page</a>.</p>', 400);
       if (!code) return page("Sign-in cancelled", '<p><a href="/">Back</a></p>', 400);
       const identity = await ownerIdentity(request, env, code);
@@ -133,6 +147,7 @@ export async function handleLoginCallback(request: Request, env: Env): Promise<R
       userId: identity.email,
       metadata: {},
       scope: [MCP_SCOPE],
+      // mcp.ts reads props.email on every call to check the owner again.
       props: { email: identity.email },
     });
     return redirect(redirectTo, resumed.headers);
@@ -142,6 +157,7 @@ export async function handleLoginCallback(request: Request, env: Env): Promise<R
   }
 }
 
+/** Clears the session cookie and returns to the home page. index.ts checks the request origin before calling it. */
 export function logout(): Response {
   const res = withSecurityHeaders(redirect("/", new Headers({ "set-cookie": clearCookie("__Host-session") })));
   return res;

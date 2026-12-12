@@ -1,9 +1,13 @@
+// Every wrangler call and every reading of wrangler output lives here.
+// Parsing is defensive: output that cannot be read gives null or a fallback, never a guess that looks like an empty answer.
 /**
  * Every wrangler call goes through here so --name and the working directory are applied in one place.
  * ctx: { run, wranglerCmd, projectDir, nameFlag }
  */
+// --name is added only to these subcommands.
 const NAMED = new Set(["deploy", "secret"]);
 
+/** Runs wrangler with `args` in the project folder. Resolves to { code, stdout, stderr }. */
 export function wr(ctx, args, opts = {}) {
   const full = [...ctx.wranglerCmd, ...args];
   if (ctx.nameFlag && NAMED.has(args[0])) full.push("--name", ctx.nameFlag);
@@ -36,6 +40,7 @@ export function parseSecretNames(text) {
   return null;
 }
 
+/** The first workers.dev address in the text, or null. */
 export function extractWorkersUrl(text) {
   const m = /https:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.workers\.dev/.exec(text ?? "");
   return m ? m[0] : null;
