@@ -146,8 +146,10 @@ Then open the account page at your server address and add each mailbox.
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
 | Accounts | `add_account` (returns the link to the account page) | on |
+| Chat | `list_chat_spaces`, `get_chat_space`, `list_chat_messages`, `get_chat_message` | on after permission |
+| Send chat messages | `send_chat_message`, `reply_chat_message` | off |
 
-Every tool takes an `account`: a short name, an address, or `all` for `search` and `check_new_mail`. There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
+Every tool takes an `account`: a short name, an address, or `all` for `search` and `check_new_mail`. Mail leaves only as a draft that is then sent, and only for accounts where you switched Send on. Chat sends use their own switch. The switches are enforced on the server, so a tool that is off for every account isn't offered to the model at all.
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 

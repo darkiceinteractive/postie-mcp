@@ -78,6 +78,7 @@ export interface Identity {
   sub: string;
   email: string;
   picture?: string;
+  workspace: boolean;
 }
 
 // The id_token arrives straight from Google's token endpoint over TLS, so claims are checked, not the signature (OIDC Core 3.1.3.7).
@@ -100,5 +101,5 @@ export function identityFromIdToken(env: Env, idToken: string | undefined): Iden
   if (typeof claims.sub !== "string" || typeof claims.email !== "string") throw new GoogleAuthError("missing identity", "no_identity");
   // Only an https picture hosted on googleusercontent.com is kept; any other value is dropped.
   const picture = typeof claims.picture === "string" && /^https:\/\/[a-z0-9-]+\.googleusercontent\.com\//.test(claims.picture) ? claims.picture : undefined;
-  return { sub: claims.sub, email: claims.email.toLowerCase(), ...(picture ? { picture } : {}) };
+  return { sub: claims.sub, email: claims.email.toLowerCase(), workspace: typeof claims.hd === "string" && claims.hd.length > 0, ...(picture ? { picture } : {}) };
 }

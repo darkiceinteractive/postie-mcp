@@ -7,13 +7,13 @@ import { mail } from "../src/areas/mail";
 
 describe("areas", () => {
   it("derives the existing mail catalogues", () => {
-    const derived = deriveAreas([mail]);
+    const derived = deriveAreas(AREAS);
     expect(AREAS[0]).toBe(mail);
     expect(derived.tools).toEqual(TOOLS);
     expect(derived.toolByName).toEqual(TOOL_BY_NAME);
     expect(derived.groups).toEqual(GROUPS);
     expect(derived.services).toEqual(SERVICES);
-    expect(Object.keys(GROUPS)).toEqual(["read", "organise", "draft", "send", "settings", "accounts"]);
+    expect(Object.keys(GROUPS)).toEqual(["read", "organise", "draft", "send", "settings", "accounts", "chat", "chat_send"]);
   });
 
   it("derives a second area's tool, switch and permission from its registration", () => {

@@ -365,7 +365,7 @@ function microsoftSteps(ms) {
     setupStep(
       "Open API permissions, choose Add a permission, Microsoft Graph, Delegated permissions, and add these.",
       copyField(ms.scopes.required.join(" "), "Permissions"),
-      ms.scopes.optional.length ? copyField(ms.scopes.optional.join(" "), "Optional permission, for the Settings tools") : "",
+      ms.scopes.optional.length ? copyField(ms.scopes.optional.join(" "), "Optional permissions") : "",
       stepNote("Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first."),
     ),
   );
@@ -573,7 +573,7 @@ function renderSetup(setup) {
     setupStep(
       "Open Data Access and add these scopes.",
       copyField(scopes.required.join(", "), "Scopes"),
-      scopes.optional.length ? copyField(scopes.optional.join(", "), "Optional scope, for the Settings tools") : "",
+      scopes.optional.length ? copyField(scopes.optional.join(", "), "Optional scopes") : "",
     ),
     setupStep(
       "Open Clients, choose Create client and pick Web application. Add these 2 authorised redirect URIs.",
@@ -737,7 +737,7 @@ function permsRow(state, a, i, span) {
         status === "unavailable" ? el("span", { class: "perm-state" }, "Unavailable") :
         el("span", { class: "perm-state" }, "Always included"));
     }),
-    ...state.services.map((s) => {
+    ...state.services.filter((s) => !s.providers || s.providers.includes(a.provider)).map((s) => {
       const area = state.areas.find((entry) => entry.id === s.id);
       const status = area && a.areas.find((entry) => entry.id === area.id)?.state;
       const granted = area ? status === "on" : a.services[s.id] === true;
@@ -884,7 +884,7 @@ function renderSignedIn(setup, state) {
   const cols = state.areas.flatMap((area) => area.groups).filter((g) => !g.hidden);
   const servicesFor = (provider) => state.services.filter((service) => {
     const area = state.areas.find((entry) => entry.id === service.id);
-    return !area || area.providers.includes(provider);
+    return (!service.providers || service.providers.includes(provider)) && (!area || area.providers.includes(provider));
   });
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));

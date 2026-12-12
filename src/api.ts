@@ -77,7 +77,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
       microsoft: { ...(await hub.microsoftState()), redirectUri: `${origin}/microsoft/callback`, scopes: MS_LINK_SCOPES },
       accounts: (await hub.listAccounts()).map((account) => ({
         ...account,
-        areas: AREAS.map((area) => ({ id: area.id, state: areaState(area, account.provider, account.scopes, PROVIDERS[account.provider].hasScope) })),
+        areas: AREAS.map((area) => ({ id: area.id, state: area.eligible && !area.eligible(account) ? "unavailable" : areaState(area, account.provider, account.scopes, PROVIDERS[account.provider].hasScope) })),
       })),
       areas: AREAS.map((area) => ({
         id: area.id, label: area.label, description: area.description, groups: area.groups,
@@ -86,7 +86,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
         included: !!area.included,
       })),
       groups: Object.entries(GROUPS).map(([id, g]) => ({ id, ...g })),
-      services: Object.entries(SERVICES).map(([id, s]) => ({ id, label: s.label, description: s.description })),
+      services: Object.entries(SERVICES).map(([id, s]) => ({ id, label: s.label, description: s.description, providers: (Object.keys(s.scopes) as (keyof typeof s.scopes)[]).filter((provider) => s.scopes[provider].length > 0) })),
       tools: TOOLS.map((t) => ({ name: t.name, group: t.group, scope: t.scope, description: t.description })),
       mcpUrl: `${origin}/mcp`,
     });

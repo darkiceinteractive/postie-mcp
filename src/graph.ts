@@ -45,7 +45,7 @@ export class GraphClient {
 
   // `textBody` asks for plain text bodies. `binary` returns the raw bytes and content type.
   // `path` is relative to /me unless it starts with "/" (then relative to /v1.0); "" is /me itself.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean } = {}): Promise<T> {
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean; noRetry?: boolean } = {}): Promise<T> {
     const url = new URL(`${graphBase(this.env)}/v1.0${path.startsWith("/") ? path : path ? `/me/${path}` : "/me"}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
     // As in GmailClient: only a client's first call may retry, so follow-up calls cannot each add a refresh.
@@ -68,7 +68,7 @@ export class GraphClient {
       }
       // Graph throttles bursts on one mailbox; wait as told, once, then give up. A throttled (429) request was not
       // carried out, so any method may repeat; a 503 might have been, so a POST (send, create, move) is not repeated.
-      if ((res.status === 429 || (res.status === 503 && method !== "POST")) && !throttled) {
+      if (!opts.noRetry && (res.status === 429 || (res.status === 503 && method !== "POST")) && !throttled) {
         throttled = true;
         const wait = Math.min(Number(res.headers.get("retry-after")) || 1, 5);
         await res.body?.cancel();

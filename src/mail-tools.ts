@@ -51,6 +51,7 @@ export interface ToolCtx {
   email: string;
   accounts: AccountSummary[];
   baseUrl: string;
+  chatRequest?: (method: string, path: string, opts?: { query?: Record<string, string | number | undefined>; body?: unknown }) => Promise<any>;
 }
 
 /**
@@ -75,6 +76,8 @@ export interface ToolDef {
   budgeted?: boolean;
   readOnly?: boolean;
   destructive?: boolean;
+  chat?: boolean;
+  requiredScopes?: (provider: Provider, args: any) => string[];
 }
 
 // Typed wrapper types: tool() infers the arguments from `input`, so handlers are checked, then widens the row to ToolDef.

@@ -71,6 +71,7 @@ export async function handleGoogleCallback(request: Request, env: Env): Promise<
     const account = await hubStub(env).upsertAccount({
       sub: identity.sub,
       email: identity.email,
+      chatEligible: identity.workspace,
       refreshToken: tokens.refresh_token,
       scopes: (tokens.scope ?? "").split(" ").filter(Boolean),
       photoUrl: identity.picture,

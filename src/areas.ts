@@ -1,4 +1,5 @@
 import { mail } from "./areas/mail";
+import { chat } from "./chat-tools";
 import type { Provider, ToolDef } from "./mail-tools";
 
 export interface AreaGroup {
@@ -19,9 +20,10 @@ export interface Area {
   // Additional optional permissions belonging to an area.
   services?: Record<string, { label: string; description: string; scopes: Record<Provider, string[]> }>;
   included?: boolean;
+  eligible?: (account: { chatEligible: boolean }) => boolean;
 }
 
-export const AREAS: Area[] = [mail];
+export const AREAS: Area[] = [mail, chat];
 
 export function deriveAreas(areas: Area[]) {
   const tools = areas.flatMap((area) => area.tools);

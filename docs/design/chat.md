@@ -99,6 +99,9 @@ apply the same read permissions to event delivery.
 
 ## Open questions
 
+- Google replies use `REPLY_MESSAGE_OR_FAIL` with an existing thread name, so a missing thread never silently starts a new one. Teams direct-chat replies remain unavailable; channel replies use the parent message id.
+- Existing linked accounts must relink to establish eligibility: Google uses the hosted-domain claim and Microsoft uses the tenant claim from the sign-in token. Unknown account types remain unavailable.
+- Teams chat, channel discovery and send permissions are offered as separate consent bundles; channel reads can require administrator consent.
 - Microsoft Graph v1.0 documents replies for channel messages; direct-chat replies are excluded until a supported delegated contract is confirmed. See [chatMessage methods](https://learn.microsoft.com/en-us/graph/api/resources/chatmessage?view=graph-rest-1.0).
 - Google documents delegated space and message reads but the account-type eligibility question remains unresolved; keep personal accounts unavailable initially.
 

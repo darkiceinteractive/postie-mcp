@@ -5,6 +5,7 @@ import { OWNER, fake, gmailMessage, installFake } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, FOLDER_IDS, msFake, msMessage } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
 import { MS_BASE_SCOPES, MS_SCOPES } from "../src/microsoft";
+import { MS_CHAT_SCOPES } from "../src/chat-tools";
 
 const ORIGIN = "https://example.com";
 const BASE = "https://example.com";
@@ -78,7 +79,7 @@ describe("Microsoft app setup on the accounts page", () => {
     const before = (await (await go(jar, "/api/state")).json()) as any;
     expect(before.microsoft).toMatchObject({ configured: false, fromEnv: false, redirectUri: `${ORIGIN}/microsoft/callback` });
     expect(before.microsoft.scopes.required).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read", "User.Read"]));
-    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite"]);
+    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite", MS_CHAT_SCOPES.chat, MS_CHAT_SCOPES.send, MS_CHAT_SCOPES.teams, MS_CHAT_SCOPES.channels, MS_CHAT_SCOPES.messages, MS_CHAT_SCOPES.channelSend]);
 
     const bad = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: "nope", clientSecret: MS_CLIENT_SECRET }) });
     expect(bad.status).toBe(400);

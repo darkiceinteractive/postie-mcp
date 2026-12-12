@@ -51,6 +51,8 @@ import {
 } from "./microsoft";
 import { MimeError } from "./mime";
 import { PROVIDERS, mergeScopes, serviceScopes, servicesGranted, unknownProvider, type ServiceId } from "./providers";
+import { googleChatRequest } from "./google-chat";
+import { microsoftWorkAccount } from "./outlook-chat";
 import {
   decryptConfig,
   encryptConfig,
@@ -86,6 +88,7 @@ export interface AccountView {
   email: string;
   provider: Provider;
   alias: string;
+  chatEligible: boolean;
   isDefault: boolean;
   status: Status;
   scopes: string[];
@@ -122,6 +125,7 @@ type Row = {
   tool_switches: string;
   created_at: number;
   photo_url: string | null;
+  chat_eligible: number;
 };
 
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
@@ -190,6 +194,7 @@ export class Hub extends DurableObject<Env> {
     const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
     if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
+    if (!cols.some((c) => c.name === "chat_eligible")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN chat_eligible INTEGER NOT NULL DEFAULT 0");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS photos (sub TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB, fetched_at INTEGER NOT NULL)");
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS event_subs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL, prev_secret TEXT, prev_iv TEXT, prev_key_version INTEGER, prev_until INTEGER, refresh_before INTEGER, cursor TEXT NOT NULL, next_cursor TEXT, pending TEXT NOT NULL, active INTEGER NOT NULL, last_delivery_at INTEGER, last_error TEXT, failed_since INTEGER, created_at INTEGER NOT NULL)",
@@ -280,6 +285,7 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       provider: r.provider,
       alias: r.alias,
+      chatEligible: r.chat_eligible === 1,
       isDefault: r.is_default === 1,
       status: r.status,
       scopes,
@@ -293,13 +299,22 @@ export class Hub extends DurableObject<Env> {
     return a.groups[def.group] && (a.tools[def.name] ?? true);
   }
 
-  private gate(a: AccountView, def: ToolDef): string | null {
+  private gate(a: AccountView, def: ToolDef, args?: unknown): string | null {
     if (a.status === "reauth_needed") return "the account must be linked again (reauth_needed)";
     const p = PROVIDERS[a.provider];
     if (!p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
+    if (def.chat && !this.row(a.sub)?.chat_eligible) return "Chat is unavailable until a supported work or school account is linked again";
     if (!this.toolOn(a, def)) return `${def.name} is switched off for this account`;
     const need = p.scopeFor(def);
     if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    if (def.requiredScopes) {
+      const variants = args === undefined ? [{ kind: "chat", space_id: "chat:x" }, { kind: "channel", space_id: "channel:x:y" }] : [args];
+      const requirements = variants.map((v) => def.requiredScopes!(a.provider, v));
+      if (!requirements.some((scopes) => scopes.every((scope) => p.hasScope(a.scopes, scope)))) {
+        const missing = requirements[0].find((scope) => !p.hasScope(a.scopes, scope));
+        return `${p.label} has not granted ${missing} for this account (needs_scopes); link it again and allow it`;
+      }
+    }
     return null;
   }
 
@@ -352,6 +367,7 @@ export class Hub extends DurableObject<Env> {
         refreshToken: tokens.refresh_token,
         scopes: normaliseScopes(tokens.scope),
         provider: "microsoft",
+        chatEligible: microsoftWorkAccount(tokens.id_token),
       });
       this.folders.delete(identity.sub);
       return { account };
@@ -378,7 +394,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Creates or updates an account by its provider `sub`. A new account needs a refresh token (throws without one); an existing one keeps its stored token if none is given. */
-  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string }): Promise<AccountView> {
+  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string; chatEligible?: boolean }): Promise<AccountView> {
     const existing = this.row(input.sub);
     const provider: Provider = input.provider ?? "google";
     const scopesOk = baseScopesOk(provider, input.scopes);
@@ -405,6 +421,7 @@ export class Hub extends DurableObject<Env> {
       );
     }
     if (input.photoUrl) this.ctx.storage.sql.exec("UPDATE accounts SET photo_url = ? WHERE sub = ?", input.photoUrl, input.sub);
+    if (input.chatEligible !== undefined) this.ctx.storage.sql.exec("UPDATE accounts SET chat_eligible = ? WHERE sub = ?", input.chatEligible ? 1 : 0, input.sub);
     return this.view(this.row(input.sub)!);
   }
 
@@ -566,7 +583,7 @@ export class Hub extends DurableObject<Env> {
 
   private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
-    const reason = this.gate(this.view(r), def);
+    const reason = this.gate(this.view(r), def, args);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
     const env = await this.live();
     const ctx: ToolCtx = {
@@ -576,6 +593,7 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       accounts: this.summaries(),
       baseUrl,
+      chatRequest: r.provider === "google" && def.chat ? googleChatRequest(env, this.tokenCache(r, env)) : undefined,
     };
     try {
       // gate() has refused any tool without a handler for this provider.
@@ -610,7 +628,7 @@ export class Hub extends DurableObject<Env> {
       }
       const r = this.resolve(input.account ?? "");
       if (!r) return fail(`No account matches "${input.account}". Call list_accounts for the aliases.`);
-      return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl)) };
+      return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl, !def.chat)) };
     } catch (e) {
       return fail(this.describe(e));
     }
