@@ -37,21 +37,20 @@ import {
   type MailEvent,
 } from "./events";
 import { GmailClient, GmailError, ReauthRequired, TokenCache } from "./gmail";
-import { revokeToken } from "./google";
+import { revokeToken, type TokenResponse } from "./google";
 import { type Folders, GraphClient, GraphError } from "./graph";
 import {
   MS_BASE_SCOPES,
-  MS_SCOPES,
   MS_SIGN_IN_SCOPES,
   MicrosoftAuthError,
   exchangeMicrosoftCode,
-  hasMsScope,
   microsoftIdentity,
   normaliseScopes,
   refreshMicrosoftToken,
   type MicrosoftClient,
 } from "./microsoft";
 import { MimeError } from "./mime";
+import { PROVIDERS, unknownProvider } from "./providers";
 import {
   decryptConfig,
   encryptConfig,
@@ -65,10 +64,8 @@ import {
   type StoredRow,
 } from "./setup";
 import {
-  BASE_SCOPES,
   GROUPS,
   MAX_FAN_OUT,
-  SCOPES,
   TOOL_BY_NAME,
   TOOLS,
   ToolError,
@@ -128,23 +125,10 @@ type Row = {
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 const RESERVED_ALIASES = new Set(["all", "default"]);
 
-/** True if the Google scopes granted cover `required`. gmail.modify also covers gmail.readonly. */
-export function hasScope(granted: string[], required: string): boolean {
-  if (granted.includes(required)) return true;
-  return required === SCOPES.read && granted.includes(SCOPES.modify);
-}
-
-// Graph permission for a tool: its own msScope, else the one that matches its Gmail scope.
-const MS_FOR_GOOGLE: Record<string, string> = {
-  [SCOPES.read]: MS_SCOPES.read,
-  [SCOPES.modify]: MS_SCOPES.readWrite,
-  [SCOPES.compose]: MS_SCOPES.readWrite,
-  [SCOPES.settings]: MS_SCOPES.settingsWrite,
+const baseScopesOk = (provider: Provider, scopes: string[]) => {
+  const p = PROVIDERS[provider];
+  return p.baseScopes.every((s) => p.hasScope(scopes, s));
 };
-export const msScopeFor = (def: ToolDef): string | null => def.msScope ?? (def.scope ? MS_FOR_GOOGLE[def.scope] ?? def.scope : null);
-
-const baseScopesOk = (provider: Provider, scopes: string[]) =>
-  provider === "microsoft" ? MS_BASE_SCOPES.every((s) => hasMsScope(scopes, s)) : BASE_SCOPES.every((s) => hasScope(scopes, s));
 
 /** Whether a Microsoft app is set up and where it came from. Carries the client id only, never the secret. */
 export interface MicrosoftState {
@@ -307,14 +291,11 @@ export class Hub extends DurableObject<Env> {
 
   private gate(a: AccountView, def: ToolDef): string | null {
     if (a.status === "reauth_needed") return "the account must be linked again (reauth_needed)";
-    if (a.provider === "microsoft" && !def.outlook) return `${def.name} is not available for Microsoft accounts`;
+    const p = PROVIDERS[a.provider];
+    if (!p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
     if (!this.toolOn(a, def)) return `${def.name} is switched off for this account`;
-    if (a.provider === "microsoft") {
-      const need = msScopeFor(def);
-      if (need && !hasMsScope(a.scopes, need)) return `Microsoft has not granted ${need} for this account (needs_scopes); link it again and allow it`;
-      return null;
-    }
-    if (def.scope && !hasScope(a.scopes, def.scope)) return `Google has not granted ${def.scope} for this account (needs_scopes); link it again and allow it`;
+    const need = p.scopeFor(def);
+    if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
     return null;
   }
 
@@ -397,7 +378,7 @@ export class Hub extends DurableObject<Env> {
         ...[input.email, scopes, status, ...(sealed ? [sealed.ciphertext, sealed.iv, sealed.keyVersion] : []), input.sub],
       );
     } else {
-      if (!input.refreshToken) throw new Error(`${provider === "microsoft" ? "Microsoft" : "Google"} returned no refresh token`);
+      if (!input.refreshToken) throw new Error(`${PROVIDERS[provider].label} returned no refresh token`);
       const sealed = await encryptToken(TOKEN_KEY, input.refreshToken, input.sub);
       const first = this.rows().length === 0;
       this.ctx.storage.sql.exec(
@@ -454,14 +435,20 @@ export class Hub extends DurableObject<Env> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
     let revoked = false;
-    // Microsoft has no endpoint for an app to revoke one refresh token; the owner removes the app's access in their account.
-    if (r.provider !== "microsoft") {
-      try {
-        const env = await this.live();
-        revoked = await revokeToken(env, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
-      } catch {
-        revoked = false;
-      }
+    switch (r.provider) {
+      case "google":
+        try {
+          const env = await this.live();
+          revoked = await revokeToken(env, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
+        } catch {
+          revoked = false;
+        }
+        break;
+      case "microsoft":
+        // Microsoft has no endpoint for an app to revoke one refresh token; the owner removes the app's access in their account.
+        break;
+      default:
+        unknownProvider(r.provider);
     }
     this.tokens.delete(sub);
     this.folders.delete(sub);
@@ -500,20 +487,28 @@ export class Hub extends DurableObject<Env> {
           console.error("could not store a rotated refresh token", e instanceof Error ? e.message : e);
         }
       };
-      const issue =
-        r.provider === "microsoft"
-          ? async (refreshToken: string) => {
-              const client = await this.microsoftClient(env);
-              if (!client) throw new ToolError("The Microsoft app is not set up on this server");
-              const cur = this.row(r.sub);
-              const granted = normaliseScopes(cur?.scopes).filter((s) => !MS_SIGN_IN_SCOPES.includes(s.toLowerCase()) && s.toLowerCase() !== "profile");
-              return refreshMicrosoftToken(env, client, refreshToken, granted.length ? granted : MS_BASE_SCOPES);
-            }
-          : undefined;
-      cache = new TokenCache(env, stored, { issue, onRotate });
+      cache = new TokenCache(env, stored, { issue: this.issuer(r, env), onRotate });
       this.tokens.set(r.sub, cache);
     }
     return cache;
+  }
+
+  // How an access token is issued from the stored refresh token. Undefined means Google's token endpoint, TokenCache's default.
+  private issuer(r: Row, env: Env): ((refreshToken: string) => Promise<TokenResponse>) | undefined {
+    switch (r.provider) {
+      case "google":
+        return undefined;
+      case "microsoft":
+        return async (refreshToken: string) => {
+          const client = await this.microsoftClient(env);
+          if (!client) throw new ToolError("The Microsoft app is not set up on this server");
+          const cur = this.row(r.sub);
+          const granted = normaliseScopes(cur?.scopes).filter((s) => !MS_SIGN_IN_SCOPES.includes(s.toLowerCase()) && s.toLowerCase() !== "profile");
+          return refreshMicrosoftToken(env, client, refreshToken, granted.length ? granted : MS_BASE_SCOPES);
+        };
+      default:
+        return unknownProvider(r.provider);
+    }
   }
 
   private clientFor(r: Row, env: Env, retryOn401 = true): GmailClient {
@@ -524,6 +519,21 @@ export class Hub extends DurableObject<Env> {
     let folders = this.folders.get(r.sub);
     if (!folders) this.folders.set(r.sub, (folders = {}));
     return new GraphClient(env, this.tokenCache(r, env), folders, retryOn401);
+  }
+
+  // The API clients a handler gets for one account.
+  private apiClients(r: Row, env: Env, retryOn401: boolean): Pick<ToolCtx, "gmail" | "graph"> {
+    switch (r.provider) {
+      case "google":
+        return { gmail: this.clientFor(r, env, retryOn401), graph: undefined };
+      case "microsoft": {
+        // A Microsoft account gets a Gmail client that throws if a handler touches it.
+        const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
+        return { gmail: none, graph: this.graphFor(r, env, retryOn401) };
+      }
+      default:
+        return unknownProvider(r.provider);
+    }
   }
 
   private summaries(): AccountSummary[] {
@@ -542,12 +552,8 @@ export class Hub extends DurableObject<Env> {
     const reason = this.gate(this.view(r), def);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
     const env = await this.live();
-    const ms = r.provider === "microsoft";
-    // A Microsoft account gets a Gmail client that throws if a handler touches it.
-    const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
     const ctx: ToolCtx = {
-      gmail: ms ? none : this.clientFor(r, env, retryOn401),
-      graph: ms ? this.graphFor(r, env, retryOn401) : undefined,
+      ...this.apiClients(r, env, retryOn401),
       provider: r.provider,
       alias: r.alias,
       email: r.email,
@@ -555,7 +561,8 @@ export class Hub extends DurableObject<Env> {
       baseUrl,
     };
     try {
-      return await (ms ? def.outlook! : def.handler)(ctx, args);
+      // gate() has refused any tool without a handler for this provider.
+      return await PROVIDERS[r.provider].handlerFor(def)!(ctx, args);
     } catch (e) {
       if (e instanceof ReauthRequired) {
         this.markReauth(r.sub);
@@ -609,17 +616,25 @@ export class Hub extends DurableObject<Env> {
     if (cached && Date.now() - cached.fetched_at < (cached.data ? 7 : 1) * 86_400_000) return cached.data ? { type: cached.type, bytes: cached.data } : null;
     let photo: { type: string; bytes: ArrayBuffer } | null = null;
     try {
-      if (r.provider === "microsoft") {
-        const g = this.graphFor(r, await this.live(), false);
-        // Personal accounts may not offer sized photos, so fall back to the stored one.
-        photo = await g
-          .request<{ type: string; bytes: ArrayBuffer }>("GET", "photos/96x96/$value", { binary: true })
-          .catch((e) => (e instanceof GraphError && e.status !== 401 ? g.request<{ type: string; bytes: ArrayBuffer }>("GET", "photo/$value", { binary: true }) : Promise.reject(e)));
-      } else if (r.photo_url) {
-        // Google picture URLs end in a size suffix; swap it for 96 pixels square.
-        const res = await fetch(r.photo_url.replace(/=s\d+(-c)?$/, "") + "=s96-c");
-        if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
-        else await res.body?.cancel();
+      switch (r.provider) {
+        case "microsoft": {
+          const g = this.graphFor(r, await this.live(), false);
+          // Personal accounts may not offer sized photos, so fall back to the stored one.
+          photo = await g
+            .request<{ type: string; bytes: ArrayBuffer }>("GET", "photos/96x96/$value", { binary: true })
+            .catch((e) => (e instanceof GraphError && e.status !== 401 ? g.request<{ type: string; bytes: ArrayBuffer }>("GET", "photo/$value", { binary: true }) : Promise.reject(e)));
+          break;
+        }
+        case "google":
+          if (r.photo_url) {
+            // Google picture URLs end in a size suffix; swap it for 96 pixels square.
+            const res = await fetch(r.photo_url.replace(/=s\d+(-c)?$/, "") + "=s96-c");
+            if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
+            else await res.body?.cancel();
+          }
+          break;
+        default:
+          unknownProvider(r.provider);
       }
     } catch (e) {
       if (e instanceof ReauthRequired) return null;
@@ -647,8 +662,16 @@ export class Hub extends DurableObject<Env> {
   private async runCheck(sub: string): Promise<CheckResult> {
     const r = this.row(sub)!;
     try {
-      if (r.provider === "microsoft") await this.graphFor(r, await this.live()).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
-      else await this.clientFor(r, await this.live()).request("GET", "profile");
+      switch (r.provider) {
+        case "microsoft":
+          await this.graphFor(r, await this.live()).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
+          break;
+        case "google":
+          await this.clientFor(r, await this.live()).request("GET", "profile");
+          break;
+        default:
+          unknownProvider(r.provider);
+      }
     } catch (e) {
       if (e instanceof ReauthRequired) {
         this.markReauth(sub);
@@ -659,7 +682,7 @@ export class Hub extends DurableObject<Env> {
         : e instanceof GraphError && e.status === 404 ? "This Microsoft account has no mailbox"
         : e instanceof GraphError ? `Microsoft Graph answered ${e.status}`
         : e instanceof ToolError ? e.message
-        : r.provider === "microsoft" ? "Could not reach Microsoft" : "Could not reach Google";
+        : `Could not reach ${PROVIDERS[r.provider].label}`;
       return { status: this.row(sub)?.status ?? r.status, error };
     }
     // The request worked, so a reauth_needed account is usable again; its status is recomputed from the granted scopes.
@@ -765,100 +788,107 @@ export class Hub extends DurableObject<Env> {
     let gap = false;
     let start: number | undefined;
     budget.left -= 1; // token refresh, when one is needed
-    if (r.provider === "microsoft") {
-      const g = this.graphFor(r, env);
-      const folder = name === "email.sent" ? "sentitems" : "inbox";
-      // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
-      // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
-      type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
-      const listed: GMsg[] = [];
-      let complete = false;
-      for (let page = 0; page < pages; page++) {
-        budget.left -= 1;
-        const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
-          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
-        });
-        const value = list.value ?? [];
-        listed.push(...value);
-        if (value.length < 100) {
-          complete = true;
-          break;
+    switch (r.provider) {
+      case "microsoft": {
+        const g = this.graphFor(r, env);
+        const folder = name === "email.sent" ? "sentitems" : "inbox";
+        // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
+        // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
+        type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
+        const listed: GMsg[] = [];
+        let complete = false;
+        for (let page = 0; page < pages; page++) {
+          budget.left -= 1;
+          const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+            query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
+          });
+          const value = list.value ?? [];
+          listed.push(...value);
+          if (value.length < 100) {
+            complete = true;
+            break;
+          }
+          if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
+          if (page === pages - 1) more = true;
         }
-        if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
-        if (page === pages - 1) more = true;
-      }
-      const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
-      const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
-      // A full listing of mail already seen leaves nothing to take, and the next look would list the same
-      // mail again, so move the start to its last mail, which is how a burst of more than a listing is
-      // passed. If the whole listing shares one time, moving to that time would list it again, so the start
-      // goes just past it and the rest of that tie is skipped, which is reported as a gap. Moving the start
-      // gives up the overlap guard for the mail before it: one indexed late with a time in there is not seen.
-      const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
-      if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
-        const tie = timeOf(listed[0]) === last;
-        start = tie ? last + 1 : last;
-        if (tie) {
-          // The listing may be the whole tie. One row past its end says so; with no budget to look, assume mail was skipped.
-          if (budget.left > 0) {
-            budget.left -= 1;
-            const probe = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
-              query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,receivedDateTime", $top: 1, $skip: listed.length },
-            });
-            const past = probe.value?.[0];
-            more = !!past;
-            gap = !!past && timeOf(past) === last;
-          } else gap = true;
+        const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
+        const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
+        // A full listing of mail already seen leaves nothing to take, and the next look would list the same
+        // mail again, so move the start to its last mail, which is how a burst of more than a listing is
+        // passed. If the whole listing shares one time, moving to that time would list it again, so the start
+        // goes just past it and the rest of that tie is skipped, which is reported as a gap. Moving the start
+        // gives up the overlap guard for the mail before it: one indexed late with a time in there is not seen.
+        const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
+        if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
+          const tie = timeOf(listed[0]) === last;
+          start = tie ? last + 1 : last;
+          if (tie) {
+            // The listing may be the whole tie. One row past its end says so; with no budget to look, assume mail was skipped.
+            if (budget.left > 0) {
+              budget.left -= 1;
+              const probe = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+                query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,receivedDateTime", $top: 1, $skip: listed.length },
+              });
+              const past = probe.value?.[0];
+              more = !!past;
+              gap = !!past && timeOf(past) === last;
+            } else gap = true;
+          }
         }
-      }
-      let fresh = 0;
-      for (const m of listed) {
-        const t = timeOf(m);
-        if (!Number.isFinite(t)) continue;
-        // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
-        if (!seen.has(m.id) && ++fresh > cap) {
-          more = true;
-          continue;
+        let fresh = 0;
+        for (const m of listed) {
+          const t = timeOf(m);
+          if (!Number.isFinite(t)) continue;
+          // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
+          if (!seen.has(m.id) && ++fresh > cap) {
+            more = true;
+            continue;
+          }
+          items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
         }
-        items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
+        // A listing cut short can leave out seen mail: a late mail listed ahead of it pushes it past the end,
+        // and it would come back as new. Keep the latest ids from before, sorted last so the next look keeps them too.
+        if (!complete) {
+          const listedIds = new Set(listed.map((m) => m.id));
+          for (const id of pos.s.slice(-MAX_CARRIED)) if (!listedIds.has(id)) items.push({ id, t: Number.MAX_SAFE_INTEGER, account: "", accountEmail: "", messageId: id, threadId: "", from: "", to: "", subject: "", date: "" });
+        }
+        break;
       }
-      // A listing cut short can leave out seen mail: a late mail listed ahead of it pushes it past the end,
-      // and it would come back as new. Keep the latest ids from before, sorted last so the next look keeps them too.
-      if (!complete) {
-        const listedIds = new Set(listed.map((m) => m.id));
-        for (const id of pos.s.slice(-MAX_CARRIED)) if (!listedIds.has(id)) items.push({ id, t: Number.MAX_SAFE_INTEGER, account: "", accountEmail: "", messageId: id, threadId: "", from: "", to: "", subject: "", date: "" });
+      case "google": {
+        const gm = this.clientFor(r, env);
+        const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
+        // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
+        // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
+        // skipped, and the result says so (truncated).
+        const ids: { id: string; threadId: string }[] = [];
+        let pageToken: string | undefined;
+        for (let page = 0; page < pages; page++) {
+          budget.left -= 1;
+          const list = await gm.request<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>("GET", "messages", { query: { q, maxResults: 100, pageToken } });
+          ids.push(...(list.messages ?? []));
+          pageToken = list.nextPageToken;
+          if (!pageToken) break;
+        }
+        if (pageToken) gap = true;
+        const fresh = ids.filter((m) => !seen.has(m.id));
+        const take = fresh.slice(-cap);
+        more = fresh.length > take.length;
+        budget.left -= take.length;
+        const got = await Promise.all(
+          take.map((m) => gm.request<{ id: string; threadId: string; internalDate?: string; payload?: { headers?: { name: string; value: string }[] } }>("GET", `messages/${encodeURIComponent(m.id)}`, { query: { format: "metadata", metadataHeaders: ["From", "To", "Subject"] } })),
+        );
+        for (const m of got) {
+          const h = (n: string) => m.payload?.headers?.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value ?? "";
+          const t = Number(m.internalDate);
+          if (!Number.isFinite(t)) continue;
+          items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.threadId, from: h("From"), to: h("To"), subject: h("Subject"), date: new Date(t).toISOString() });
+        }
+        // Ids already seen are still in the window, so carry them over.
+        for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+        break;
       }
-    } else {
-      const gm = this.clientFor(r, env);
-      const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
-      // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
-      // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
-      // skipped, and the result says so (truncated).
-      const ids: { id: string; threadId: string }[] = [];
-      let pageToken: string | undefined;
-      for (let page = 0; page < pages; page++) {
-        budget.left -= 1;
-        const list = await gm.request<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>("GET", "messages", { query: { q, maxResults: 100, pageToken } });
-        ids.push(...(list.messages ?? []));
-        pageToken = list.nextPageToken;
-        if (!pageToken) break;
-      }
-      if (pageToken) gap = true;
-      const fresh = ids.filter((m) => !seen.has(m.id));
-      const take = fresh.slice(-cap);
-      more = fresh.length > take.length;
-      budget.left -= take.length;
-      const got = await Promise.all(
-        take.map((m) => gm.request<{ id: string; threadId: string; internalDate?: string; payload?: { headers?: { name: string; value: string }[] } }>("GET", `messages/${encodeURIComponent(m.id)}`, { query: { format: "metadata", metadataHeaders: ["From", "To", "Subject"] } })),
-      );
-      for (const m of got) {
-        const h = (n: string) => m.payload?.headers?.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value ?? "";
-        const t = Number(m.internalDate);
-        if (!Number.isFinite(t)) continue;
-        items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.threadId, from: h("From"), to: h("To"), subject: h("Subject"), date: new Date(t).toISOString() });
-      }
-      // Ids already seen are still in the window, so carry them over.
-      for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+      default:
+        unknownProvider(r.provider);
     }
     items.sort((a, b) => a.t - b.t);
     return { items, more, gap, start };

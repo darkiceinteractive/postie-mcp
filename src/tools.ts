@@ -1,6 +1,6 @@
 // The tool catalogue. Every tool is one row in TOOLS: its Gmail handler here, and its Microsoft Graph version as the row's `outlook` handler (outlook-tools.ts).
 // Whether a tool may run is decided in hub.ts from the row's group and scope and the per-account switches, never here and never by the client.
-// A row with no `outlook` handler is refused for Microsoft accounts. Message bodies and attachment text go through untrusted(); subjects, senders and snippets do not.
+// providers.ts says which handler and scope of a row each provider uses. A row with no `outlook` handler is refused for Microsoft accounts. Message bodies and attachment text go through untrusted(); subjects, senders and snippets do not.
 
 import { z } from "zod";
 import { fromB64, toB64 } from "./crypto";
@@ -78,7 +78,7 @@ export interface ToolDef {
   handler: (ctx: ToolCtx, args: any) => Promise<unknown>;
   // Microsoft Graph version of the tool. A tool without one is refused for Microsoft accounts.
   outlook?: (ctx: ToolCtx, args: any) => Promise<unknown>;
-  // Graph permission the tool needs, when it differs from the one mapped from `scope` (see msScopeFor in hub.ts).
+  // Graph permission the tool needs, when it differs from the one mapped from `scope` (see PROVIDERS.microsoft.scopeFor in providers.ts).
   msScope?: string;
   noAccount?: boolean;
   allowAll?: boolean;

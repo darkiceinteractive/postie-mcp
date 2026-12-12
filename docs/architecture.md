@@ -26,7 +26,7 @@ Postie is one Cloudflare Worker, one Durable Object called the Hub, and one KV n
 2. The client calls a tool, for example `search` with `account: "work"`.
 3. `src/mcp.ts` passes it to `Hub.callTool()`.
 4. The Hub resolves the account (short name, address or `all`), checks the account's switch for that tool's group and the scope the account granted, then refreshes the access token if needed.
-5. The Hub runs the tool's handler from `src/tools.ts` for a Google account, or the row's `outlook` handler from `src/outlook-tools.ts` for a Microsoft account.
+5. The Hub runs the tool's handler from `src/tools.ts` for a Google account, or the row's `outlook` handler from `src/outlook-tools.ts` for a Microsoft account. `src/providers.ts` says which handler and which scope each provider uses.
 6. The result goes back to the client with the account it came from.
 
 The gating in step 4 is the security boundary. It lives in the Hub only, never in the client or the page.
@@ -37,6 +37,8 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 |---|---|
 | Add or change a tool | One row in `src/tools.ts`, its Gmail handler there or in `src/gmail.ts`, its Microsoft version in `src/outlook-tools.ts`, a test in `test/` |
 | What a switch allows | The tool row's `group` and scope in `src/tools.ts`; the check itself in `src/hub.ts` |
+| What differs between providers | `PROVIDERS` in `src/providers.ts` for the label, base scopes, scope matching, and which handler and scope of a tool row a provider uses. Calls that hold state (token issue, API clients, revoke, account check, photo, new mail) are a `switch` on the provider in `src/hub.ts` that ends in `unknownProvider()` |
+| Add a provider | Add it to `Provider` in `src/tools.ts`, then run `npx tsc --noEmit`: it reports `PROVIDERS` and every `switch` in `src/hub.ts` that needs a branch |
 | Outgoing mail | Gmail messages are built by `src/mime.ts`, which emits only the allowed headers and rejects CR or LF in any header value. Outlook drafts are Graph JSON built in `src/outlook-tools.ts` |
 | Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
 | Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
