@@ -96,6 +96,14 @@ beforeEach(async () => {
 });
 
 describe("MCP endpoint and sign-in", () => {
+  it("keeps the mail tool list within its byte budget", async () => {
+    await seed("a@example.test");
+    const token = await bearer();
+    const tools = (await rpc(token, "tools/list")).body.result.tools;
+    const bytes = new TextEncoder().encode(JSON.stringify(tools)).length;
+    console.log(`mail tools: ${bytes} bytes, about ${Math.ceil(bytes / 4)} tokens`);
+    expect(bytes).toBeLessThanOrEqual(24000);
+  });
   it("answers an unauthenticated /mcp with 401 and a resource_metadata challenge", async () => {
     const res = await send("/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(res.status).toBe(401);

@@ -96,7 +96,7 @@ type Def<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "inpu
 };
 const tool = <S extends z.ZodObject<z.ZodRawShape>>(def: Def<S>): ToolDef => def as unknown as ToolDef;
 
-const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
+const account = z.string().min(1).describe('Account alias, email or "default"');
 // Ids go into the request path, encoded. Dots are refused so "." and ".." cannot change which endpoint is called.
 // Outlook ids are base64 that keeps "=" padding and may hold "+" and "/"; every id is percent-encoded as one path segment.
 // Quotes are refused because a conversation id goes into an OData filter.
