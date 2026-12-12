@@ -94,6 +94,12 @@ type Query = Record<string, string | number | string[] | undefined>;
 export class GmailClient {
   private used = false;
 
+  async googleApiFetch(service: "docs" | "drive", path: string, init: RequestInit = {}): Promise<Response> {
+    const base = (this.env.GOOGLE_API_BASE || (service === "docs" ? "https://docs.googleapis.com" : "https://www.googleapis.com")).replace(/\/$/, "");
+    const token = await this.tokens.get();
+    return fetch(`${base}${path}`, { ...init, redirect: "manual", headers: { ...Object.fromEntries(new Headers(init.headers)), authorization: `Bearer ${token.token}` } });
+  }
+
   constructor(
     private env: Env,
     private tokens: TokenCache,

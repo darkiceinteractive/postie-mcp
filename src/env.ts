@@ -16,6 +16,7 @@ export interface Env {
   SETUP_CODE?: string;
   PUBLIC_URL?: string;
   GMAIL_API_BASE?: string;
+  GOOGLE_API_BASE?: string;
   GOOGLE_OAUTH_BASE?: string;
   GOOGLE_AUTH_URL?: string;
   MICROSOFT_CLIENT_ID?: string;

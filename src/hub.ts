@@ -576,6 +576,7 @@ export class Hub extends DurableObject<Env> {
       email: r.email,
       accounts: this.summaries(),
       baseUrl,
+      callBudget: subrequestBudget(env),
     };
     try {
       // gate() has refused any tool without a handler for this provider.

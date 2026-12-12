@@ -9,11 +9,15 @@ describe("areas", () => {
   it("derives the existing mail catalogues", () => {
     const derived = deriveAreas([mail]);
     expect(AREAS[0]).toBe(mail);
-    expect(derived.tools).toEqual(TOOLS);
-    expect(derived.toolByName).toEqual(TOOL_BY_NAME);
-    expect(derived.groups).toEqual(GROUPS);
-    expect(derived.services).toEqual(SERVICES);
-    expect(Object.keys(GROUPS)).toEqual(["read", "organise", "draft", "send", "settings", "accounts"]);
+    const all = deriveAreas(AREAS);
+    expect(derived.tools).toEqual(mail.tools);
+    expect(all.tools).toEqual(TOOLS);
+    expect(all.toolByName).toEqual(TOOL_BY_NAME);
+    expect(all.groups).toEqual(GROUPS);
+    expect(all.services).toEqual(SERVICES);
+    expect(Object.keys(derived.groups)).toEqual(["read", "organise", "draft", "send", "settings", "accounts"]);
+    expect(derived.services.settings).toEqual(SERVICES.settings);
+    expect(Object.keys(GROUPS)).toEqual(["read", "organise", "draft", "send", "settings", "accounts", "docs", "docs_edit", "docs_replace"]);
   });
 
   it("derives a second area's tool, switch and permission from its registration", () => {

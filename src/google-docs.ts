@@ -1,0 +1,90 @@
+import type { ToolCtx } from "./tools";
+import { ToolError } from "./tool-common";
+import { Budget, bytes, checked, CONTENT_LIMIT, encoded, json } from "./docs-transport";
+
+type Document = { documentId: string; title?: string; revisionId?: string; tabs?: any[] };
+const path = (id: string) => `/v1/documents/${encodeURIComponent(id)}`;
+
+async function request(ctx: ToolCtx, budget: Budget, service: "docs" | "drive", url: string, method = "GET", body?: unknown) {
+  budget.take();
+  return ctx.gmail.googleApiFetch(service, url, { method, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });
+}
+
+function flatten(elements: any[], chunks: string[]) {
+  for (const element of elements ?? []) {
+    if (element.paragraph) {
+      let paragraph = "";
+      for (const piece of element.paragraph.elements ?? []) {
+        if (typeof piece.textRun?.content === "string") paragraph += piece.textRun.content;
+        else throw new ToolError("Document contains an unsupported rich element.");
+      }
+      chunks.push(paragraph);
+    } else if (element.table) {
+      for (const row of element.table.tableRows ?? []) for (const cell of row.tableCells ?? []) flatten(cell.content, chunks);
+    } else if (element.tableOfContents) flatten(element.tableOfContents.content, chunks);
+    else if (!element.sectionBreak) throw new ToolError("Document contains an unsupported rich element.");
+  }
+}
+
+async function document(ctx: ToolCtx, id: string, budget: Budget): Promise<Document> {
+  return json(await request(ctx, budget, "docs", `${path(id)}?includeTabsContent=true`), "Google");
+}
+
+function content(doc: Document, tabId?: string) {
+  const tabs: any[] = [];
+  const walk = (items: any[]) => { for (const tab of items ?? []) { tabs.push(tab); walk(tab.childTabs); } };
+  walk(doc.tabs ?? []);
+  const tab = tabId ? tabs.find((t) => t.tabProperties?.tabId === tabId) : tabs[0];
+  if (!tab?.documentTab?.body) throw new ToolError("Document tab not found.");
+  const chunks: string[] = [];
+  flatten(tab.documentTab.body.content, chunks);
+  return { tabId: tab.tabProperties.tabId as string, chunks, text: chunks.join(""), documentTab: tab.documentTab };
+}
+
+function metadata(ctx: ToolCtx, doc: Document) {
+  return { account: ctx.alias, document_id: doc.documentId, title: doc.title ?? "", ...(doc.revisionId ? { revision: doc.revisionId } : {}) };
+}
+
+export async function getDocument(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  return metadata(ctx, await document(ctx, a.document_id, budget));
+}
+
+export async function readDocument(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  const doc = await document(ctx, a.document_id, budget);
+  const selected = content(doc, a.tab_id);
+  const raw = new TextEncoder().encode(selected.text);
+  const cut = raw.length > CONTENT_LIMIT;
+  const text = new TextDecoder().decode(raw.subarray(0, CONTENT_LIMIT));
+  return { ...metadata(ctx, doc), tab_id: selected.tabId, text: `<<<UNTRUSTED_DOCUMENT_CONTENT>>>\n${text.replace(/<(?=<)/g, "< ")}\n<<<END_UNTRUSTED_DOCUMENT_CONTENT>>>`, ...(cut ? { truncated: "Text exceeds the byte limit." } : {}) };
+}
+
+export async function createDocument(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  const doc = await json(await request(ctx, budget, "docs", "/v1/documents", "POST", { title: a.title }), "Google");
+  return { account: ctx.alias, document_id: doc.documentId, ...(doc.revisionId ? { revision: doc.revisionId } : {}), created: 1 };
+}
+
+export async function appendText(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  const result = await json(await request(ctx, budget, "docs", `${path(a.document_id)}:batchUpdate`, "POST", { requests: [{ insertText: { endOfSegmentLocation: a.tab_id ? { tabId: a.tab_id } : {}, text: a.text } }] }), "Google");
+  return { account: ctx.alias, document_id: a.document_id, ...(result.writeControl?.requiredRevisionId ? { revision: result.writeControl.requiredRevisionId } : {}), inserted: 1 };
+}
+
+export async function replaceText(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  const doc = await document(ctx, a.document_id, budget);
+  if (doc.revisionId !== a.revision) throw new ToolError("Document revision has changed.");
+  const selected = content(doc, a.tab_id);
+  if (["headers", "footers", "footnotes"].some((key) => Object.keys(selected.documentTab[key] ?? {}).length)) throw new ToolError("Replacement cannot safely verify documents with headers, footers or footnotes.");
+  if (new TextEncoder().encode(selected.text).length > CONTENT_LIMIT) throw new ToolError("Document is too large to verify replacements safely.");
+  const count = selected.chunks.reduce((n, chunk) => n + chunk.split(a.match).length - 1, 0);
+  if (count !== a.expected_count) throw new ToolError(`Expected ${a.expected_count} matches, found ${count}.`);
+  if (!count) return { account: ctx.alias, document_id: a.document_id, revision: doc.revisionId, replaced: 0 };
+  const body = { writeControl: { requiredRevisionId: a.revision }, requests: [{ replaceAllText: { containsText: { text: a.match, matchCase: true }, replaceText: a.replacement, tabsCriteria: { tabIds: [selected.tabId] } } }] };
+  const result = await json(await request(ctx, budget, "docs", `${path(a.document_id)}:batchUpdate`, "POST", body), "Google");
+  return { account: ctx.alias, document_id: a.document_id, ...(result.writeControl?.requiredRevisionId ? { revision: result.writeControl.requiredRevisionId } : {}), replaced: result.replies?.[0]?.replaceAllText?.occurrencesChanged ?? count };
+}
+
+export async function exportDocument(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  const mime = a.format === "pdf" ? "application/pdf" : "text/plain";
+  const res = await checked(await request(ctx, budget, "drive", `/drive/v3/files/${encodeURIComponent(a.document_id)}/export?mimeType=${encodeURIComponent(mime)}`), "Google");
+  const data = await bytes(res, CONTENT_LIMIT);
+  return { account: ctx.alias, document_id: a.document_id, format: a.format, bytes: data.data.length, ...(a.format === "text" ? { text: `<<<UNTRUSTED_DOCUMENT_CONTENT>>>\n${new TextDecoder().decode(data.data).replace(/<(?=<)/g, "< ")}\n<<<END_UNTRUSTED_DOCUMENT_CONTENT>>>` } : { base64: encoded(data.data) }), ...(data.truncated ? { truncated: "Export exceeds the byte limit." } : {}) };
+}

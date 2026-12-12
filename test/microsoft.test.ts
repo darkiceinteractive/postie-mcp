@@ -78,7 +78,7 @@ describe("Microsoft app setup on the accounts page", () => {
     const before = (await (await go(jar, "/api/state")).json()) as any;
     expect(before.microsoft).toMatchObject({ configured: false, fromEnv: false, redirectUri: `${ORIGIN}/microsoft/callback` });
     expect(before.microsoft.scopes.required).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read", "User.Read"]));
-    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite"]);
+    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite", "Files.Read"]);
 
     const bad = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: "nope", clientSecret: MS_CLIENT_SECRET }) });
     expect(bad.status).toBe(400);

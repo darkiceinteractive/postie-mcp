@@ -12,6 +12,7 @@ export default defineConfig({
           GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com",
           GOOGLE_CLIENT_SECRET: "test-client-secret",
           GMAIL_API_BASE: "https://gmail.test",
+          GOOGLE_API_BASE: "https://google-api.test",
           GOOGLE_OAUTH_BASE: "https://oauth.test",
           GOOGLE_AUTH_URL: "https://accounts.test/auth",
           MICROSOFT_LOGIN_BASE: "https://mslogin.test",

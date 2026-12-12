@@ -5,6 +5,7 @@
 import { AREAS, deriveAreas } from "./areas";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
+import { DOCS_SCOPES } from "./docs-tools";
 
 export interface ProviderInfo {
   // Shown in messages, for example "Google has not granted ...".
@@ -21,6 +22,7 @@ export interface ProviderInfo {
 // gmail.modify also covers gmail.readonly.
 function hasGoogleScope(granted: string[], required: string): boolean {
   if (granted.includes(required)) return true;
+  if (required === DOCS_SCOPES.read && granted.includes(DOCS_SCOPES.edit)) return true;
   return required === SCOPES.read && granted.includes(SCOPES.modify);
 }
 

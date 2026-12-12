@@ -51,6 +51,7 @@ export interface ToolCtx {
   email: string;
   accounts: AccountSummary[];
   baseUrl: string;
+  callBudget?: number;
 }
 
 /**

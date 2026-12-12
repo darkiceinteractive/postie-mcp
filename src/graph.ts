@@ -35,6 +35,11 @@ export const FOLDER_NAMES = ["inbox", "archive", "junkemail", "deleteditems", "s
 export class GraphClient {
   private used = false;
 
+  async graphFetch(path: string): Promise<Response> {
+    const token = await this.tokens.get();
+    return fetch(`${graphBase(this.env)}/v1.0/me/${path}`, { redirect: "manual", headers: { authorization: `Bearer ${token.token}` } });
+  }
+
   constructor(
     private env: Env,
     private tokens: TokenCache,

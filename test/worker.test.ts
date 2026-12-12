@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CLIENT_ID, OWNER, fake, installFake } from "./fake-google";
 import { seed, stub } from "./helpers";
 import { SCOPES } from "../src/tools";
+import { DOCS_SCOPES } from "../src/docs-tools";
 import type { Env } from "../src/env";
 import { resolveEnv } from "../src/setup";
 
@@ -663,7 +664,7 @@ describe("services on Google accounts", () => {
     expect(state.accounts.find((x: any) => x.alias === "a").areas).toContainEqual({ id: "mail", state: "on" });
     expect(state.accounts.find((x: any) => x.alias === "a").services.settings).toBe(false);
     expect(state.accounts.find((x: any) => x.alias === "b").services.settings).toBe(true);
-    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings]);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings, DOCS_SCOPES.read, DOCS_SCOPES.edit, DOCS_SCOPES.export]);
   });
 });
 
@@ -732,7 +733,7 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(s).toMatchObject({ origin: ORIGIN, homeUrl: ORIGIN, privacyUrl: `${ORIGIN}/privacy`, authorizedDomain: "example.com" });
     expect(s.redirectUris).toEqual([`${ORIGIN}/login/callback`, `${ORIGIN}/google/callback`]);
     expect(s.scopes.required).toEqual(["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose]);
-    expect(s.scopes.optional).toEqual([SCOPES.settings]);
+    expect(s.scopes.optional).toEqual([SCOPES.settings, DOCS_SCOPES.read, DOCS_SCOPES.edit, DOCS_SCOPES.export]);
     expect(s.setupCodeTooShort).toBeUndefined();
     expect(JSON.stringify(s)).not.toContain(CODE);
   });
