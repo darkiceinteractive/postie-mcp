@@ -119,6 +119,7 @@
                 <li>If you will give any account the Calendar service, also find the Google Calendar API and choose Enable.</li>
 
                 <li>Optional, for the Files service: find the Google Drive API and choose Enable too.</li>
+                <li>For the Contacts service, also find the People API and choose Enable. Without it, contact tools fail with an API-not-enabled error.</li>
               </ul>
             </div>
           </li>
@@ -181,6 +182,8 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
 https://www.googleapis.com/auth/calendar.events</pre><button class="copy" type="button">Copy</button></li>
 
                 <li class="wide"><span class="k">Optional, only for the Files service</span><code class="v">https://www.googleapis.com/auth/drive</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Contacts service</span><pre class="v">https://www.googleapis.com/auth/contacts
+https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">A "verification required" notice appears. For your own use you do not need to submit for verification.</p>
             </div>
@@ -285,6 +288,7 @@ https://www.googleapis.com/auth/calendar.events</pre><button class="copy" type="
                 <li><span class="k">Optional, for the Calendar service</span><code class="v">Calendars.Read Calendars.ReadWrite</code><button class="copy" type="button">Copy</button></li>
 
                 <li><span class="k">Optional, for the Files service</span><code class="v">Files.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Contacts service</span><code class="v">Contacts.ReadWrite People.Read</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
             </div>

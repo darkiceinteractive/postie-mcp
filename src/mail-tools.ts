@@ -54,6 +54,7 @@ export interface ToolCtx {
   accounts: AccountSummary[];
   baseUrl: string;
   callBudget?: number;
+  hasScope: (scope: string) => boolean;
 }
 
 /**
@@ -72,10 +73,12 @@ export interface ToolDef {
   outlook?: (ctx: ToolCtx, args: any) => Promise<unknown>;
   // Graph permission the tool needs, when it differs from the one mapped from `scope` (see PROVIDERS.microsoft.scopeFor in providers.ts).
   msScope?: string;
+  additionalScope?: string;
   noAccount?: boolean;
   allowAll?: boolean;
   // Fan-out lowers `max_results` per account to fit the subrequest budget.
   budgeted?: boolean;
+  fitBudget?: (args: any, perAccount: number) => { args: any; note?: string };
   withAttendees?: (ctx: ToolCtx, args: any) => Promise<boolean>;
   readOnly?: boolean;
   destructive?: boolean;

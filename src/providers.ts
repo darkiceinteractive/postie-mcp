@@ -4,6 +4,7 @@
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
 import { AREAS, deriveAreas } from "./areas";
 import { FILE_SCOPES } from "./files-tools";
+import { CONTACT_SCOPES } from "./contacts-tools";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
 
@@ -22,7 +23,7 @@ export interface ProviderInfo {
 // gmail.modify also covers gmail.readonly, and drive covers drive.readonly.
 function hasGoogleScope(granted: string[], required: string): boolean {
   if (granted.includes(required)) return true;
-  return (required === SCOPES.read && granted.includes(SCOPES.modify)) || (required === FILE_SCOPES.google.read && granted.includes(FILE_SCOPES.google.write));
+  return (required === SCOPES.read && granted.includes(SCOPES.modify)) || (required === FILE_SCOPES.google.read && granted.includes(FILE_SCOPES.google.write)) || (required === CONTACT_SCOPES.google.read && granted.includes(CONTACT_SCOPES.google.write));
 }
 
 // Graph permission for a tool: its own msScope, else the one that matches its Gmail scope.

@@ -303,8 +303,9 @@ export class Hub extends DurableObject<Env> {
     const p = PROVIDERS[a.provider];
     if (!p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
     if (!this.toolOn(a, def)) return `${def.name} is switched off for this account`;
-    const need = p.scopeFor(def);
-    if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    for (const need of [p.scopeFor(def), def.additionalScope]) {
+      if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    }
     return null;
   }
 
@@ -584,6 +585,7 @@ export class Hub extends DurableObject<Env> {
       accounts: this.summaries(),
       baseUrl,
       callBudget: callBudget(share, retryOn401),
+      hasScope: (scope) => PROVIDERS[r.provider].hasScope(view.scopes, scope),
     };
     try {
       // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
@@ -614,7 +616,7 @@ export class Hub extends DurableObject<Env> {
         const accounts = this.listAccounts();
         if (accounts.length > 0 && !accounts.some((a) => this.toolOn(a, def))) return fail(`${name} is switched off`);
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
-        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl }, input)) };
+        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl, hasScope: () => false }, input)) };
       }
       if (input.account?.toLowerCase() === "all") {
         if (!def.allowAll) return fail(`${name} does not accept account "all"`);
@@ -738,6 +740,7 @@ export class Hub extends DurableObject<Env> {
     }
     let args = input;
     let limit: number | undefined;
+    let fitNote: string | undefined;
     const asked = (input as { max_results?: number }).max_results;
     if (def.budgeted && typeof asked === "number" && eligible.length > 0) {
       // Per account: 1 list call, 1 call per thread, and up to 1 token refresh.
@@ -749,12 +752,17 @@ export class Hub extends DurableObject<Env> {
     }
     // A 401 retry costs subrequests the account's share does not cover, so fan-out never retries.
     const share = Math.floor(subrequestBudget(this.env) / Math.max(1, eligible.length));
+    if (def.fitBudget && eligible.length > 0) {
+      const fit = def.fitBudget(args, share);
+      args = fit.args;
+      fitNote = fit.note;
+    }
     const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, share)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });
     });
-    if (limit === undefined) return { results, errors };
+    if (limit === undefined) return fitNote ? { results, errors, note: fitNote } : { results, errors };
     return {
       results,
       errors,

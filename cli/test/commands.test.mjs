@@ -123,6 +123,8 @@ test("google-steps: exact values for the URL", async () => {
   assert.deepEqual(r.json.calendar_scopes, ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events"]);
   assert.ok(text.includes("calendar-json.googleapis.com"));
   assert.ok(text.includes("Google Drive API"));
+  assert.ok(text.includes("People API"));
+  assert.ok(text.includes("auth/contacts.other.readonly"));
 });
 
 test("microsoft-steps: exact values for the URL", async () => {
@@ -130,7 +132,7 @@ test("microsoft-steps: exact values for the URL", async () => {
   assert.equal(r.code, 0);
   assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/microsoft/callback");
   for (const s of ["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"]) assert.ok(r.json.scopes.includes(s), s);
-  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite"]);
+  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite", "Contacts.ReadWrite", "People.Read"]);
   assert.deepEqual(r.json.calendar_scopes, ["Calendars.Read", "Calendars.ReadWrite"]);
   assert.deepEqual(r.json.files_scopes, ["Files.ReadWrite"]);
   const text = JSON.stringify(r.json);

@@ -18,6 +18,10 @@ describe("areas", () => {
     expect(derived.services.files.scopes).toEqual(files.scopes);
     for (const group of files.groups) expect(GROUPS[group.id]).toEqual({ label: group.label, defaultOn: group.defaultOn });
     for (const tool of files.tools) expect(TOOL_BY_NAME.get(tool.name)).toBe(tool);
+    const contacts = AREAS.find((area) => area.id === "contacts")!;
+    expect(derived.services.contacts.scopes).toEqual(contacts.scopes);
+    for (const group of contacts.groups) expect(GROUPS[group.id]).toEqual({ label: group.label, defaultOn: group.defaultOn });
+    for (const tool of contacts.tools) expect(TOOL_BY_NAME.get(tool.name)).toBe(tool);
   });
 
   it("derives a second area's tool, switch and permission from its registration", () => {
