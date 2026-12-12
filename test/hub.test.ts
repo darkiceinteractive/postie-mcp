@@ -114,6 +114,33 @@ describe("tool gating, enforced in the Durable Object", () => {
   });
 });
 
+describe("services", () => {
+  const BASE = [SCOPES.read, SCOPES.modify, SCOPES.compose];
+
+  it("shows a service as granted only when its scopes are, without changing the account status", async () => {
+    const without = await seed("a@example.test", { scopes: BASE });
+    const withIt = await seed("b@example.test", { scopes: [...BASE, SCOPES.settings] });
+    const onlySettings = await seed("c@example.test", { scopes: [SCOPES.settings] });
+    expect(without).toMatchObject({ status: "ok", services: { settings: false } });
+    expect(withIt).toMatchObject({ status: "ok", services: { settings: true } });
+    expect(onlySettings).toMatchObject({ status: "needs_scopes", services: { settings: true } });
+  });
+
+  it("gives the scopes to ask for when adding a service: every held scope plus the service's, once each", async () => {
+    const acct = await seed("a@example.test", { sub: "g-1", scopes: ["openid", "email", ...BASE] });
+    expect(await stub().linkScopes(acct.sub, "google", ["settings"])).toEqual({ sub: "g-1", email: "a@example.test", scopes: ["openid", "email", ...BASE, SCOPES.settings] });
+    expect(await stub().linkScopes(acct.sub, "google", [])).toEqual({ sub: "g-1", email: "a@example.test", scopes: ["openid", "email", ...BASE] });
+    const full = await seed("b@example.test", { sub: "g-2", scopes: [...BASE, SCOPES.settings] });
+    expect((await stub().linkScopes(full.sub, "google", ["settings"]))!.scopes).toEqual([...BASE, SCOPES.settings]);
+  });
+
+  it("gives nothing for an unknown account or one of another provider", async () => {
+    await seed("a@example.test", { sub: "g-1", scopes: BASE });
+    expect(await stub().linkScopes("nope", "google", ["settings"])).toBeNull();
+    expect(await stub().linkScopes("g-1", "microsoft", ["settings"])).toBeNull();
+  });
+});
+
 describe("account resolution and fan-out", () => {
   it("accepts alias, address and default", async () => {
     await seed("a@example.test");

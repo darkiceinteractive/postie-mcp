@@ -8,7 +8,7 @@
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { connect, describeEvent, findChrome, launchChrome, pageEndpoint, sleep } from "./cdp.mjs";
-import { STUB_SETUP_CODE, STUB_SIGN_IN, STUB_TOO_MANY, requests, start, stop } from "./stub-server.mjs";
+import { STUB_SETUP_CODE, STUB_SIGN_IN, STUB_TOO_MANY, requests, start, starts, stop } from "./stub-server.mjs";
 
 const chromePath = findChrome();
 const skip = chromePath ? false : "Chrome or Chromium not found: install one or set CHROME_PATH to run the browser tests";
@@ -71,6 +71,7 @@ describe("account page in headless Chrome", { skip }, () => {
   async function visit(scenario, { width = 1280, height = 900, query = "" } = {}) {
     await fetch(`${base}/__reset`, { redirect: "manual" });
     requests.length = 0;
+    starts.length = 0;
     dialogs = [];
     dialogAnswer = false;
     await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 720 });
@@ -545,6 +546,173 @@ describe("account page in headless Chrome", { skip }, () => {
       await waitFor("document.getElementById('notice').hidden === false", "notice");
       assert.match(dialogs.at(-1), /Remove outlook-1@contoso\.example\.test from this server/);
       assert.match(await ev("document.getElementById('notice').textContent"), /account\.microsoft\.com\/privacy\/app-access/);
+    });
+  });
+
+  describe("services and permissions", () => {
+    const hrefOf = (selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href') ?? null`);
+    const tick = (id) => ev(`document.getElementById(${JSON.stringify(id)}).click()`);
+    // One entry per permission in the account's panel: its name, and either "Allowed" or the Allow link's address.
+    const perms = (alias) =>
+      ev(`JSON.stringify((() => {
+        const row = __t.row(${JSON.stringify(alias)}).querySelector('.perms-row');
+        return [...row.querySelectorAll('.perms li')].map((li) => ({ name: li.querySelector('.perm-name').textContent, state: li.querySelector('.perm-state')?.textContent ?? null, allow: li.querySelector('a.perm-allow')?.getAttribute('href') ?? null, allowName: li.querySelector('a.perm-allow')?.textContent ?? null }));
+      })())`).then(JSON.parse);
+    const openPerms = (alias) => ev(`__t.row(${JSON.stringify(alias)}).querySelector('button[aria-controls^="perms-"]').click()`);
+    const subOf = async (alias) => (await ev("fetch('/api/state').then((r) => r.json())")).accounts.find((a) => a.alias === alias).sub;
+
+    test("each add control lists one tick box per service the server offers, and ticks only change the link", async () => {
+      await visit("three");
+      assert.equal(await ev("!!document.getElementById('want-settings') || !!document.getElementById('want-ms-settings')"), false);
+      const boxes = await ev(`JSON.stringify([...document.querySelectorAll('.add-form .opt')].map((l) => ({ id: l.querySelector('input').id, text: l.querySelector('span').firstChild.textContent, hint: l.querySelector('small').textContent, inLabel: l.getAttribute('for') === l.querySelector('input').id })))`).then(JSON.parse);
+      assert.deepEqual(
+        boxes.map((b) => [b.id, b.text, b.inLabel]),
+        [["want-google-settings", "Also allow Mail settings", true], ["want-google-calendar", "Also allow Calendar", true], ["want-microsoft-settings", "Also allow Mail settings", true], ["want-microsoft-calendar", "Also allow Calendar", true]],
+      );
+      assert.ok(boxes.every((b) => b.hint.length > 0));
+      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start");
+      await tick("want-google-settings");
+      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start?services=settings");
+      await tick("want-google-calendar");
+      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start?services=settings,calendar");
+      await tick("want-google-settings");
+      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start?services=calendar");
+      await tick("want-google-calendar");
+      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start");
+      await tick("want-microsoft-calendar");
+      assert.equal(await hrefOf('.add-form a.button[href^="/microsoft/start"]'), "/microsoft/start?services=calendar");
+      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start", "the Google link is not affected by Microsoft ticks");
+      assert.equal(requests.length + starts.length, 0, "ticking sends nothing");
+    });
+
+    test("an account added with a tick shows that service as allowed", async () => {
+      await visit("three");
+      await tick("want-google-calendar");
+      await send("Page.navigate", { url: `${base}${await hrefOf('.add-form a.button[href^="/google/start"]')}` });
+      await waitFor("location.pathname === '/' && !!document.querySelector('tbody.berth .address') && [...document.querySelectorAll('tbody.berth')].length === 4", "added account row");
+      await ev(PAGE_HELPERS);
+      assert.deepEqual(starts, [{ path: "/google/start", services: ["calendar"], account: null }]);
+      assert.deepEqual((await perms("added-1")).map((p) => [p.name, p.state]), [["Mail", "Always included"], ["Mail settings", null], ["Calendar", "Allowed"]]);
+    });
+
+    test("the Permissions panel starts closed, opens from a labelled button, and lists Mail then each service", async () => {
+      await visit("three");
+      const r = await ev(`JSON.stringify((() => {
+        const row = __t.row('personal');
+        const b = row.querySelector('button[aria-controls^="perms-"]');
+        const panel = document.getElementById(b.getAttribute('aria-controls'));
+        return { label: b.textContent, expanded: b.getAttribute('aria-expanded'), hidden: panel.hidden, inRow: row.contains(panel), list: panel.querySelector('ul').getAttribute('aria-label'), note: panel.querySelector('.perm-note').textContent };
+      })())`).then(JSON.parse);
+      assert.equal(r.label, "Permissions for personal");
+      assert.equal(r.expanded, "false");
+      assert.equal(r.hidden, true);
+      assert.equal(r.inRow, true);
+      assert.equal(r.list, "Permissions for personal");
+      assert.match(r.note, /switch its tools off here, or remove the account and add it again without that tick/);
+      await openPerms("personal");
+      assert.equal(await ev("__t.row('personal').querySelector('button[aria-controls^=\"perms-\"]').getAttribute('aria-expanded')"), "true");
+      assert.equal(await ev("__t.row('personal').querySelector('.perms-row').hidden"), false);
+      assert.equal(await ev("__t.row('studio').querySelector('.perms-row').hidden"), true, "other accounts stay closed");
+    });
+
+    test("granted services read Allowed and the rest offer Allow, which names the account and service", async () => {
+      await visit("three");
+      const [personal, studio] = [await subOf("personal"), await subOf("studio")];
+      assert.deepEqual(await perms("personal"), [
+        { name: "Mail", state: "Always included", allow: null, allowName: null },
+        { name: "Mail settings", state: "Allowed", allow: null, allowName: null },
+        { name: "Calendar", state: null, allow: `/google/start?account=${personal}&services=calendar`, allowName: "Allow Calendar for personal" },
+      ]);
+      assert.deepEqual(await perms("studio"), [
+        { name: "Mail", state: "Always included", allow: null, allowName: null },
+        { name: "Mail settings", state: null, allow: `/google/start?account=${studio}&services=settings`, allowName: "Allow Mail settings for studio" },
+        { name: "Calendar", state: null, allow: `/google/start?account=${studio}&services=calendar`, allowName: "Allow Calendar for studio" },
+      ]);
+    });
+
+    test("a Microsoft account's Allow goes to the Microsoft start route", async () => {
+      await visit("three");
+      await send("Page.navigate", { url: `${base}/microsoft/start` });
+      await waitFor("location.pathname === '/' && !!document.querySelector('.provider-tag')", "Microsoft row");
+      await ev(PAGE_HELPERS);
+      const sub = await subOf("outlook-1");
+      const p = await perms("outlook-1");
+      assert.equal(p[1].allow, `/microsoft/start?account=${sub}&services=settings`);
+      assert.equal(p[2].allow, `/microsoft/start?account=${sub}&services=calendar`);
+    });
+
+    test("Allow keeps the account and its switches, adds the service, and says so", async () => {
+      await visit("three");
+      const before = (await ev("fetch('/api/state').then((r) => r.json())")).accounts.find((a) => a.alias === "studio");
+      const href = (await perms("studio"))[2].allow;
+      await send("Page.navigate", { url: `${base}${href}` });
+      await waitFor("location.pathname === '/' && document.getElementById('notice').hidden === false && !!document.querySelector('tbody.berth')", "page after Allow");
+      await ev(PAGE_HELPERS);
+      assert.deepEqual(starts, [{ path: "/google/start", services: ["calendar"], account: before.sub }]);
+      const after = (await ev("fetch('/api/state').then((r) => r.json())")).accounts;
+      assert.equal(after.length, 3);
+      const studio = after.find((a) => a.alias === "studio");
+      assert.equal(studio.sub, before.sub);
+      assert.deepEqual(studio.groups, before.groups);
+      assert.deepEqual(studio.services, { settings: false, calendar: true });
+      assert.deepEqual((await perms("studio")).map((p) => p.state), ["Always included", null, "Allowed"]);
+    });
+
+    test("link_error=wrong_account gets a plain message and no raw code", async () => {
+      await visit("three", { query: "?link_error=wrong_account" });
+      const text = await ev("document.getElementById('notice').textContent");
+      assert.match(text, /different account/);
+      assert.match(text, /nothing was changed/);
+      assert.doesNotMatch(text, /wrong_account/);
+      assert.match(await ev("document.getElementById('notice').className"), /error/);
+      assert.equal(await ev("location.search"), "");
+    });
+
+    test("a link error named like an object property is still shown as a code", async () => {
+      await visit("three", { query: "?link_error=constructor" });
+      assert.match(await ev("document.getElementById('notice').textContent"), /Could not add the account \(constructor\)/);
+    });
+
+    test("an open panel stays open when the page redraws after a switch", async () => {
+      await visit("three");
+      await openPerms("personal");
+      await ev(`window.__old = __t.sw('personal', 'Draft'); __old.click()`);
+      await waitFor(`__t.sw('personal', 'Draft') !== __old`, "redraw");
+      assert.equal(await ev("__t.row('personal').querySelector('.perms-row').hidden"), false);
+      assert.equal(await ev("__t.row('personal').querySelector('button[aria-controls^=\"perms-\"]').getAttribute('aria-expanded')"), "true");
+    });
+
+    test("the Permissions button keeps keyboard focus across a redraw", async () => {
+      await visit("three");
+      await ev(`__t.row('personal').querySelector('button[aria-controls^="perms-"]').focus()`);
+      await ev(`window.__old = __t.sw('studio', 'Draft'); __old.click()`);
+      await waitFor(`__t.sw('studio', 'Draft') !== __old`, "redraw");
+      assert.match(await ev("document.activeElement.getAttribute('data-fk') || ''"), /\|perms$/);
+    });
+
+    test("removing an account does not leave its panel open for a later account", async () => {
+      await visit("three");
+      await openPerms("studio");
+      dialogAnswer = true;
+      await ev("setTimeout(() => __t.row('studio').querySelector('button.danger').click(), 0)");
+      await waitFor("__t.rows().length === 2", "account removed");
+      assert.deepEqual(await ev("JSON.stringify(__t.rows().map((r) => r.querySelector('.perms-row').hidden))").then(JSON.parse), [true, true]);
+    });
+
+    test("every control in the panel can be reached by keyboard and the panel fits a phone", async () => {
+      await visit("twelve", { width: 390, height: 844 });
+      await ev(`for (const r of __t.rows()) r.querySelector('button[aria-controls^="perms-"]').click()`);
+      const m = await ev(`JSON.stringify({ sw: document.documentElement.scrollWidth, iw: innerWidth, open: __t.rows().filter((r) => !r.querySelector('.perms-row').hidden).length, links: [...document.querySelectorAll('a.perm-allow')].every((a) => a.tabIndex === 0 && a.textContent.length > 0) })`).then(JSON.parse);
+      assert.equal(m.open, 12);
+      assert.equal(m.links, true);
+      assert.ok(m.sw <= m.iw, `page is ${m.sw}px wide in a ${m.iw}px viewport`);
+    });
+
+    test("the panel and Allow buttons show no console errors, CSP violations or undefined text", async () => {
+      await visit("three");
+      await ev(`for (const r of __t.rows()) r.querySelector('button[aria-controls^="perms-"]').click()`);
+      assert.doesNotMatch(await bodyText(), /\[object|undefined|NaN/);
+      assert.deepEqual(await problems("three"), []);
     });
   });
 

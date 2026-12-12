@@ -50,7 +50,7 @@ import {
   type MicrosoftClient,
 } from "./microsoft";
 import { MimeError } from "./mime";
-import { PROVIDERS, unknownProvider } from "./providers";
+import { PROVIDERS, mergeScopes, serviceScopes, servicesGranted, unknownProvider, type ServiceId } from "./providers";
 import {
   decryptConfig,
   encryptConfig,
@@ -89,6 +89,8 @@ export interface AccountView {
   isDefault: boolean;
   status: Status;
   scopes: string[];
+  // True for each service (SERVICES in providers.ts) whose scopes this account has granted.
+  services: Record<ServiceId, boolean>;
   groups: Record<Group, boolean>;
   tools: Record<string, boolean>;
 }
@@ -272,6 +274,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   private view(r: Row): AccountView {
+    const scopes = r.scopes.split(" ").filter(Boolean);
     return {
       sub: r.sub,
       email: r.email,
@@ -279,7 +282,8 @@ export class Hub extends DurableObject<Env> {
       alias: r.alias,
       isDefault: r.is_default === 1,
       status: r.status,
-      scopes: r.scopes.split(" ").filter(Boolean),
+      scopes,
+      services: servicesGranted(r.provider, scopes),
       groups: { ...defaultGroups(), ...JSON.parse(r.group_switches) },
       tools: JSON.parse(r.tool_switches),
     };
@@ -333,13 +337,15 @@ export class Hub extends DurableObject<Env> {
   }
 
   // The code is exchanged here so the client secret never leaves the Durable Object.
-  async linkMicrosoft(code: string, redirectUri: string, scopes: string[]): Promise<{ account: AccountView } | { error: string }> {
+  // `expectSub` is set when the link adds services to an existing account: a different mailbox is then refused and nothing is stored.
+  async linkMicrosoft(code: string, redirectUri: string, scopes: string[], expectSub?: string): Promise<{ account: AccountView } | { error: string }> {
     const env = await this.live();
     const client = await this.microsoftClient(env);
     if (!client) return { error: "microsoft_not_set_up" };
     try {
       const tokens = await exchangeMicrosoftCode(env, client, code, redirectUri, scopes);
       const identity = await microsoftIdentity(env, tokens.access_token);
+      if (expectSub && identity.sub !== expectSub) return { error: "wrong_account" };
       const account = await this.upsertAccount({
         sub: identity.sub,
         email: identity.email,
@@ -358,6 +364,17 @@ export class Hub extends DurableObject<Env> {
 
   listAccounts(): AccountView[] {
     return this.rows().map((r) => this.view(r));
+  }
+
+  /**
+   * For a link that adds services to an existing account: its address (the login hint) and the scopes to ask for,
+   * which are every scope it already holds plus the services' scopes, so the new grant drops none.
+   * Null when there is no such account for this provider.
+   */
+  linkScopes(sub: string, provider: Provider, services: ServiceId[]): { sub: string; email: string; scopes: string[] } | null {
+    const r = this.row(sub);
+    if (!r || r.provider !== provider) return null;
+    return { sub: r.sub, email: r.email, scopes: mergeScopes(r.scopes.split(" ").filter(Boolean), serviceScopes(provider, services)) };
   }
 
   /** Creates or updates an account by its provider `sub`. A new account needs a refresh token (throws without one); an existing one keeps its stored token if none is given. */

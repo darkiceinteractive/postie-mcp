@@ -6,13 +6,14 @@
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { HINT_MAX, HINT_RE } from "./google-link";
-import { MS_BASE_SCOPES, MS_SCOPES, MS_SIGN_IN_SCOPES, microsoftAuthUrl } from "./microsoft";
+import { MS_BASE_SCOPES, MS_SIGN_IN_SCOPES, microsoftAuthUrl } from "./microsoft";
+import { SERVICE_IDS, mergeScopes, requestedServices, serviceScopes } from "./providers";
 import { clearCookie, cookies, openCookie, readSession, sealCookie, setCookie } from "./session";
 
 const LINK_COOKIE = "__Host-mslink";
 
-/** Scopes asked for when linking. `optional` is added only when the page sends settings=1. */
-export const MS_LINK_SCOPES = { required: [...MS_SIGN_IN_SCOPES, ...MS_BASE_SCOPES], optional: [MS_SCOPES.settingsWrite] };
+/** Scopes asked for when linking. `optional` holds every service's scopes; each is added only when the page names its service. */
+export const MS_LINK_SCOPES = { required: [...MS_SIGN_IN_SCOPES, ...MS_BASE_SCOPES], optional: serviceScopes("microsoft", SERVICE_IDS) };
 
 const redirect = (location: string, headers: Headers = new Headers()) => {
   headers.set("location", location);
@@ -26,12 +27,16 @@ export async function handleMicrosoftStart(request: Request, env: Env): Promise<
   if (!ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
   const state = await hubStub(env).microsoftState();
   if (!state.configured) return redirect("/?link_error=microsoft_not_set_up");
-  const url = new URL(request.url);
-  const scopes = [...MS_LINK_SCOPES.required, ...(url.searchParams.get("settings") === "1" ? MS_LINK_SCOPES.optional : [])];
+  const params = new URL(request.url).searchParams;
+  // As in google-link.ts: with account=<sub> the request repeats everything that account already holds, plus the named services.
+  const services = requestedServices(params);
+  const target = params.get("account") ? await hubStub(env).linkScopes(params.get("account")!, "microsoft", services) : null;
+  if (params.get("account") && !target) return redirect("/?link_error=account_not_found");
+  const scopes = mergeScopes(MS_LINK_SCOPES.required, target ? target.scopes : serviceScopes("microsoft", services));
   // The nonce goes to Microsoft as `state` and into the sealed cookie. The callback needs both to match.
   const nonce = randomToken();
-  const cookie = await sealCookie(env, "mslink", { nonce, email: session.email, scopes, exp: Date.now() + 10 * 60_000 });
-  const hint = url.searchParams.get("hint")?.trim() ?? "";
+  const cookie = await sealCookie(env, "mslink", { nonce, email: session.email, scopes, ...(target ? { account: target.sub } : {}), exp: Date.now() + 10 * 60_000 });
+  const hint = target ? target.email : (params.get("hint")?.trim() ?? "");
   return redirect(
     microsoftAuthUrl(env, state.clientId, {
       ...(hint.length <= HINT_MAX && HINT_RE.test(hint) ? { login_hint: hint } : {}),
@@ -49,7 +54,7 @@ export async function handleMicrosoftCallback(request: Request, env: Env): Promi
   const session = await readSession(env, request);
   if (session && !ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
   const url = new URL(request.url);
-  const saved = await openCookie<{ nonce: string; email: string; scopes: string[]; exp: number }>(env, "mslink", cookies(request)[LINK_COOKIE]);
+  const saved = await openCookie<{ nonce: string; email: string; scopes: string[]; account?: string; exp: number }>(env, "mslink", cookies(request)[LINK_COOKIE]);
   const headers = new Headers({ "set-cookie": clearCookie(LINK_COOKIE) });
   const back = (query: string) => redirect(`/?${query}`, headers);
   // The callback must carry the state sealed at the start, for the same signed-in owner. Otherwise it is treated as expired.
@@ -57,7 +62,7 @@ export async function handleMicrosoftCallback(request: Request, env: Env): Promi
   const code = url.searchParams.get("code");
   if (url.searchParams.get("error") || !code) return back("link_error=cancelled");
   // The scopes sealed at the start are passed on, so the exchange asks for exactly what the consent page showed.
-  const result = await hubStub(env).linkMicrosoft(code, `${publicOrigin(env, request)}/microsoft/callback`, saved.scopes);
+  const result = await hubStub(env).linkMicrosoft(code, `${publicOrigin(env, request)}/microsoft/callback`, saved.scopes, saved.account);
   if ("error" in result) return back(`link_error=${encodeURIComponent(result.error)}`);
   return back(`linked=${encodeURIComponent(result.account.alias)}`);
 }

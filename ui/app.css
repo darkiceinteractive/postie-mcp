@@ -140,14 +140,14 @@ button, .button {
   display: inline-flex; align-items: center; justify-content: center;
 }
 button:hover, .button:hover { filter: brightness(1.12); text-decoration: none; }
-button.secondary { background: transparent; color: var(--ink); border-color: var(--ink); }
-button.secondary:hover { background: var(--wash); filter: none; }
+button.secondary, .button.secondary { background: transparent; color: var(--ink); border-color: var(--ink); }
+button.secondary:hover, .button.secondary:hover { background: var(--wash); filter: none; }
 button.quiet, a.quiet {
   background: none; border: 0; color: var(--ink); font-weight: 500; font-size: .875rem; min-height: 1.75rem; padding: .15rem .45rem;
   text-decoration: underline; text-underline-offset: .2em; text-decoration-thickness: 1px; border-radius: 2px;
 }
 button.quiet:hover, a.quiet:hover { background: var(--wash); filter: none; text-decoration-thickness: 2px; }
-button.small { min-height: 2rem; padding: .25rem .8rem; font-size: .875rem; }
+button.small, .button.small { min-height: 2rem; padding: .25rem .8rem; font-size: .875rem; }
 button.quiet.danger { color: var(--error); }
 button:disabled { cursor: progress; opacity: .7; }
 .card { background: var(--surface); border: 1px solid var(--rule); padding: 1.25rem; margin: 0 0 1rem; }
@@ -257,6 +257,15 @@ main.narrow h1 { margin-bottom: 1.25rem; }
 .tool { display: flex; align-items: center; gap: .5rem; min-height: 1.75rem; cursor: pointer; }
 .tool input { width: 1.125rem; height: 1.125rem; margin: 0; flex: none; accent-color: var(--ink); cursor: pointer; }
 .tool-name { font-family: var(--data); font-size: .8125rem; overflow-wrap: anywhere; }
+
+.perms { list-style: none; margin: 0; padding: 0; display: grid; gap: .85rem; max-width: 40rem; }
+.perms li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem 1rem; }
+.perms li > div { display: grid; gap: .1rem; min-width: 0; flex: 1 1 14rem; }
+.perm-name { font-weight: 600; }
+.perm-desc { font-size: .8125rem; color: var(--muted); line-height: 1.35; }
+.perm-state { font-size: .875rem; color: var(--muted); }
+.perm-state.on { color: var(--ok); font-weight: 600; }
+.perm-note { margin: 1rem 0 0; font-size: .8125rem; color: var(--muted); max-width: 40rem; }
 
 .legend { margin: 0 0 2rem; padding: 0; list-style: none; font-size: .8125rem; color: var(--muted); display: none; }
 .legend li { display: inline; }
@@ -408,12 +417,12 @@ body:not(.solo):not(.setup) .masthead::after { content: none; }
   .dash .section > :not(:first-child) { grid-column: 1; }
   .panel .board .c-berth { width: 7rem; }
   .panel .board .c-sw { width: 3.5rem; }
-  .panel .board .c-act { width: 4.75rem; }
+  .panel .board .c-act { width: 6.25rem; }
 }
 @container main (min-width: 60rem) {
   .panel .board .c-berth { width: 10.5rem; }
   .panel .board .c-sw { width: 4.25rem; }
-  .panel .board .c-act { width: 5.5rem; }
+  .panel .board .c-act { width: 6.25rem; }
   .panel .acts { flex-direction: column; align-items: flex-end; }
   .provider-tag, .default-tag { white-space: nowrap; }
 }
@@ -434,7 +443,7 @@ h1 { font-size: 1.875rem; }
 a { color: var(--ink); }
 
 button, .button { border-radius: var(--r); font-weight: 560; min-height: 2.5rem; box-shadow: 0 1px 2px rgb(0 0 0 / .06); transition: filter .15s, background-color .15s; }
-button.secondary { border-color: var(--edge); color: var(--text); box-shadow: none; }
+button.secondary, .button.secondary { border-color: var(--edge); color: var(--text); box-shadow: none; }
 button.quiet, a.quiet { text-decoration: none; color: var(--ink); border-radius: var(--r-sm); box-shadow: none; font-weight: 520; }
 button.quiet:hover, a.quiet:hover { text-decoration: none; background: var(--wash); }
 .button .brand-icon { border-radius: .3rem; }
@@ -504,7 +513,7 @@ body.solo .masthead, body.setup .masthead { position: static; }
 
 button, .button { border-radius: var(--r-btn); background: var(--btn); border-color: transparent; box-shadow: var(--btn-shadow); padding-inline: 1.25rem; transition: filter .15s, background-color .15s, transform .12s; }
 button:active, .button:active { transform: scale(.98); }
-button.secondary { background: var(--glass-strong); border-color: var(--edge); color: var(--text); box-shadow: none; }
+button.secondary, .button.secondary { background: var(--glass-strong); border-color: var(--edge); color: var(--text); box-shadow: none; }
 button.quiet, a.quiet { background: none; border: 0; box-shadow: none; padding-inline: .6rem; border-radius: var(--r-btn); }
 button.quiet:active, a.quiet:active { transform: none; }
 

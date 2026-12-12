@@ -5,7 +5,8 @@
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { GoogleAuthError, authUrl, exchangeCode, identityFromIdToken } from "./google";
-import { BASE_SCOPES, SCOPES } from "./tools";
+import { mergeScopes, requestedServices, serviceScopes } from "./providers";
+import { BASE_SCOPES } from "./tools";
 import { clearCookie, cookies, openCookie, readSession, sealCookie, setCookie } from "./session";
 
 const LINK_COOKIE = "__Host-link";
@@ -23,12 +24,18 @@ export async function handleGoogleStart(request: Request, env: Env): Promise<Res
   const session = await readSession(env, request);
   if (!session || missingSecrets(env).length) return redirect("/");
   if (!ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
+  const params = new URL(request.url).searchParams;
+  // Service scopes are asked for only when the page names the service. With account=<sub> the request also repeats
+  // everything that account already holds, so adding a service never drops a scope.
+  const services = requestedServices(params);
+  const target = params.get("account") ? await hubStub(env).linkScopes(params.get("account")!, "google", services) : null;
+  // An Allow link for an account that is gone must not turn into adding a new one.
+  if (params.get("account") && !target) return redirect("/?link_error=account_not_found");
+  const scopes = mergeScopes(["openid", "email", "profile", ...BASE_SCOPES], target ? target.scopes : serviceScopes("google", services));
   // The nonce goes to Google as `state` and into the sealed cookie. The callback needs both to match.
   const nonce = randomToken();
-  const cookie = await sealCookie(env, "link", { nonce, email: session.email, exp: Date.now() + 10 * 60_000 });
-  // The settings scope (filters) is asked for only when the page sends settings=1.
-  const scopes = ["openid", "email", "profile", ...BASE_SCOPES, ...(new URL(request.url).searchParams.get("settings") === "1" ? [SCOPES.settings] : [])];
-  const hint = new URL(request.url).searchParams.get("hint")?.trim() ?? "";
+  const cookie = await sealCookie(env, "link", { nonce, email: session.email, ...(target ? { account: target.sub } : {}), exp: Date.now() + 10 * 60_000 });
+  const hint = target ? target.email : (params.get("hint")?.trim() ?? "");
   return redirect(
     authUrl(env, {
       ...(hint.length <= HINT_MAX && HINT_RE.test(hint) ? { login_hint: hint } : {}),
@@ -49,7 +56,7 @@ export async function handleGoogleCallback(request: Request, env: Env): Promise<
   const session = await readSession(env, request);
   if (session && !ownerEmails(env).includes(session.email)) return new Response("Forbidden", { status: 403 });
   const url = new URL(request.url);
-  const saved = await openCookie<{ nonce: string; email: string; exp: number }>(env, "link", cookies(request)[LINK_COOKIE]);
+  const saved = await openCookie<{ nonce: string; email: string; account?: string; exp: number }>(env, "link", cookies(request)[LINK_COOKIE]);
   const headers = new Headers({ "set-cookie": clearCookie(LINK_COOKIE) });
   const back = (query: string) => redirect(`/?${query}`, headers);
   // The callback must carry the state sealed at the start, for the same signed-in owner. Otherwise it is treated as expired.
@@ -59,6 +66,8 @@ export async function handleGoogleCallback(request: Request, env: Env): Promise<
   try {
     const tokens = await exchangeCode(env, code, `${publicOrigin(env, request)}/google/callback`);
     const identity = identityFromIdToken(env, tokens.id_token);
+    // The tokens are not revoked: the other identity may be a linked account whose grant a revoke would end.
+    if (saved.account && identity.sub !== saved.account) return back("link_error=wrong_account");
     const account = await hubStub(env).upsertAccount({
       sub: identity.sub,
       email: identity.email,

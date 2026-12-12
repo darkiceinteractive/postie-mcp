@@ -8,7 +8,7 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/gmail.modify",
   "https://www.googleapis.com/auth/gmail.compose",
 ];
-/** Asked for only when the person ticks the Settings option on the accounts page. */
+/** The scopes of the `settings` service in SERVICES (src/providers.ts), asked for only when the person ticks Mail settings or presses Allow on the accounts page. */
 export const OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
 // Second-level labels such as the co in example.co.uk, a short list rather than the full public suffix list.
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
@@ -45,7 +45,7 @@ export function googleSteps(url) {
         "The unverified-app warning at sign-in is expected; click Advanced, then continue." },
     { n: 5, title: "Add data access scopes",
       console: "https://console.cloud.google.com/auth/scopes",
-      values: { Scopes: [...GOOGLE_SCOPES], "Optional scope (only for the Settings tools)": [...OPTIONAL_SCOPES] },
+      values: { Scopes: [...GOOGLE_SCOPES], "Optional scope (only for the Mail settings service)": [...OPTIONAL_SCOPES] },
       detail: "Add them on the Data access page. An unverified app is capped at 100 users, which is plenty here." },
     { n: 6, title: "Create an OAuth client of type Web application",
       console: "https://console.cloud.google.com/auth/clients",

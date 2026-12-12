@@ -12,6 +12,8 @@
 //   setupshort first run with a SETUP_CODE under 12 characters
 // Server-rendered sample pages (same markup as src/session.ts page()): /page/consent, /page/forbidden, /page/error
 // Extra: /google/start adds a stub account and redirects with ?linked=..., /google/start?fail=1 redirects with ?link_error=...
+// Start routes also take services=<id>,<id> (settings=1 means services=settings) and account=<sub>, which grants the services to that account instead of adding one; wrong=1 answers link_error=wrong_account.
+// Two stub services are listed, "settings" and "calendar", to show the page draws whatever the server lists.
 // The Microsoft app starts saved in "three" and not saved in "zero"; /microsoft/start adds a stub Microsoft account.
 // Reset all state: /__reset
 
@@ -22,6 +24,7 @@ import { dirname, extname, join, normalize } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "public");
 export const requests = []; // account API calls received, for tests to assert on
+export const starts = []; // /google/start and /microsoft/start requests received: { path, services, account }
 const DEFAULT_SCENARIO = "three";
 const SCENARIOS = ["signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
 
@@ -31,6 +34,10 @@ export const STUB_TOO_MANY = "stub-too-many-0001";
 export const STUB_SIGN_IN = "stub-sign-in-0001";
 export const STUB_MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
 const MS_SCOPES = { required: ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"], optional: ["MailboxSettings.ReadWrite"] };
+const SERVICES = [
+  { id: "settings", label: "Mail settings", description: "Filters or inbox rules, send-as addresses" },
+  { id: "calendar", label: "Calendar", description: "Read and change calendar events" },
+];
 const SETUP_REQUIRED_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose"];
 const SETUP_OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
 
@@ -77,13 +84,14 @@ const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
   const groups = { read: true, organise: true, draft: true, send: false, settings: false, accounts: true, ...(extra.groups || {}) };
-  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
+  const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
+  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }
 
 function fixtures(name) {
   if (name === "three") {
     return [
-      makeAccount(1, "morgan.reyes@example.test", "personal", "ok", { isDefault: true }),
+      makeAccount(1, "morgan.reyes@example.test", "personal", "ok", { isDefault: true, services: ["settings"] }),
       makeAccount(2, "morgan@studio-harbour.example.test", "studio", "needs_scopes", { groups: { send: true } }),
       makeAccount(3, "m.reyes@northwind.example.test", "work", "reauth_needed", { off: ["trash", "untrash"] }),
     ];
@@ -209,7 +217,7 @@ async function api(req, res, url, name) {
   if (path === "/api/state" && req.method === "GET") {
     if (name === "error") return json(res, { error: "boom" }, 500);
     const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
-    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
+    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, services: SERVICES, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
   }
   if (path === "/api/microsoft" && req.method === "POST") {
     const body = await readBody(req);
@@ -304,20 +312,27 @@ const server = createServer(async (req, res) => {
     }
     if (path === "/login") return redirect(res, "/", setScenario("three"));
     if (path === "/logout" && req.method === "POST") return redirect(res, "/", setScenario("signedout"));
-    if (path === "/google/start") {
+    if (path === "/google/start" || path === "/microsoft/start") {
+      const microsoft = path === "/microsoft/start";
+      const st = store(name);
       if (url.searchParams.get("fail")) return redirect(res, "/?link_error=access_denied");
-      const st = store(name);
+      if (microsoft && !st.msClientId) return redirect(res, "/?link_error=microsoft_not_set_up");
+      const asked = (url.searchParams.get("services") || "").split(",").filter(Boolean);
+      if (url.searchParams.get("settings") === "1") asked.push("settings");
+      const services = SERVICES.map((x) => x.id).filter((id) => asked.includes(id));
+      const account = url.searchParams.get("account");
+      starts.push({ path, services, account });
+      if (account) {
+        const target = st.accounts.find((x) => x.sub === account);
+        if (!target) return redirect(res, "/?link_error=account_not_found");
+        if (url.searchParams.get("wrong")) return redirect(res, "/?link_error=wrong_account");
+        for (const id of services) target.services[id] = true;
+        return redirect(res, `/?linked=${target.alias}`);
+      }
       st.added += 1;
-      const alias = `added-${st.added}`;
-      st.accounts.push(makeAccount(900 + st.added, `${alias}@example.test`, alias, "ok"));
-      return redirect(res, `/?linked=${alias}`);
-    }
-    if (path === "/microsoft/start") {
-      const st = store(name);
-      if (!st.msClientId) return redirect(res, "/?link_error=microsoft_not_set_up");
-      st.added += 1;
-      const alias = `outlook-${st.added}`;
-      st.accounts.push(makeAccount(900 + st.added, `${alias}@contoso.example.test`, alias, "ok", { provider: "microsoft" }));
+      const alias = microsoft ? `outlook-${st.added}` : `added-${st.added}`;
+      const email = microsoft ? `${alias}@contoso.example.test` : `${alias}@example.test`;
+      st.accounts.push(makeAccount(900 + st.added, email, alias, "ok", { ...(microsoft ? { provider: "microsoft" } : {}), services }));
       return redirect(res, `/?linked=${alias}`);
     }
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 404, "Not found");

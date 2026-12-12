@@ -1,8 +1,8 @@
 // The Microsoft Entra part of setup: the Graph permissions and the portal steps for a server URL.
 // Used by `microsoft-steps`. The client ID and secret are entered on the accounts page, never through the CLI.
-// Keep in step with MS_LINK_SCOPES in src/microsoft-link.ts.
+// Keep in step with MS_LINK_SCOPES in src/microsoft-link.ts and the `settings` entry of SERVICES in src/providers.ts.
 export const MICROSOFT_SCOPES = ["openid", "email", "offline_access", "User.Read", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"];
-/** Asked for only when the person ticks the Settings option on the accounts page. */
+/** The scopes of the `settings` service in SERVICES (src/providers.ts), asked for only when the person ticks Mail settings or presses Allow on the accounts page. */
 export const MICROSOFT_OPTIONAL_SCOPES = ["MailboxSettings.ReadWrite"];
 
 /** Portal steps and the redirect URI for a server at `url`. */
@@ -18,7 +18,7 @@ export function microsoftSteps(url) {
     { n: 4, title: "Create a client secret under Certificates and secrets and copy its Value",
       detail: "Copy the Value column, not the Secret ID. Microsoft shows it once, and secrets expire (24 months at most); add a new one on the accounts page before then." },
     { n: 5, title: "Add Microsoft Graph delegated permissions under API permissions",
-      values: { "Delegated permissions": [...MICROSOFT_SCOPES], "Optional permission (only for the Settings tools)": [...MICROSOFT_OPTIONAL_SCOPES] },
+      values: { "Delegated permissions": [...MICROSOFT_SCOPES], "Optional permission (only for the Mail settings service)": [...MICROSOFT_OPTIONAL_SCOPES] },
       detail: "Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first." },
   ];
   return { redirect, steps };

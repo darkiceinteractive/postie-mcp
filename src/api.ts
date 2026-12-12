@@ -6,6 +6,7 @@ import type { Group } from "./tools";
 import { GROUPS, TOOLS } from "./tools";
 import { originAllowed, readSession, withSecurityHeaders } from "./session";
 import { MS_LINK_SCOPES } from "./microsoft-link";
+import { SERVICES } from "./providers";
 import { readCapped } from "./events";
 import { SETUP_SCOPES, forgetWorkerConfig, registrableDomain, setupCodeUsable, setupState } from "./setup";
 
@@ -75,6 +76,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
       microsoft: { ...(await hub.microsoftState()), redirectUri: `${origin}/microsoft/callback`, scopes: MS_LINK_SCOPES },
       accounts: await hub.listAccounts(),
       groups: Object.entries(GROUPS).map(([id, g]) => ({ id, ...g })),
+      services: Object.entries(SERVICES).map(([id, s]) => ({ id, label: s.label, description: s.description })),
       tools: TOOLS.map((t) => ({ name: t.name, group: t.group, scope: t.scope, description: t.description })),
       mcpUrl: `${origin}/mcp`,
     });

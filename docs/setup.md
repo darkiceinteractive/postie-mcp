@@ -81,6 +81,17 @@ Each mailbox has its own switches:
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
+### Services and permissions
+
+A service is a named bundle of extra permissions at the provider. This release has one, **Mail settings** (Google `gmail.settings.basic`, Microsoft `MailboxSettings.ReadWrite`), which the Settings tools need. You can give it in two ways:
+
+- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in.
+- On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
+
+If you sign in with a different mailbox than the one you pressed Allow on, nothing is saved and the page says so.
+
+To withdraw a service, switch the tools off on the accounts page, or remove the mailbox and add it again without that tick. Postie does not drop a permission at the provider by itself.
+
 ## Part 4: Microsoft mailboxes (optional)
 
 Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your Gmail accounts in the same connector. You register one app in Microsoft Entra, once.
@@ -89,7 +100,7 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Settings switch.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Mail settings service.
 4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.

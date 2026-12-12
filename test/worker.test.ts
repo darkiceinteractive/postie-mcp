@@ -592,6 +592,79 @@ describe("Google account linking", () => {
   });
 });
 
+describe("services on Google accounts", () => {
+  const BASE_GRANT = ["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose];
+  const startScopes = async (jar: Jar, query: string) => {
+    const g = new URL((await go(jar, `/google/start${query}`)).headers.get("location")!);
+    return { g, scopes: g.searchParams.get("scope")!.split(" ") };
+  };
+  const finish = (jar: Jar, g: URL, code: string) => go(jar, `/google/callback?code=${code}&state=${encodeURIComponent(g.searchParams.get("state")!)}`);
+
+  it("asks for a service's scopes from services=, still accepts settings=1, and ignores unknown ids", async () => {
+    const { jar } = await uiLogin(OWNER);
+    const plain = (await startScopes(jar, "")).scopes;
+    expect(plain).not.toContain(SCOPES.settings);
+    expect((await startScopes(jar, "?services=settings")).scopes).toEqual([...plain, SCOPES.settings]);
+    expect((await startScopes(jar, "?settings=1")).scopes).toEqual([...plain, SCOPES.settings]);
+    expect((await startScopes(jar, "?services=nope,settings,toString")).scopes).toEqual([...plain, SCOPES.settings]);
+    expect((await startScopes(jar, "?services=nope,__proto__")).scopes).toEqual(plain);
+  });
+
+  it("with account= asks for every scope the account holds plus the service, and keeps its alias and switches", async () => {
+    const held = [...BASE_GRANT, "https://www.googleapis.com/auth/userinfo.profile"];
+    const acct = await seed("work@example.test", { sub: "g-111", scopes: held });
+    expect(acct.services).toEqual({ settings: false });
+    await stub().setAlias(acct.sub, "office");
+    await stub().setSwitch(acct.sub, { group: "send" }, true);
+    const { jar } = await uiLogin(OWNER);
+
+    const { g, scopes } = await startScopes(jar, "?account=g-111&services=settings&hint=other@example.test");
+    expect(scopes).toEqual(expect.arrayContaining([...held, SCOPES.settings]));
+    expect(new Set(scopes).size).toBe(scopes.length);
+    expect(g.searchParams.get("login_hint")).toBe("work@example.test");
+    expect(g.searchParams.get("include_granted_scopes")).toBe("true");
+
+    fake.codes["s1"] = { sub: "g-111", email: "work@example.test", scope: [...held, SCOPES.settings].join(" "), refresh: "rt-work2@example.test" };
+    expect((await finish(jar, g, "s1")).headers.get("location")).toBe("/?linked=office");
+    const [after] = await stub().listAccounts();
+    expect(after).toMatchObject({ sub: "g-111", alias: "office", status: "ok", services: { settings: true } });
+    expect(after.scopes).toEqual(expect.arrayContaining([...held, SCOPES.settings]));
+    expect(after.groups.send).toBe(true);
+  });
+
+  it("refuses a callback for a different account than account= named, and stores nothing", async () => {
+    await seed("work@example.test", { sub: "g-111", scopes: BASE_GRANT });
+    const { jar } = await uiLogin(OWNER);
+    const { g } = await startScopes(jar, "?account=g-111&services=settings");
+    fake.codes["s2"] = { sub: "g-999", email: "other@example.test", scope: [...BASE_GRANT, SCOPES.settings].join(" "), refresh: "rt-other@example.test" };
+    expect((await finish(jar, g, "s2")).headers.get("location")).toBe("/?link_error=wrong_account");
+    const accounts = await stub().listAccounts();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({ sub: "g-111", scopes: BASE_GRANT, services: { settings: false } });
+    expect(fake.revoked).toEqual([]);
+  });
+
+  it("refuses account= naming no Google account", async () => {
+    await stub().upsertAccount({ sub: "ms:id-x", email: "x@contoso.test", refreshToken: "msrt-x", scopes: [], provider: "microsoft" });
+    const { jar } = await uiLogin(OWNER);
+    for (const sub of ["nope", "ms:id-x"]) {
+      const res = await go(jar, `/google/start?account=${encodeURIComponent(sub)}`);
+      expect(res.headers.get("location")).toBe("/?link_error=account_not_found");
+    }
+  });
+
+  it("lists the services in /api/state and shows which each account has granted", async () => {
+    await seed("a@example.test", { scopes: BASE_GRANT });
+    await seed("b@example.test", { scopes: [...BASE_GRANT, SCOPES.settings] });
+    const { jar } = await uiLogin(OWNER);
+    const state = (await (await go(jar, "/api/state")).json()) as any;
+    expect(state.services).toEqual([{ id: "settings", label: "Mail settings", description: expect.any(String) }]);
+    expect(state.accounts.find((x: any) => x.alias === "a").services).toEqual({ settings: false });
+    expect(state.accounts.find((x: any) => x.alias === "b").services).toEqual({ settings: true });
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings]);
+  });
+});
+
 describe("transport", () => {
   it("sends HSTS with pages and API answers", async () => {
     for (const path of ["/", "/api/setup"]) {

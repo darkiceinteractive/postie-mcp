@@ -15,6 +15,7 @@ const sr = $("sr");
 const main = $("main");
 
 const open = new Set(); // accounts whose tool list is expanded
+const openPerms = new Set(); // accounts whose permissions panel is expanded
 const drafts = new Map(); // unsaved short names
 const checks = new Map(); // last live check per account
 const rowMsgs = new Map(); // inline message per account
@@ -251,12 +252,28 @@ function setupChecklist(setup, hasAccounts, withHeading = true) {
   return el("section", { class: "checklist", "aria-labelledby": "setup-h" }, el("h2", { id: "setup-h" }, "Finish setting up"), list);
 }
 
+// ---- Adding accounts: optional services ----
+// One tick box per service the server lists. Ticks only change the link: it gains ?services=<id>,<id> so sign-in also asks for those permissions.
+function servicePicker(prefix, start, link, services) {
+  if (!services.length) return [];
+  const picked = new Set();
+  const boxes = services.map((s) => {
+    const id = `want-${prefix}-${s.id}`;
+    const box = el("input", { type: "checkbox", id });
+    box.addEventListener("change", () => {
+      if (box.checked) picked.add(s.id);
+      else picked.delete(s.id);
+      const ids = services.filter((x) => picked.has(x.id)).map((x) => encodeURIComponent(x.id));
+      link.setAttribute("href", ids.length ? `${start}?services=${ids.join(",")}` : start);
+    });
+    return el("label", { class: "opt", for: id }, box, el("span", {}, `Also allow ${s.label}`, el("small", {}, s.description)));
+  });
+  return [boxes, el("p", { class: "warn-note" }, "Anything left unticked can be allowed later from the account's Permissions.")];
+}
+
 // ---- Adding accounts: Google ----
-// The checkbox only changes the link: ticked, it adds ?settings=1 so sign-in also asks for the optional Settings scopes.
-function addSection(count) {
-  const settings = el("input", { type: "checkbox", id: "want-settings" });
+function addSection(count, services) {
   const link = el("a", { class: "button", href: "/google/start" }, brand("google"), count ? "Add a Google account" : "Add an account");
-  settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/google/start?settings=1" : "/google/start"));
   return el(
     "section",
     { class: "section", "aria-labelledby": "add-h" },
@@ -265,7 +282,7 @@ function addSection(count) {
       "div",
       { class: "add-form" },
       link,
-      el("label", { class: "opt", for: "want-settings" }, settings, el("span", {}, "Also ask Google for filter and send-as access", el("small", {}, "Needed for the Settings switch. You can leave it off and add it later."))),
+      servicePicker("google", "/google/start", link, services),
       el("p", { class: "warn-note" }, "Google will warn that the app is unverified: choose Advanced, then continue."),
     ),
   );
@@ -371,7 +388,7 @@ function microsoftSteps(ms) {
   );
 }
 
-function microsoftSection(ms) {
+function microsoftSection(ms, services) {
   if (!ms) return "";
   const head = el("div", {}, el("h2", { id: "ms-h" }, "Add a Microsoft account"), el("p", { class: "aside" }, "Outlook.com, Hotmail, and Microsoft 365 work or school mailboxes."));
   if (!ms.configured) {
@@ -382,9 +399,7 @@ function microsoftSection(ms) {
       el("div", {}, el("p", { class: "lede" }, "First register an app in Microsoft Entra, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Microsoft Entra steps" }, microsoftSteps(ms)), microsoftForm(false)),
     );
   }
-  const settings = el("input", { type: "checkbox", id: "want-ms-settings" });
   const link = el("a", { class: "button", href: "/microsoft/start" }, brand("microsoft"), "Add a Microsoft account");
-  settings.addEventListener("change", () => link.setAttribute("href", settings.checked ? "/microsoft/start?settings=1" : "/microsoft/start"));
   const change = ms.fromEnv
     ? el("p", { class: "aside muted" }, "The Microsoft app is set by server secrets.")
     : el(
@@ -403,7 +418,7 @@ function microsoftSection(ms) {
       "div",
       { class: "add-form" },
       link,
-      el("label", { class: "opt", for: "want-ms-settings" }, settings, el("span", {}, "Also ask Microsoft for inbox rule access", el("small", {}, "Needed for the Settings switch. You can leave it off and add it later."))),
+      servicePicker("microsoft", "/microsoft/start", link, services),
       change,
     ),
   );
@@ -730,9 +745,34 @@ function toolsRow(state, a, i, span) {
   return row;
 }
 
+// What this account may be asked for beyond mail. Allow goes back through the provider's sign-in for this same account, asking for what it already holds plus the service.
+function permsRow(state, a, i, span) {
+  const items = [
+    el("li", {}, el("div", {}, el("span", { class: "perm-name" }, "Mail"), el("span", { class: "perm-desc" }, "Read, organise and draft mail")), el("span", { class: "perm-state" }, "Always included")),
+    ...state.services.map((s) => {
+      const granted = a.services[s.id] === true;
+      const href = `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(s.id)}`;
+      return el(
+        "li",
+        {},
+        el("div", {}, el("span", { class: "perm-name" }, s.label), el("span", { class: "perm-desc" }, s.description)),
+        granted ? el("span", { class: "perm-state on" }, "Allowed") : el("a", { class: "button secondary small perm-allow", href, "data-fk": `${a.sub}|allow:${s.id}` }, "Allow", vh(` ${s.label} for ${a.alias}`)),
+      );
+    }),
+  ];
+  const panel = el(
+    "div",
+    { class: "tools-panel" },
+    el("ul", { class: "perms", "aria-label": `Permissions for ${a.alias}` }, items),
+    el("p", { class: "perm-note" }, "To withdraw a permission, switch its tools off here, or remove the account and add it again without that tick."),
+  );
+  return role("row", el("tr", { class: "tools-row perms-row", id: `perms-${i}`, hidden: !openPerms.has(a.sub) }, role("cell", el("td", { colspan: span }, panel))));
+}
+
 function berthBody(state, a, i, cols) {
   const span = cols.length + 3;
   const tools = toolsRow(state, a, i, span);
+  const perms = permsRow(state, a, i, span);
   const tbody = role("rowgroup", el("tbody", { class: `berth ${a.status}` }));
   const toggle = el("button", { class: "quiet", type: "button", "aria-expanded": String(open.has(a.sub)), "aria-controls": tools.id, "data-fk": `${a.sub}|tools` }, "Tools", vh(` for ${a.alias}`));
   toggle.addEventListener("click", () => {
@@ -743,9 +783,18 @@ function berthBody(state, a, i, cols) {
     tools.hidden = !now;
     markLast(tbody);
   });
+  const permsToggle = el("button", { class: "quiet", type: "button", "aria-expanded": String(openPerms.has(a.sub)), "aria-controls": perms.id, "data-fk": `${a.sub}|perms` }, "Permissions", vh(` for ${a.alias}`));
+  permsToggle.addEventListener("click", () => {
+    const now = !openPerms.has(a.sub);
+    if (now) openPerms.add(a.sub);
+    else openPerms.delete(a.sub);
+    permsToggle.setAttribute("aria-expanded", String(now));
+    perms.hidden = !now;
+    markLast(tbody);
+  });
   const check = el("button", { class: "quiet", type: "button", "data-fk": `${a.sub}|check` }, "Check", vh(` ${a.alias}`));
   check.addEventListener("click", () => runCheck(a, check));
-  const actions = role("cell", el("td", { class: "act" }, el("div", { class: "acts" }, toggle, check, quiet("Remove", a.email, `${a.sub}|remove`, () => removeAccount(a), "danger"))));
+  const actions = role("cell", el("td", { class: "act" }, el("div", { class: "acts" }, toggle, permsToggle, check, quiet("Remove", a.email, `${a.sub}|remove`, () => removeAccount(a), "danger"))));
   const main = role("row", el("tr", { class: "main" }, berthCell(a, i), accountCell(a), cols.map((g) => switchCell(state, a, i, g)), actions));
   const rows = [main];
   if (a.status !== "ok") {
@@ -757,7 +806,7 @@ function berthBody(state, a, i, cols) {
         : ["Some permissions were not granted. ", again, " and allow every permission."];
     rows.push(role("row", el("tr", { class: "note" }, role("cell", el("td", { colspan: span }, el("p", { class: "note-text" }, sentence))))));
   }
-  rows.push(tools);
+  rows.push(tools, perms);
   tbody.append(...rows);
   markLast(tbody);
   return tbody;
@@ -795,7 +844,7 @@ async function removeAccount(a) {
   say("");
   try {
     const revoked = (await call("DELETE", acct(a.sub))).revoked !== false;
-    for (const m of [open, drafts, checks, rowMsgs]) m.delete(a.sub);
+    for (const m of [open, openPerms, drafts, checks, rowMsgs]) m.delete(a.sub);
     await load();
     titleEl.focus();
     if (ms) say(`${a.email} was removed here. Microsoft does not let this server revoke its own access, so also remove the app at account.microsoft.com/privacy/app-access (personal account) or myapps.microsoft.com (work or school account).`, "warn");
@@ -855,9 +904,9 @@ function renderSignedIn(setup, state) {
       el("div", { class: "board-wrap" }, board(state, cols)),
       legend(cols),
     ),
-    msReady ? null : microsoftSection(state.microsoft),
+    msReady ? null : microsoftSection(state.microsoft, state.services),
   );
-  const side = el("div", { class: "dash-side" }, addSection(n), msReady ? microsoftSection(state.microsoft) : null, connectSection(state.mcpUrl));
+  const side = el("div", { class: "dash-side" }, addSection(n, state.services), msReady ? microsoftSection(state.microsoft, state.services) : null, connectSection(state.mcpUrl));
   parts.push(el("div", { class: "dash" }, mainCol, side));
   if (!setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
   app.replaceChildren(...parts);
@@ -866,12 +915,17 @@ function renderSignedIn(setup, state) {
 // ---- Start up ----
 // The server redirects back here with ?linked= or ?link_error= after adding an account.
 const params = new URLSearchParams(location.search);
+// Link errors that get a plain sentence. Any other code is shown as is.
+const LINK_ERRORS = {
+  account_not_found: "That account is no longer here, so nothing was changed. Add it again to use it.",
+  wrong_account: "That sign-in was for a different account than the one you were adding a permission to, so nothing was changed. Sign in again with the same address.",
+};
 // Anyone can craft a link with these parameters, so only short plain tokens are shown.
 const plainToken = (v) => (v && /^[\w.-]{1,40}$/.test(v) ? v : null);
 const linked = plainToken(params.get("linked"));
 const linkError = params.has("link_error") ? plainToken(params.get("link_error")) ?? "failed" : null;
 if (linked) say(["Account added as ", el("code", {}, linked), "."]);
-if (linkError) say(["Could not add the account (", el("code", {}, linkError), ")."], "error");
+if (linkError) say((Object.hasOwn(LINK_ERRORS, linkError) && LINK_ERRORS[linkError]) || ["Could not add the account (", el("code", {}, linkError), ")."], "error");
 if (params.has("linked") || params.has("link_error")) {
   params.delete("linked");
   params.delete("link_error");

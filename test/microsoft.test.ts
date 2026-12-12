@@ -192,6 +192,53 @@ describe("Microsoft account linking", () => {
     const cb = await go(jar, `/microsoft/callback?code=unknown&state=${encodeURIComponent(state)}`);
     expect(cb.headers.get("location")).toBe("/?link_error=invalid_grant");
   });
+
+  it("asks for a service's scopes from services=, and ignores unknown ids", async () => {
+    const jar = await uiLogin();
+    await configure();
+    const scopesFor = async (query: string) => new URL((await go(jar, `/microsoft/start${query}`)).headers.get("location")!).searchParams.get("scope")!.split(" ");
+    const plain = await scopesFor("");
+    expect(plain).not.toContain(MS_SCOPES.settingsWrite);
+    expect(await scopesFor("?services=settings")).toEqual([...plain, MS_SCOPES.settingsWrite]);
+    expect(await scopesFor("?services=nope,settings")).toEqual([...plain, MS_SCOPES.settingsWrite]);
+    expect(await scopesFor("?services=nope,constructor")).toEqual(plain);
+  });
+
+  it("with account= asks for every scope the account holds plus the service, and keeps its alias and switches", async () => {
+    const jar = await uiLogin();
+    const held = ["openid", "email", "offline_access", "profile", ...MS_BASE_SCOPES];
+    const acct = await seedMs("pat@contoso.test", held);
+    expect(acct.services).toEqual({ settings: false });
+    await stub().setAlias(acct.sub, "office");
+    await stub().setSwitch(acct.sub, { group: "send" }, true);
+    const grant = { id: "id-pat@contoso.test", email: "pat@contoso.test", scope: [...held, MS_SCOPES.settingsWrite].join(" "), refresh: "msrt-pat2" };
+    const { target, cb } = await link(jar, "mc10", grant, `?account=${encodeURIComponent(acct.sub)}&services=settings`);
+    const asked = target.searchParams.get("scope")!.split(" ");
+    expect(asked).toEqual(expect.arrayContaining([...held, MS_SCOPES.settingsWrite]));
+    expect(new Set(asked.map((s) => s.toLowerCase())).size).toBe(asked.length);
+    expect(target.searchParams.get("login_hint")).toBe("pat@contoso.test");
+    expect(cb.headers.get("location")).toBe("/?linked=office");
+    const [after] = await stub().listAccounts();
+    expect(after).toMatchObject({ sub: acct.sub, alias: "office", status: "ok", services: { settings: true } });
+    expect(after.groups.send).toBe(true);
+  });
+
+  it("refuses a callback for a different mailbox than account= named, and stores nothing", async () => {
+    const jar = await uiLogin();
+    const acct = await seedMs("pat@contoso.test", MS_BASE_SCOPES);
+    const { cb } = await link(jar, "mc11", { id: "someone-else", email: "eve@contoso.test", scope: ALL_MS.join(" "), refresh: "msrt-eve" }, `?account=${encodeURIComponent(acct.sub)}&services=settings`);
+    expect(cb.headers.get("location")).toBe("/?link_error=wrong_account");
+    const accounts = await stub().listAccounts();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({ sub: acct.sub, scopes: MS_BASE_SCOPES, services: { settings: false } });
+  });
+
+  it("shows granted services on Microsoft accounts, from scopes stored before services existed", async () => {
+    await seedMs("a@contoso.test", MS_BASE_SCOPES);
+    await seedMs("b@contoso.test", ALL_MS);
+    const services = Object.fromEntries((await stub().listAccounts()).map((a) => [a.email, a.services]));
+    expect(services).toEqual({ "a@contoso.test": { settings: false }, "b@contoso.test": { settings: true } });
+  });
 });
 
 describe("mail tools on a Microsoft account", () => {

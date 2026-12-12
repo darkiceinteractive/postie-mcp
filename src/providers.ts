@@ -48,6 +48,58 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   },
 };
 
+export type ServiceId = "settings";
+
+export interface ServiceInfo {
+  label: string;
+  description: string;
+  // Extra scopes, beyond the base mail scopes, that each provider must grant for the service.
+  scopes: Record<Provider, string[]>;
+}
+
+/**
+ * Optional bundles of extra scopes an account may be asked for when it is added, or later through the account= link.
+ * Granting one never changes account status; its tools are gated by their own scope as usual.
+ */
+export const SERVICES: Record<ServiceId, ServiceInfo> = {
+  settings: {
+    label: "Mail settings",
+    description: "Filters, inbox rules and send-as addresses. Needed for the Settings switch.",
+    scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite] },
+  },
+};
+
+export const SERVICE_IDS = Object.keys(SERVICES) as ServiceId[];
+
+const isServiceId = (id: string): id is ServiceId => Object.hasOwn(SERVICES, id);
+
+/** True for each service whose every scope for the provider is among the granted scopes. */
+export function servicesGranted(provider: Provider, granted: string[]): Record<ServiceId, boolean> {
+  const p = PROVIDERS[provider];
+  return Object.fromEntries(SERVICE_IDS.map((id) => [id, SERVICES[id].scopes[provider].every((s) => p.hasScope(granted, s))])) as Record<ServiceId, boolean>;
+}
+
+/** The provider's scopes for the given services, without repeats. */
+export const serviceScopes = (provider: Provider, ids: ServiceId[]): string[] => [...new Set(ids.flatMap((id) => SERVICES[id].scopes[provider]))];
+
+/** Services named by a link route's query: services=<id>,<id> (unknown ids ignored), and settings=1 as the older form of services=settings. */
+export function requestedServices(params: URLSearchParams): ServiceId[] {
+  const ids = new Set((params.get("services") ?? "").split(",").map((s) => s.trim()).filter(isServiceId));
+  if (params.get("settings") === "1") ids.add("settings");
+  return [...ids];
+}
+
+/** Joins scope lists in order, dropping repeats compared without case. */
+export function mergeScopes(...lists: string[][]): string[] {
+  const seen = new Set<string>();
+  return lists.flat().filter((s) => {
+    const k = s.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
 /** The `default` of every switch on a provider. Reached at run time only by a stored provider this build does not know. */
 export function unknownProvider(provider: never): never {
   throw new Error(`Unknown provider: ${String(provider)}`);
