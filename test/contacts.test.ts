@@ -289,3 +289,236 @@ describe("updates keep what was not named", () => {
     expect(r.json.note).toMatch(/Suggested contacts were skipped/);
   });
 });
+
+describe("create_contact", () => {
+  it("Google: stores the contact in My Contacts, returns the shared shape, and wraps notes as untrusted", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const r = await call("create_contact", {
+      account: "a",
+      given_name: "Ada",
+      family_name: "Lovelace",
+      emails: ["ada@example.test"],
+      phones: [{ number: "+61 400 000 001", type: "mobile" }],
+      company: "Analytical Engines",
+      job_title: "Analyst",
+      notes: "Met at a conference",
+    });
+    expect(r.ok).toBe(true);
+    expect(r.json.account).toBe("a");
+    expect(r.json.contact).toMatchObject({
+      account: "a",
+      source: "saved",
+      name: "Ada Lovelace",
+      given_name: "Ada",
+      family_name: "Lovelace",
+      emails: ["ada@example.test"],
+      phones: [{ number: "+61 400 000 001", type: "mobile" }],
+      company: "Analytical Engines",
+      job_title: "Analyst",
+      groups: ["contactGroups/myContacts"],
+      writable: true,
+    });
+    expect(r.json.contact.id).toMatch(/^people\/c\d+$/);
+    expect(r.json.contact.notes).toMatch(UNTRUSTED);
+    expect(r.json.contact.notes).toContain("Met at a conference");
+
+    const stored = fake.contacts["a@example.test"] as any[];
+    expect(stored).toHaveLength(1);
+    expect(stored[0].resourceName).toBe(r.json.contact.id);
+    expect(stored[0].emailAddresses).toEqual([{ value: "ada@example.test" }]);
+    expect(stored[0].organizations).toEqual([{ name: "Analytical Engines", title: "Analyst" }]);
+    expect(stored[0].biographies).toEqual([{ value: "Met at a conference", contentType: "TEXT_PLAIN" }]);
+    expect(stored[0].memberships).toEqual([{ contactGroupMembership: { contactGroupResourceName: "contactGroups/myContacts" } }]);
+  });
+
+  it("Microsoft: stores the contact in the default folder, returns the shared shape, and wraps notes as untrusted", async () => {
+    await seedMs("pat@contoso.test");
+    const r = await call("create_contact", {
+      account: "pat",
+      name: "Ada Byron",
+      emails: ["ada@contoso.test"],
+      phones: [{ number: "+61 400 000 002", type: "mobile" }, { number: "07 5550 0001", type: "work" }],
+      company: "Analytical Engines",
+      job_title: "Analyst",
+      addresses: ["1 Example St, Brisbane"],
+      notes: "Met at a conference",
+    });
+    expect(r.ok).toBe(true);
+    expect(r.json.account).toBe("pat");
+    expect(r.json.contact).toMatchObject({
+      account: "pat",
+      source: "saved",
+      name: "Ada Byron",
+      emails: ["ada@contoso.test"],
+      phones: [{ number: "+61 400 000 002", type: "mobile" }, { number: "07 5550 0001", type: "work" }],
+      company: "Analytical Engines",
+      job_title: "Analyst",
+      addresses: ["1 Example St, Brisbane"],
+      groups: [CONTACT_FOLDER],
+      writable: true,
+    });
+    expect(r.json.contact.notes).toMatch(UNTRUSTED);
+    expect(r.json.contact.notes).toContain("Met at a conference");
+
+    const stored = msFake.contacts["pat@contoso.test"];
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      id: r.json.contact.id,
+      displayName: "Ada Byron",
+      emailAddresses: [{ address: "ada@contoso.test" }],
+      mobilePhone: "+61 400 000 002",
+      businessPhones: ["07 5550 0001"],
+      companyName: "Analytical Engines",
+      personalNotes: "Met at a conference",
+      parentFolderId: CONTACT_FOLDER,
+    });
+    expect(msFake.calls.find((c) => c.method === "POST" && c.path === "contacts")).toBeDefined();
+  });
+});
+
+describe("list_contact_groups", () => {
+  it("Google: lists contact groups by id and name", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    fake.contactGroups["a@example.test"] = [
+      { resourceName: "contactGroups/myContacts", name: "myContacts", groupType: "SYSTEM_CONTACT_GROUP" },
+      { resourceName: "contactGroups/abc123", name: "Clients", groupType: "USER_CONTACT_GROUP" },
+    ];
+    const r = await call("list_contact_groups", { account: "a" });
+    expect(r.ok).toBe(true);
+    expect(r.json).toEqual({
+      account: "a",
+      groups: [
+        { id: "contactGroups/myContacts", name: "myContacts" },
+        { id: "contactGroups/abc123", name: "Clients" },
+      ],
+    });
+  });
+
+  it("Microsoft: lists Outlook contact folders as groups", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contactFolders.push({ id: "folder-clients", displayName: "Clients" });
+    const r = await call("list_contact_groups", { account: "pat" });
+    expect(r.ok).toBe(true);
+    expect(r.json).toEqual({
+      account: "pat",
+      groups: [
+        { id: CONTACT_FOLDER, name: "Contacts" },
+        { id: "folder-clients", name: "Clients" },
+      ],
+    });
+  });
+});
+
+describe("search_contacts edge paths", () => {
+  it("Microsoft: an email address as the query uses the exact-address $filter and not a full list", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [
+      msContact("ct-1", { displayName: "Ada Byron", emailAddresses: [{ address: "Ada@Example.test" }] }),
+      msContact("ct-2", { displayName: "Ada Other", emailAddresses: [{ address: "ada.other@example.test" }] }),
+    ];
+    const r = await call("search_contacts", { account: "pat", query: "ada@example.test" });
+    expect(r.ok).toBe(true);
+    expect(r.json.contacts.map((c: any) => c.id)).toEqual(["ct-1"]);
+    const list = graphCalls("pat@contoso.test").filter((c) => c.path === "contacts");
+    expect(list).toHaveLength(1);
+    expect(list[0].query.$filter).toBe("emailAddresses/any(a:a/address eq 'ada@example.test')");
+    expect(list[0].query.$skip).toBeUndefined();
+  });
+
+  it("Google: a Google project with the People API off gives the user a clear message", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    fake.peopleApiDisabled.add("a@example.test");
+    const r = await call("search_contacts", { account: "a", query: "ada" });
+    expect(r.ok).toBe(false);
+    expect(r.text).toContain("the People API is not enabled in the Google project this server uses");
+  });
+
+  it("Google: include_suggested with Other contacts refused still returns saved results, with a note", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    fake.contacts["a@example.test"] = [personFixture({ id: "c1", name: "Ada Lovelace", emails: ["ada@example.test"] })];
+    fake.otherContacts["a@example.test"] = [personFixture({ id: "o1", name: "Ada Other", kind: "other" })];
+    fake.otherContactsDenied.add("a@example.test");
+    const r = await call("search_contacts", { account: "a", query: "ada", include_suggested: true });
+    expect(r.ok).toBe(true);
+    expect(r.json.contacts.map((c: any) => c.id)).toEqual(["people/c1"]);
+    expect(r.json.note).toMatch(/^Suggested contacts were skipped: /);
+    expect(r.json.note).toMatch(/not granted the contacts permission/);
+  });
+});
+
+describe("Outlook limits", () => {
+  it("refuses more phone numbers than Outlook holds, on create and on update, without changing anything", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron" })];
+
+    const twoMobiles = await call("create_contact", { account: "pat", name: "Phones", phones: [{ number: "1001", type: "mobile" }, { number: "1002", type: "mobile" }] });
+    expect(twoMobiles.ok).toBe(false);
+    expect(twoMobiles.text).toMatch(/at most 1 mobile, 2 home and 2 work phone numbers/);
+
+    const threeHome = await call("update_contact", {
+      account: "pat",
+      contact_id: "ct-1",
+      phones: [{ number: "1", type: "home" }, { number: "2", type: "home" }, { number: "3", type: "home" }],
+    });
+    expect(threeHome.ok).toBe(false);
+    expect(threeHome.text).toMatch(/at most 1 mobile, 2 home and 2 work phone numbers/);
+
+    // Six numbers typed "other" overflow the five slots.
+    const sixOther = await call("create_contact", { account: "pat", name: "Phones", phones: Array.from({ length: 6 }, (_, i) => ({ number: `55${i}`, type: "other" })) });
+    expect(sixOther.ok).toBe(false);
+    expect(sixOther.text).toMatch(/at most 1 mobile/);
+
+    expect(msFake.contacts["pat@contoso.test"]).toHaveLength(1);
+    expect(msFake.calls.some((c) => c.kind === "graph" && (c.method === "PATCH" || c.method === "POST"))).toBe(false);
+  });
+
+  it("refuses more than 3 postal addresses", async () => {
+    await seedMs("pat@contoso.test");
+    const r = await call("create_contact", { account: "pat", name: "Addresses", addresses: ["1 A St", "2 B St", "3 C St", "4 D St"] });
+    expect(r.ok).toBe(false);
+    expect(r.text).toMatch(/at most 3 postal addresses/);
+    expect(msFake.contacts["pat@contoso.test"] ?? []).toHaveLength(0);
+  });
+
+  it("refuses more than one contact folder on create, and moving a contact to another folder on update", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contactFolders.push({ id: "folder-clients", displayName: "Clients" });
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron" })];
+
+    const two = await call("create_contact", { account: "pat", name: "Folders", groups: [CONTACT_FOLDER, "folder-clients"] });
+    expect(two.ok).toBe(false);
+    expect(two.text).toMatch(/lives in one contact folder/);
+
+    const move = await call("update_contact", { account: "pat", contact_id: "ct-1", groups: ["folder-clients"] });
+    expect(move.ok).toBe(false);
+    expect(move.text).toMatch(/cannot be moved to another contact folder/);
+    expect(msFake.calls.some((c) => c.kind === "graph" && (c.method === "PATCH" || c.method === "POST"))).toBe(false);
+  });
+});
+
+describe("contacts_edit switch", () => {
+  it("refuses create_contact and update_contact when contacts_edit is off, and search_contacts still works", async () => {
+    const g = await seed("a@example.test", { scopes: G_CONTACTS });
+    const ms = await seedMs("pat@contoso.test");
+    fake.contacts["a@example.test"] = [personFixture({ id: "c1", name: "Ada Lovelace" })];
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron" })];
+    await stub().setSwitch(g.sub, { group: "contacts_edit" }, false);
+    await stub().setSwitch(ms.sub, { group: "contacts_edit" }, false);
+
+    for (const [account, id] of [["a", "people/c1"], ["pat", "ct-1"]]) {
+      const create = await call("create_contact", { account, name: "New Person" });
+      expect(create.ok).toBe(false);
+      expect(create.text).toMatch(/switched off/);
+      const update = await call("update_contact", { account, contact_id: id, job_title: "Engineer" });
+      expect(update.ok).toBe(false);
+      expect(update.text).toMatch(/switched off/);
+    }
+    expect(fake.calls.some((c) => c.method === "POST" || c.method === "PATCH")).toBe(false);
+    expect(msFake.calls.some((c) => c.method === "POST" && c.path === "contacts")).toBe(false);
+    expect(msFake.calls.some((c) => c.method === "PATCH")).toBe(false);
+
+    const search = await call("search_contacts", { query: "ada" });
+    expect(search.ok).toBe(true);
+    expect(search.json.results.map((x: any) => x.contacts.length)).toEqual([1, 1]);
+  });
+});
