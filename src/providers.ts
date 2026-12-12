@@ -2,6 +2,7 @@
 // The pure parts live here: name, base scopes, how a granted scope is matched, which scope a tool needs and which handler runs it.
 // The parts that hold state (tokens, API clients, revoke, the live check, photos, new mail) are an exhaustive switch in hub.ts
 // ending in unknownProvider(), so adding a member to Provider is a compile error here and at every switch until it is filled in.
+import { AREAS, deriveAreas } from "./areas";
 import { MS_BASE_SCOPES, MS_SCOPES, hasMsScope } from "./microsoft";
 import { BASE_SCOPES, SCOPES, type Provider, type ToolDef } from "./tools";
 
@@ -48,7 +49,7 @@ export const PROVIDERS: Record<Provider, ProviderInfo> = {
   },
 };
 
-export type ServiceId = "settings";
+export type ServiceId = string;
 
 export interface ServiceInfo {
   label: string;
@@ -61,13 +62,7 @@ export interface ServiceInfo {
  * Optional bundles of extra scopes an account may be asked for when it is added, or later through the account= link.
  * Granting one never changes account status; its tools are gated by their own scope as usual.
  */
-export const SERVICES: Record<ServiceId, ServiceInfo> = {
-  settings: {
-    label: "Mail settings",
-    description: "Filters, inbox rules and send-as addresses. Needed for the Settings switch.",
-    scopes: { google: [SCOPES.settings], microsoft: [MS_SCOPES.settingsWrite] },
-  },
-};
+export const SERVICES: Record<ServiceId, ServiceInfo> = deriveAreas(AREAS).services;
 
 export const SERVICE_IDS = Object.keys(SERVICES) as ServiceId[];
 
@@ -76,7 +71,7 @@ const isServiceId = (id: string): id is ServiceId => Object.hasOwn(SERVICES, id)
 /** True for each service whose every scope for the provider is among the granted scopes. */
 export function servicesGranted(provider: Provider, granted: string[]): Record<ServiceId, boolean> {
   const p = PROVIDERS[provider];
-  return Object.fromEntries(SERVICE_IDS.map((id) => [id, SERVICES[id].scopes[provider].every((s) => p.hasScope(granted, s))])) as Record<ServiceId, boolean>;
+  return Object.fromEntries(SERVICE_IDS.map((id) => [id, SERVICES[id].scopes[provider].length > 0 && SERVICES[id].scopes[provider].every((s) => p.hasScope(granted, s))])) as Record<ServiceId, boolean>;
 }
 
 /** The provider's scopes for the given services, without repeats. */

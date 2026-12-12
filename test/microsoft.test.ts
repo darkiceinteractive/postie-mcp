@@ -208,7 +208,7 @@ describe("Microsoft account linking", () => {
     const jar = await uiLogin();
     const held = ["openid", "email", "offline_access", "profile", ...MS_BASE_SCOPES];
     const acct = await seedMs("pat@contoso.test", held);
-    expect(acct.services).toEqual({ settings: false });
+    expect(acct.services.settings).toBe(false);
     await stub().setAlias(acct.sub, "office");
     await stub().setSwitch(acct.sub, { group: "send" }, true);
     const grant = { id: "id-pat@contoso.test", email: "pat@contoso.test", scope: [...held, MS_SCOPES.settingsWrite].join(" "), refresh: "msrt-pat2" };
@@ -237,7 +237,8 @@ describe("Microsoft account linking", () => {
     await seedMs("a@contoso.test", MS_BASE_SCOPES);
     await seedMs("b@contoso.test", ALL_MS);
     const services = Object.fromEntries((await stub().listAccounts()).map((a) => [a.email, a.services]));
-    expect(services).toEqual({ "a@contoso.test": { settings: false }, "b@contoso.test": { settings: true } });
+    expect(services["a@contoso.test"].settings).toBe(false);
+    expect(services["b@contoso.test"].settings).toBe(true);
   });
 });
 

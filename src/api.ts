@@ -6,7 +6,8 @@ import type { Group } from "./tools";
 import { GROUPS, TOOLS } from "./tools";
 import { originAllowed, readSession, withSecurityHeaders } from "./session";
 import { MS_LINK_SCOPES } from "./microsoft-link";
-import { SERVICES } from "./providers";
+import { PROVIDERS, SERVICES } from "./providers";
+import { AREAS, areaState } from "./areas";
 import { readCapped } from "./events";
 import { SETUP_SCOPES, forgetWorkerConfig, registrableDomain, setupCodeUsable, setupState } from "./setup";
 
@@ -74,7 +75,16 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     return json({
       owner: session.email,
       microsoft: { ...(await hub.microsoftState()), redirectUri: `${origin}/microsoft/callback`, scopes: MS_LINK_SCOPES },
-      accounts: await hub.listAccounts(),
+      accounts: (await hub.listAccounts()).map((account) => ({
+        ...account,
+        areas: AREAS.map((area) => ({ id: area.id, state: areaState(area, account.provider, account.scopes, PROVIDERS[account.provider].hasScope) })),
+      })),
+      areas: AREAS.map((area) => ({
+        id: area.id, label: area.label, description: area.description, groups: area.groups,
+        tools: area.tools.map((tool) => tool.name),
+        providers: (Object.keys(area.scopes) as (keyof typeof area.scopes)[]).filter((provider) => area.scopes[provider].length > 0),
+        included: !!area.included,
+      })),
       groups: Object.entries(GROUPS).map(([id, g]) => ({ id, ...g })),
       services: Object.entries(SERVICES).map(([id, s]) => ({ id, label: s.label, description: s.description })),
       tools: TOOLS.map((t) => ({ name: t.name, group: t.group, scope: t.scope, description: t.description })),

@@ -182,6 +182,10 @@ export function useHandlers(...more: typeof handlers) {
   for (const h of more) if (!handlers.includes(h)) handlers.push(h);
 }
 
+export function registerGoogleArea(...routes: typeof handlers) {
+  handlers.unshift(...routes);
+}
+
 let installed = false;
 export function installFake() {
   if (installed) return;

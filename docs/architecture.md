@@ -69,3 +69,7 @@ Everything runs without a network or a real mailbox.
 - `install-link/test/`: tests for the install-link Worker.
 
 `npm run check` runs `wrangler types`, the type check and every suite except the install-link one, which runs from its own folder with `npm run check` there.
+
+## Areas
+
+Each area defines its provider scopes, switch groups, tools and optional services in its own module. Register it in `src/areas.ts`; the tool, group and service catalogues and account page state are derived from that ordered list. An empty provider scope list marks an area unavailable for that provider. Tool access remains subject to account status, switches and granted scopes in the hub.

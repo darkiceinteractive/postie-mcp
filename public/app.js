@@ -27,23 +27,6 @@ let rendered = false;
 // ---- Wording ----
 const STATUS_TEXT = { ok: "Working", needs_scopes: "Needs permissions", reauth_needed: "Sign in again" };
 
-const GROUP_HINT = {
-  read: "Search, open threads, attachments, labels",
-  organise: "Archive, mark read, star, label, trash",
-  draft: "Write, reply and forward as drafts",
-  send: "Send a draft you have reviewed",
-  settings: "Filters or inbox rules, send-as addresses",
-  accounts: "Hand out the link to this page",
-};
-
-const LEGEND = {
-  read: "search and open",
-  organise: "archive, label, trash",
-  draft: "write, reply, forward as drafts",
-  send: "send a reviewed draft",
-  settings: "filters or inbox rules, send-as",
-};
-
 // Keep in step with the prompts in src/mcp.ts.
 const COMMANDS = [
   ["accounts", "List linked accounts and the link to this page"],
@@ -721,16 +704,16 @@ function switchCell(state, a, i, g) {
   const hintId = `hint-${i}-${g.id}`;
   const input = el("input", { type: "checkbox", checked: a.groups[g.id], "aria-label": `${g.label} for ${a.alias}`, "aria-describedby": hintId, "data-fk": `${a.sub}|g:${g.id}` });
   input.addEventListener("change", () => act(() => call("POST", acct(a.sub, "/switch"), { group: g.id, on: input.checked }), a.sub));
-  const careful = g.id === "send" || g.id === "settings";
+  const careful = !g.defaultOn;
   return role(
     "cell",
-    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, GROUP_HINT[g.id] || "")))),
+    el("td", { class: "sw" }, el("label", { class: `switch${careful ? " careful" : ""}` }, input, el("span", { class: "track", "aria-hidden": "true" }), el("span", { class: "sw-text" }, g.label, el("small", { id: hintId }, g.description)))),
   );
 }
 
 // The per-tool checkboxes, grouped. A tool counts as on unless the server says false. Groups whose switch is off are labelled as switched off.
 function toolsRow(state, a, i, span) {
-  const groups = state.groups.map((g) => {
+  const groups = state.areas.flatMap((area) => area.groups).map((g) => {
     const on = a.groups[g.id];
     const list = state.tools
       .filter((t) => t.group === g.id)
@@ -748,14 +731,22 @@ function toolsRow(state, a, i, span) {
 // What this account may be asked for beyond mail. Allow goes back through the provider's sign-in for this same account, asking for what it already holds plus the service.
 function permsRow(state, a, i, span) {
   const items = [
-    el("li", {}, el("div", {}, el("span", { class: "perm-name" }, "Mail"), el("span", { class: "perm-desc" }, "Read, organise and draft mail")), el("span", { class: "perm-state" }, "Always included")),
+    ...state.areas.filter((area) => area.included).map((area) => {
+      const status = a.areas.find((entry) => entry.id === area.id)?.state;
+      return el("li", {}, el("div", {}, el("span", { class: "perm-name" }, area.label), el("span", { class: "perm-desc" }, area.description)),
+        status === "unavailable" ? el("span", { class: "perm-state" }, "Unavailable") :
+        el("span", { class: "perm-state" }, "Always included"));
+    }),
     ...state.services.map((s) => {
-      const granted = a.services[s.id] === true;
+      const area = state.areas.find((entry) => entry.id === s.id);
+      const status = area && a.areas.find((entry) => entry.id === area.id)?.state;
+      const granted = area ? status === "on" : a.services[s.id] === true;
       const href = `/${a.provider}/start?account=${encodeURIComponent(a.sub)}&services=${encodeURIComponent(s.id)}`;
       return el(
         "li",
         {},
         el("div", {}, el("span", { class: "perm-name" }, s.label), el("span", { class: "perm-desc" }, s.description)),
+        status === "unavailable" ? el("span", { class: "perm-state" }, "Unavailable") :
         granted ? el("span", { class: "perm-state on" }, "Allowed") : el("a", { class: "button secondary small perm-allow", href, "data-fk": `${a.sub}|allow:${s.id}` }, "Allow", vh(` ${s.label} for ${a.alias}`)),
       );
     }),
@@ -873,7 +864,7 @@ function legend(cols) {
   return el(
     "ul",
     { class: "legend" },
-    cols.map((g) => el("li", {}, el("b", {}, g.label), ` ${LEGEND[g.id] || ""}. `)),
+    cols.map((g) => el("li", {}, el("b", {}, g.label), ` ${g.description}. `)),
     el("li", { class: "key-careful" }, "Amber marks the sensitive ones."),
   );
 }
@@ -890,7 +881,11 @@ function renderSignedIn(setup, state) {
     el("span", { class: "data" }, state.owner),
     el("button", { class: "quiet", type: "button", onclick: () => fetch("/logout", { method: "POST" }).then(() => load()).catch(showLoadError) }, "Sign out"),
   );
-  const cols = state.groups.filter((g) => g.id !== "accounts");
+  const cols = state.areas.flatMap((area) => area.groups).filter((g) => !g.hidden);
+  const servicesFor = (provider) => state.services.filter((service) => {
+    const area = state.areas.find((entry) => entry.id === service.id);
+    return !area || area.providers.includes(provider);
+  });
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
   const msReady = !!state.microsoft?.configured;
@@ -904,9 +899,9 @@ function renderSignedIn(setup, state) {
       el("div", { class: "board-wrap" }, board(state, cols)),
       legend(cols),
     ),
-    msReady ? null : microsoftSection(state.microsoft, state.services),
+    msReady ? null : microsoftSection(state.microsoft, servicesFor("microsoft")),
   );
-  const side = el("div", { class: "dash-side" }, addSection(n, state.services), msReady ? microsoftSection(state.microsoft, state.services) : null, connectSection(state.mcpUrl));
+  const side = el("div", { class: "dash-side" }, addSection(n, servicesFor("google")), msReady ? microsoftSection(state.microsoft, servicesFor("microsoft")) : null, connectSection(state.mcpUrl));
   parts.push(el("div", { class: "dash" }, mainCol, side));
   if (!setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
   app.replaceChildren(...parts);

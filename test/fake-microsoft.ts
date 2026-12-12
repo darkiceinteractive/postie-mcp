@@ -1,7 +1,7 @@
 // Fake Microsoft for tests, registered with useHandlers() from fake-google.ts so one fetch replacement serves both.
 // State lives on `msFake`: call msFake.reset() between tests and read msFake.calls to see what the server sent. All values are fake.
 import { HttpResponse, http } from "msw";
-import { useHandlers } from "./fake-google";
+import { registerGoogleArea, useHandlers } from "./fake-google";
 
 // Fake Entra token endpoint and Microsoft Graph mail API. Hosts match vitest.config.ts.
 export const MS_CLIENT_ID = "11111111-2222-3333-4444-555555555555";
@@ -254,3 +254,7 @@ const handlers = [
 ];
 
 useHandlers(...handlers);
+
+export function registerMicrosoftArea(...routes: typeof handlers) {
+  registerGoogleArea(...routes);
+}

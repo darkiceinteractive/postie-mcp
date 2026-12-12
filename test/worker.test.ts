@@ -613,7 +613,7 @@ describe("services on Google accounts", () => {
   it("with account= asks for every scope the account holds plus the service, and keeps its alias and switches", async () => {
     const held = [...BASE_GRANT, "https://www.googleapis.com/auth/userinfo.profile"];
     const acct = await seed("work@example.test", { sub: "g-111", scopes: held });
-    expect(acct.services).toEqual({ settings: false });
+    expect(acct.services.settings).toBe(false);
     await stub().setAlias(acct.sub, "office");
     await stub().setSwitch(acct.sub, { group: "send" }, true);
     const { jar } = await uiLogin(OWNER);
@@ -658,9 +658,11 @@ describe("services on Google accounts", () => {
     await seed("b@example.test", { scopes: [...BASE_GRANT, SCOPES.settings] });
     const { jar } = await uiLogin(OWNER);
     const state = (await (await go(jar, "/api/state")).json()) as any;
-    expect(state.services).toEqual([{ id: "settings", label: "Mail settings", description: expect.any(String) }]);
-    expect(state.accounts.find((x: any) => x.alias === "a").services).toEqual({ settings: false });
-    expect(state.accounts.find((x: any) => x.alias === "b").services).toEqual({ settings: true });
+    expect(state.services.find((s: any) => s.id === "settings")).toEqual({ id: "settings", label: "Mail settings", description: expect.any(String) });
+    expect(state.areas.find((area: any) => area.id === "mail")).toMatchObject({ label: "Mail", providers: ["google", "microsoft"] });
+    expect(state.accounts.find((x: any) => x.alias === "a").areas).toContainEqual({ id: "mail", state: "on" });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.settings).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.settings).toBe(true);
     expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual([SCOPES.settings]);
   });
 });

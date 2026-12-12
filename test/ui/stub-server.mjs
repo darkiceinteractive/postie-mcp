@@ -79,13 +79,18 @@ const TOOLS = [
   ["add_account", "accounts", "Return the link where the owner adds another Google account."],
 ].map(([name, group, description]) => ({ name, group, scope: group === "accounts" ? null : "https://example.test/scope/" + group, description }));
 
+const AREAS = [
+  { id: "mail", label: "Mail", description: "Read, organise and draft mail", included: true, groups: GROUPS.map((g) => ({ ...g, description: g.label, hidden: g.id === "accounts" })), tools: TOOLS.map((t) => t.name), providers: ["google", "microsoft"] },
+  { id: "calendar", label: "Calendar", description: "Read and change calendar events", groups: [], tools: [], providers: ["google", "microsoft"] },
+];
+
 const OWNER = "owner@example.test";
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
   const groups = { read: true, organise: true, draft: true, send: false, settings: false, accounts: true, ...(extra.groups || {}) };
   const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
-  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
+  return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, { id: "calendar", state: services.calendar ? "on" : "needs_permission" }], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }
 
 function fixtures(name) {
@@ -217,7 +222,7 @@ async function api(req, res, url, name) {
   if (path === "/api/state" && req.method === "GET") {
     if (name === "error") return json(res, { error: "boom" }, 500);
     const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
-    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, services: SERVICES, accounts: st.accounts, groups: GROUPS, tools: TOOLS });
+    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, services: SERVICES, accounts: st.accounts, areas: AREAS, groups: GROUPS, tools: TOOLS });
   }
   if (path === "/api/microsoft" && req.method === "POST") {
     const body = await readBody(req);
@@ -326,7 +331,11 @@ const server = createServer(async (req, res) => {
         const target = st.accounts.find((x) => x.sub === account);
         if (!target) return redirect(res, "/?link_error=account_not_found");
         if (url.searchParams.get("wrong")) return redirect(res, "/?link_error=wrong_account");
-        for (const id of services) target.services[id] = true;
+        for (const id of services) {
+          target.services[id] = true;
+          const area = target.areas.find((entry) => entry.id === id);
+          if (area && area.state !== "unavailable") area.state = "on";
+        }
         return redirect(res, `/?linked=${target.alias}`);
       }
       st.added += 1;
