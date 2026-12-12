@@ -1,8 +1,10 @@
 # Postie
 
-<p align="center"><img src="docs/images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, filing mail into Gmail, Outlook, Work and Personal pigeonholes through one connector" width="800"></p>
+<p align="center"><img src="docs/images/postie-hero.jpg" alt="Your mail. Your AI. Your clarity. Mail from Google and Microsoft, work and personal, flows into one cube and leaves as a single clear line" width="800"></p>
 
 Use every Gmail and Microsoft mail account you have in Claude, personal and work, through one connector. Set up with one click, one command, or one prompt.
+
+The launch write-up, with screenshots of every step: [Postie: one connector for all of your Google and Microsoft accounts](https://medium.com/@mattcrombie/postie-one-connector-for-all-of-your-google-and-microsoft-accounts-730650c6789d) (also on [articles.darkice.au](https://articles.darkice.au/2026/12/12/postie-open-source-mcp-connector-gmail-outlook-ai/)).
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
 
