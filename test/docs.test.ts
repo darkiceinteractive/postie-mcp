@@ -149,12 +149,14 @@ describe("documents", () => {
     size = 1_000_001;
     expect((await call("export_document", { ...word, format: "pdf" })).value).toMatchObject({ bytes: 1_000_000, truncated: expect.any(String) });
   });
-  it("refuses Microsoft text and edit tools", async () => {
-    await microsoft();
-    for (const [name, args] of [
-      ["append_document_text", { ...word, text: "x" }],
-      ["replace_document_text", { ...word, match: "x", replacement: "y", revision: "r", expected_count: 1 }],
-    ] as const) expect((await call(name, args)).ok).toBe(false);
+  it("requires Microsoft write permission and the replace switch", async () => {
+    const account = await microsoft();
+    expect((await call("append_document_text", { ...word, text: "x" })).text).toMatch(/needs_scopes/);
+    const args = { ...word, match: "x", replacement: "y", revision: "r", expected_count: 1 };
+    expect((await call("replace_document_text", args)).text).toMatch(/switched off/);
+    await stub().setSwitch(account.sub, { group: "docs_replace" }, true);
+    expect((await call("replace_document_text", args)).text).toMatch(/needs_scopes/);
+    expect(calls).toHaveLength(0);
   });
   it("enforces permission and read switch before requests", async () => {
     const account = await seed("doc@example.test");

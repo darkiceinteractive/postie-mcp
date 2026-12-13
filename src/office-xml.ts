@@ -1,6 +1,6 @@
 import { ToolError } from "./tool-common";
 
-type Tag = { uri: string; local: string; attrs: Record<string, string> };
+type Tag = { uri: string; local: string; attrs: Record<string, string>; name: string; start: number; end: number; selfClosing: boolean };
 const bad = (): never => { throw new ToolError("Office file contains invalid or unsupported XML."); };
 function decode(value: string) {
   if (/&(?!(?:amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#\d+);)/.test(value)) return bad();
@@ -15,7 +15,7 @@ function decode(value: string) {
   });
 }
 
-export function parseOfficeXml(xml: string, open: (tag: Tag) => void, text: (value: string) => void, close: (tag: Tag) => void) {
+export function parseOfficeXml(xml: string, open: (tag: Tag) => void, text: (value: string, start: number, end: number, cdata: boolean) => void, close: (tag: Tag, start: number, end: number) => void) {
   if (/<!DOCTYPE|<!ENTITY/i.test(xml)) return bad();
   const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:(?:"[^"]*"|'[^']*'|[^'">])*)>|[^<]+/g;
   const stack: { name: string; tag: Tag; ns: Record<string, string> }[] = [];
@@ -23,16 +23,16 @@ export function parseOfficeXml(xml: string, open: (tag: Tag) => void, text: (val
   for (const match of xml.matchAll(tokens)) {
     if (match.index !== cursor) return bad();
     const token = match[0]; cursor += token.length;
-    if (!token.startsWith("<")) { if (stack.length) text(decode(token)); else if (token.trim()) return bad(); continue; }
+    if (!token.startsWith("<")) { if (stack.length) text(decode(token), match.index, cursor, false); else if (token.trim()) return bad(); continue; }
     if (/^<\?xml\s[^?]*\?>$/.test(token) && cursor === token.length) continue;
     if (/^<!--[\s\S]*-->$/.test(token)) { if (token.slice(4, -3).includes("--")) return bad(); continue; }
     if (/^<\?([a-z_][\w.:-]*)[\s\S]*\?>$/i.test(token) && !/^<\?xml\b/i.test(token)) continue;
-    if (token.startsWith("<![CDATA[") && token.endsWith("]]>") && stack.length) { text(token.slice(9, -3)); continue; }
+    if (token.startsWith("<![CDATA[") && token.endsWith("]]>") && stack.length) { text(token.slice(9, -3), match.index, cursor, true); continue; }
     if (token.startsWith("<!") || token.startsWith("<?")) return bad();
     if (token.startsWith("</")) {
       const name = token.slice(2, -1).trim(), current = stack.pop();
       if (!current || current.name !== name) return bad();
-      close(current.tag); continue;
+      close(current.tag, match.index, cursor); continue;
     }
     const self = /\/\s*>$/.test(token), inner = token.slice(1, self ? token.lastIndexOf("/") : -1);
     const head = /^([A-Za-z_][\w.:-]*)(?=\s|$)/.exec(inner); if (!head) return bad();
@@ -55,11 +55,11 @@ export function parseOfficeXml(xml: string, open: (tag: Tag) => void, text: (val
       if (prefix && !uri) return bad();
       return { uri, local: parts.at(-1)! };
     };
-    const tag: Tag = { ...qualified(head[1]), attrs: {} };
+    const tag: Tag = { ...qualified(head[1]), attrs: {}, name: head[1], start: match.index, end: cursor, selfClosing: self };
     for (const [name, value] of raw) if (name !== "xmlns" && !name.startsWith("xmlns:")) { const q = qualified(name, true); const key = `${q.uri}|${q.local}`; if (key in tag.attrs) return bad(); tag.attrs[key] = value; }
     if (!stack.length && ++roots > 1) return bad();
     open(tag);
-    if (self) close(tag); else stack.push({ name: head[1], tag, ns });
+    if (self) close(tag, cursor, cursor); else stack.push({ name: head[1], tag, ns });
   }
   if (cursor !== xml.length || stack.length || roots !== 1) return bad();
 }

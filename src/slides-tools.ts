@@ -3,7 +3,7 @@ import type { Area } from "./areas";
 import type { ToolCtx, ToolDef } from "./tools";
 import { ToolError } from "./tool-common";
 import * as show from "./zoho-show";
-import { createPresentation, exportPresentation, getPresentation, readPresentation } from "./outlook-slides";
+import { appendSlide, replaceSlideText, createPresentation, exportPresentation, getPresentation, readPresentation } from "./outlook-slides";
 
 export const SLIDES_SCOPES = {
   read: "https://www.googleapis.com/auth/presentations.readonly",
@@ -11,7 +11,7 @@ export const SLIDES_SCOPES = {
   drive: "https://www.googleapis.com/auth/drive.readonly",
 } as const;
 const account = z.string().min(1);
-const id = z.string().regex(/^[A-Za-z0-9_+=/-]{1,512}$/);
+const id = z.string().regex(/^[A-Za-z0-9_+=!/-]{1,512}$/);
 const common = { account, presentation_id: id };
 const google = (ctx: ToolCtx) => { if (!ctx.slides) throw new ToolError("Google account required"); return ctx.slides; };
 const budget = (ctx: ToolCtx) => ctx.callBudget ?? 0;
@@ -25,9 +25,9 @@ export const SLIDES_TOOLS: ToolDef[] = [
   { name: "create_presentation", title: "Create presentation", group: "slides_edit", scope: SLIDES_SCOPES.edit, msScope: "Files.ReadWrite", description: "Create a blank presentation.", input: z.object({ account, title: z.string().min(1).max(1024) }),
     handler: (c, a) => result(c, google(c).create(a.title, budget(c))), outlook: (c, a) => result(c, createPresentation(c, a.title)), zohoScope: "ZohoShow.showdocslist.CREATE", zoho: show.createPresentation },
   { name: "append_slide", title: "Append slide", group: "slides_edit", scope: SLIDES_SCOPES.edit, description: "Append a slide with a title and text.", input: z.object({ ...common, title: z.string().max(2000), text: z.string().max(10000) }),
-    handler: (c, a) => result(c, google(c).append(a.presentation_id, a.title, a.text, budget(c))), zohoScope: "ZohoShow.showdocslist.CREATE", zoho: show.appendSlide },
+    handler: (c, a) => result(c, google(c).append(a.presentation_id, a.title, a.text, budget(c))), zohoScope: "ZohoShow.showdocslist.CREATE", msScope: "Files.ReadWrite", outlook: (c, a) => result(c, appendSlide(c, a)), zoho: show.appendSlide },
   { name: "replace_slide_text", title: "Replace slide text", group: "slides_replace", scope: SLIDES_SCOPES.edit, description: "Replace text on one slide at a known revision.", input: z.object({ ...common, slide_id: id, find: z.string().min(1).max(2000), replace: z.string().max(10000), revision: z.string().min(1).max(512) }),
-    handler: (c, a) => result(c, google(c).replace(a.presentation_id, a.slide_id, a.find, a.replace, a.revision, budget(c))) },
+    handler: (c, a) => result(c, google(c).replace(a.presentation_id, a.slide_id, a.find, a.replace, a.revision, budget(c))), msScope: "Files.ReadWrite", outlook: (c, a) => result(c, replaceSlideText(c, a)) },
   { name: "export_presentation", title: "Export presentation", group: "slides", scope: SLIDES_SCOPES.drive, msScope: "Files.Read", description: "Export a presentation as PDF or PowerPoint.", input: z.object({ ...common, format: z.enum(["pdf", "original"]).default("pdf") }), readOnly: true,
     handler: (c, a) => result(c, google(c).export(a.presentation_id, a.format, budget(c))), outlook: (c, a) => result(c, exportPresentation(c, a.presentation_id, a.format)) },
 ];
@@ -36,7 +36,7 @@ export const slides: Area = {
   id: "slides", label: "Slides", description: "Read and edit presentations",
   scopes: { google: [SLIDES_SCOPES.read, SLIDES_SCOPES.drive, SLIDES_SCOPES.edit], microsoft: ["Files.Read"], zoho: ["ZohoShow.showdocslist.READ"] },
   services: {
-    slides_changes: { label: "Presentation changes", description: "Create presentations in OneDrive or Zoho Show and append slides in Show. Microsoft grants write access to OneDrive files.", scopes: { google: [], microsoft: ["Files.ReadWrite"], zoho: ["ZohoShow.showdocslist.CREATE"] } },
+    slides_changes: { label: "Presentation changes", description: "Create and append slides in PowerPoint and Zoho Show. Replace text in supported PPTX files. Microsoft grants write access to OneDrive files.", scopes: { google: [], microsoft: ["Files.ReadWrite"], zoho: ["ZohoShow.showdocslist.CREATE"] } },
   },
   groups: [
     { id: "slides", label: "Slides", description: "Read and export presentations", defaultOn: true },

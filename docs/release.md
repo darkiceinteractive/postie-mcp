@@ -28,10 +28,12 @@ The expected number of successful tools includes account lookup on each supporte
 | Provider | Mail | Calendar | Files | Contacts | Tasks | Docs | Sheets | Slides | Chat |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Google | 23 | 9 | 11 | 8 | 11 | 7 | 7 | 7 | 7 |
-| Microsoft | 22 | 9 | 11 | 8 | 11 | 5 | 7 | 5 | 7 |
-| Zoho | 21 | 9 | 11 | 6 | 8 | 5 | 7 | 5 | 7 |
+| Microsoft | 22 | 9 | 11 | 8 | 11 | 7 | 7 | 7 | 7 |
+| Zoho | 21 | 9 | 11 | 7 | 8 | 5 | 7 | 5 | 7 |
 
 When adding support, extend the matching provider fixture, add a journey in [test/e2e](../test/e2e) using the shared helper, and update the matrix test and this table. Include a repeatable read. The helper compares the names of successful calls with the provider registry. A discovery test compares the full schemas and annotations with the SDK.
+
+For the six directions between Google, Microsoft and Zoho, run `npx vitest run test/transfer-docs.test.ts test/transfer-sheets.test.ts test/transfer-calendar.test.ts test/events-route.test.ts test/calendar-events.test.ts`. The transfer fixtures parse tool inputs and exercise registered handlers against in-memory providers. They verify text copies, safe worksheet values and guest-free event copies with approved title changes. Check independent destination reads, unchanged sources, conflict handling and duplicate prevention. The separate MCP journeys cover permissions, connector isolation and event polling. These tests never use live accounts.
 
 The stability scenario checks concurrent calls, isolation, a provider outage, a partial result and recovery. Streaming tests delay a read until an early progress event arrives, verify a single final result and exercise an ordinary read and a JSON client. The HTTP run covers two combined and nine area addresses with Google and Microsoft fixtures. Compare the first and last response byte timings, wire bytes and decoded bytes across repeat runs on the same machine. Timings are diagnostic. An incorrect response, lost connection, encoding mismatch or unexpected reconnect fails the run.
 

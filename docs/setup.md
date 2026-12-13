@@ -113,7 +113,7 @@ A service is a named bundle of extra permissions at the provider:
 | Contacts | `contacts`, `contacts.other.readonly` | `Contacts.ReadWrite`, `People.Read` | Contact tools, including suggested contacts |
 | Tasks | `tasks` | `Tasks.ReadWrite` | Task tools |
 
-Word and PowerPoint use `Files.Read` for reading. Creating blank files needs `Files.ReadWrite`, which other OneDrive features may already have requested. Use the Docs edit and Slide changes switches to restrict creation.
+Word and PowerPoint use `Files.Read` for reading. Creating or editing files needs `Files.ReadWrite`, which other OneDrive features may already have requested. Docs edit and Slide changes control creation and appending. Text replacement has separate switches that default to off.
 
 Calendar is never asked for unless you tick it. A mailbox linked without it stays fully working for mail, and the calendar tools are refused for it with a message saying the permission is missing.
 
@@ -159,7 +159,7 @@ To add permissions, open the linked account, choose the area and select **Allow*
 | Optional area | Reading | Additional permissions for changes |
 | --- | --- | --- |
 | Calendar | `ZohoCalendar.calendar.READ`, `ZohoCalendar.event.READ`, optional `ZohoCalendar.freebusy.READ` | `ZohoCalendar.event.CREATE`, `.UPDATE` and `.DELETE`. Updates, deletion and responses also require the Invites switch. |
-| Contacts | `zohocontacts.contactapi.READ` | `zohocontacts.contactapi.CREATE` and `.DELETE` |
+| Contacts | `zohocontacts.contactapi.READ` | `zohocontacts.contactapi.CREATE` and `.DELETE`. Edit Zoho contacts separately requests `.UPDATE`. Avoid simultaneous edits in other apps. |
 | Tasks | `ZohoMail.tasks.READ` | `ZohoMail.tasks.CREATE`, `.UPDATE` and `.DELETE` |
 | WorkDrive | `WorkDrive.files.READ`, `WorkDrive.users.READ`, `WorkDrive.team.READ`. Search adds `ZohoSearch.securesearch.READ` and download adds `ZohoFiles.files.READ`. | `WorkDrive.files.CREATE`, `.UPDATE` and separate `WorkDrive.files.sharing.CREATE` |
 | Writer | `ZohoWriter.documentEditor.ALL`, `WorkDrive.files.ALL`, `WorkDrive.organization.ALL`, `WorkDrive.workspace.ALL` | The same broad permissions cover creation. Turn off Docs edit to prevent creation in Postie. |

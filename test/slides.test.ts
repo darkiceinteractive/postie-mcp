@@ -175,11 +175,10 @@ describe("slides", () => {
     expect((await call("export_presentation", { ...m, format: "pdf" })).ok).toBe(false);
     expect(calls).toHaveLength(0);
   });
-  it("refuses unsupported Microsoft tools, missing permission and switched-off writes", async () => {
+  it("refuses Microsoft writes without permission and switched-off writes", async () => {
     const a = await accounts();
-    for (const [name, args] of [["append_slide", { ...m, title: "x", text: "y" }], ["replace_slide_text", { ...m, slide_id: "s1", find: "x", replace: "y", revision: "r" }]] as const) {
-      expect((await call(name, args)).text).toMatch(/not available/);
-    }
+    expect((await call("append_slide", { ...m, title: "x", text: "y" })).text).toMatch(/needs_scopes/);
+    expect((await call("replace_slide_text", { ...m, slide_id: "s1", find: "x", replace: "y", revision: "r" })).text).toMatch(/switched off/);
     await stub().setSwitch(a.sub, { group: "slides_edit" }, false);
     expect((await call("append_slide", { ...g, title: "x", text: "y" })).text).toMatch(/switched off/);
     expect(calls).toHaveLength(0);

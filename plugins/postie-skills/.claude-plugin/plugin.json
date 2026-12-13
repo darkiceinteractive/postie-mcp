@@ -1,7 +1,7 @@
 {
   "name": "postie-skills",
   "version": "0.3.0-alpha.1",
-  "description": "Mail, contact, file and task workflows for the Postie connector: triage, replies, follow-ups, clean-up, receipts, a morning digest, finding, saving and tidying contacts, and file workflows across every linked account.",
+  "description": "Postie workflows for mail, contacts, files, tasks and calendars, including document text copies, worksheet value copies and one-way calendar reconciliation across accounts.",
   "author": { "name": "Dark Ice Interactive" },
   "homepage": "https://github.com/darkiceinteractive/postie-mcp",
   "repository": "https://github.com/darkiceinteractive/postie-mcp",

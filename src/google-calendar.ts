@@ -225,13 +225,16 @@ export const googleCalendar: CalendarApi = {
     const perCalendar = await Promise.all(
       ids.map(async (id) => {
         // One more than asked for, so the row can tell whether there are more events than max_results.
-        const res = await call<{ items?: GEvent[]; timeZone?: string }>(g, "GET", eventsPath(id), {
+        const res = await call<{ items?: GEvent[]; timeZone?: string; nextPageToken?: string }>(g, "GET", eventsPath(id), {
           query: { timeMin: utc(a.start), timeMax: utc(a.end), singleEvents: "true", orderBy: "startTime", maxResults: a.max_results + 1, q: a.query },
         });
-        return (res.items ?? []).filter((e) => e.status !== "cancelled").map((e) => toEvent(e, id, res.timeZone ?? null));
+        if (!Array.isArray(res.items)) throw new ToolError("Google Calendar returned an invalid event list");
+        return { events: res.items.filter((e) => e.status !== "cancelled").map((e) => toEvent(e, id, res.timeZone ?? null)), more: !!res.nextPageToken };
       }),
     );
-    return { events: perCalendar.flat(), ...(skipped && { skipped }) };
+    const cutShort = perCalendar.filter(x => x.more).length;
+    if (cutShort) skipped = { ...(skipped ?? { calendars: 0 }), cut_short: cutShort };
+    return { events: perCalendar.flatMap(x => x.events), ...(skipped && { skipped }) };
   },
 
   async getEvent(ctx: ToolCtx, a: GetEventArgs): Promise<CalendarEvent> {

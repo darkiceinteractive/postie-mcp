@@ -160,6 +160,9 @@ export const zohoCalendar: CalendarApi = {
         const end = Math.min(to, cursor + 30 * 86400000);
         const body = await call(ctx, eventsPath(id), { range: JSON.stringify({ start: compact(Math.floor(cursor / 1000) * 1000), end: compact(Math.ceil(end / 1000) * 1000) }), byinstance: true });
         remaining--;
+        if (body.has_more || body.hasMore || body.next_page || body.nextPageToken || body.truncated) {
+          throw new ToolError("Zoho Calendar returned an incomplete range. Choose a smaller window.");
+        }
         for (const raw of list<ZEvent>(body, "events")) {
           const item = event(raw, id, zones.get(id));
           if (!overlaps(item, from, to, dateCache)) continue;

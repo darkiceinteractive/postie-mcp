@@ -215,10 +215,13 @@ Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `fin
 
 ## Skills
 
-Postie comes with 6 skills, written for its tools, that turn common mail jobs into one request:
+Postie includes [25 skills](plugins/postie-skills/skills). The transfer skills preview each copy and verify the result. [Calendar change polling](docs/events.md#calendar-changes) can prompt a fresh preview.
 
 | Skill | Ask for it with something like |
 |---|---|
+| [Copy document](plugins/postie-skills/skills/postie-copy-doc/SKILL.md) | “Preview a plain-text copy of this Google document in Word.” |
+| [Copy sheet](plugins/postie-skills/skills/postie-copy-sheet/SKILL.md) | “Copy the values in A1:D12 from Excel to a new Zoho Sheet.” |
+| [Sync calendars](plugins/postie-skills/skills/postie-sync-calendars/SKILL.md) | “Check this week’s guest-free meetings against the copies in my other calendar.” |
 | `postie-triage` | "What needs my attention across my inboxes?" |
 | `postie-reply` | "Reply to Sam's email from work." Drafts in your own voice, never sends. |
 | `postie-follow-ups` | "Who hasn't got back to me this fortnight?" |
@@ -282,7 +285,7 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **Claude can't see a mailbox you just added.** Ask Claude to list your accounts. If it's missing, check the account shows as Working on the accounts page and press Check.
 
-**Can Postie tell an agent when new mail arrives?** Yes, with MCP events: `email.received` and `email.sent`, by poll or webhook. ChatGPT, the MCP Inspector and Postman can receive them today. Claude's apps can't yet. There the `check_new_mail` tool does the same job by asking: it returns what arrived since the last check, and a scheduled task can call it on a timer. See [New mail and other events](docs/events.md).
+**Can Postie report changes?** Mail supports polling and webhooks for `email.received` and `email.sent`. Clients can also call `check_new_mail`. Calendar supports `calendar.changed` by polling a fixed window on one calendar. See [New mail and other events](docs/events.md).
 
 **I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
 

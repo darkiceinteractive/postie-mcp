@@ -100,6 +100,7 @@ import { WORKDRIVE_ROOT_READS } from "./zoho-workdrive";
 import { recentMail } from "./zoho-tools";
 import { CONTACT_SCOPES } from "./contacts-tools";
 import { AREAS } from "./areas";
+import { calendarBinding, calendarPollArgs, calendarSnapshot, decodeCalendarCursor, digest, encodeCalendarCursor } from "./calendar-events";
 
 /** Account health: usable, missing a required permission (needs_scopes), or its grant is dead and it must be linked again (reauth_needed). */
 export type Status = "ok" | "needs_scopes" | "reauth_needed";
@@ -1308,6 +1309,7 @@ export class Hub extends DurableObject<Env> {
   /** Handles events/poll. With no cursor it returns only a starting cursor and no events; later calls return what arrived since. */
   async pollEvents(params: Record<string, unknown>): Promise<RpcOut> {
     try {
+      if (params.name === "calendar.changed") return await this.pollCalendarEvents(params);
       const name = parseName(params.name);
       const args = parseArgs(params.arguments);
       const rows = this.eventAccounts(args);
@@ -1322,6 +1324,35 @@ export class Hub extends DurableObject<Env> {
     } catch (e) {
       return rpcError(e);
     }
+  }
+
+  private async pollCalendarEvents(params: Record<string, unknown>): Promise<RpcOut> {
+    if (Object.keys(params).some(key => !["name", "arguments", "cursor", "maxEvents"].includes(key)) ||
+        (params.maxEvents !== undefined && (!Number.isSafeInteger(params.maxEvents) || Number(params.maxEvents) < 1))) throw new EventError(ERR.InvalidParams, "Invalid calendar poll parameters");
+    const args = calendarPollArgs(params.arguments);
+    const row = this.resolve(args.account);
+    if (!row) throw new EventError(ERR.InvalidParams, "No matching calendar account");
+    const def = TOOL_BY_NAME.get("list_events")!;
+    const input = def.input.safeParse({ ...args, max_results: 250 });
+    if (!input.success) throw new EventError(ERR.InvalidParams, "Invalid calendar poll arguments");
+    const allowed = (current: Row | undefined) => current && current.provider === row.provider && current.sub === row.sub && current.status !== "reauth_needed" && this.gate(this.view(current), def, input.data) === null;
+    if (!allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
+    const binding = await calendarBinding(row.provider, row.sub, args);
+    const prior = await decodeCalendarCursor(params.cursor, binding);
+    let result: unknown;
+    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), { remaining: PROVIDER_MAX_BYTES }); }
+    catch (error) {
+      if (error instanceof ReauthRequired || !allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
+      throw new EventError(ERR.ResourceExhausted, "Calendar snapshot could not be completed. Keep the previous cursor and retry, or start with a smaller window.");
+    }
+    if (!allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
+    const snapshot = await calendarSnapshot(result);
+    const changed = prior !== null && prior.s !== snapshot;
+    const sequence = (prior?.q ?? 0) + (changed ? 1 : 0);
+    if (!Number.isSafeInteger(sequence)) throw new EventError(ERR.InvalidParams, "Calendar cursor sequence exhausted");
+    const cursor = await encodeCalendarCursor(binding, snapshot, sequence);
+    const eventId = changed ? `cal_${await digest([binding, prior!.s, snapshot, sequence])}` : "";
+    return { result: { resultType: "complete", nextPollMs: POLL_MS, truncated: false, events: changed ? [{ eventId, name: "calendar.changed", timestamp: new Date().toISOString(), data: { message: "Calendar changed; read it again with list_events." } }] : [], cursor, hasMore: false } };
   }
 
   // check_new_mail: the event poll as an ordinary tool, for clients that are not sent events.

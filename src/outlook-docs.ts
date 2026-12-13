@@ -3,6 +3,8 @@ import type { ToolCtx } from "./tools";
 import { ToolError } from "./tool-common";
 import { Budget, bytes, checked, CONTENT_LIMIT, encoded, json } from "./docs-transport";
 import { createOfficeFile } from "./office-create";
+import { editOfficeFile } from "./office-edit";
+import { appendWordText, replaceOfficeText } from "./office-text-edit";
 import { downloadedZip } from "./office-zip";
 import { documentText, wordText } from "./office-read";
 
@@ -27,7 +29,7 @@ function client(ctx: ToolCtx) {
 }
 
 export async function createDocument(ctx: ToolCtx, a: any) {
-  const created = await createOfficeFile(ctx, a.title, "word");
+  const created = await createOfficeFile(ctx, a.title, "word", a.text);
   return { account: ctx.alias, document_id: created.id, title: created.title, ...(created.revision ? { revision: created.revision } : {}), created: 1 };
 }
 
@@ -68,4 +70,25 @@ export async function exportDocument(ctx: ToolCtx, a: any, budget = new Budget(c
   }
   const data = await bytes(await checked(response, "Microsoft"), CONTENT_LIMIT);
   return { account: ctx.alias, document_id: a.document_id, format: "pdf", bytes: data.data.length, base64: encoded(data.data), ...(data.truncated ? { truncated: "Export exceeds the byte limit." } : {}) };
+}
+
+export async function appendText(ctx: ToolCtx, a: any) {
+  if (a.tab_id) throw new ToolError("Microsoft Word documents do not support document tabs.");
+  return editOfficeFile(ctx, a.document_id, "word", undefined, async zip => {
+    const part = "word/document.xml";
+    const xml = appendWordText(await zip.text(part), a.text);
+    return { changes: new Map([[part, xml]]), result: { account: ctx.alias, document_id: a.document_id, appended: a.text.length } };
+  });
+}
+
+export async function replaceText(ctx: ToolCtx, a: any) {
+  if (a.tab_id) throw new ToolError("Microsoft Word documents do not support document tabs.");
+  return editOfficeFile(ctx, a.document_id, "word", a.revision, async zip => {
+    const part = "word/document.xml";
+    const { xml, count } = replaceOfficeText(await zip.text(part), "word", a.match, a.replacement);
+    if (count !== a.expected_count) throw new ToolError(`Expected ${a.expected_count} matches, found ${count}.`);
+    const changes = new Map<string, string>();
+    if (count && a.match !== a.replacement) changes.set(part, xml);
+    return { changes, result: { account: ctx.alias, document_id: a.document_id, replaced: changes.size ? count : 0 } };
+  });
 }

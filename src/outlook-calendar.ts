@@ -89,7 +89,8 @@ async function pages<T>(
     }
     const res = await g.request<Page<T>>("GET", at, { query: q, textBody: true, retryOnThrottle: false });
     calls++;
-    for (const x of res.value ?? []) if (!opts.accept || opts.accept(x)) items.push(x);
+    if (!Array.isArray(res.value)) throw new ToolError("Microsoft Graph returned an invalid calendar list");
+    for (const x of res.value) if (!opts.accept || opts.accept(x)) items.push(x);
     const next = res["@odata.nextLink"];
     if (!next) return { items, more: false, calls };
     if (items.length >= (opts.want ?? Infinity)) return { items, more: true, calls };

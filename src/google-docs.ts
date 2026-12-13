@@ -62,8 +62,21 @@ export async function readDocument(ctx: ToolCtx, a: any, budget = new Budget(ctx
 }
 
 export async function createDocument(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {
+  // Docs inserts before the existing paragraph terminator. Keep exactly one structural newline.
+  const initial = (a.text ?? "").replace(/\r\n?/g, "\n").replace(/\n$/, "");
+  if (initial && (ctx.callBudget ?? 36) < 3) throw new ToolError("Document request budget exceeded.");
   const doc = await json(await request(ctx, budget, "docs", "/v1/documents", "POST", { title: a.title }), "Google");
-  return { account: ctx.alias, document_id: doc.documentId, ...(doc.revisionId ? { revision: doc.revisionId } : {}), created: 1 };
+  if (typeof doc.documentId !== "string" || !/^[A-Za-z0-9_=+/-]{1,512}$/.test(doc.documentId)) throw new ToolError("Google did not confirm the new document. Check Google Docs before trying again.");
+  let revision = doc.revisionId;
+  if (initial) {
+    try {
+      const inserted = await appendText(ctx, { document_id: doc.documentId, text: initial }, budget);
+      revision = inserted.revision;
+    } catch {
+      throw new ToolError(`Document ${doc.documentId} was created, but its text was not confirmed. Check it before trying again.`);
+    }
+  }
+  return { account: ctx.alias, document_id: doc.documentId, ...(revision ? { revision } : {}), created: 1 };
 }
 
 export async function appendText(ctx: ToolCtx, a: any, budget = new Budget(ctx.callBudget)) {

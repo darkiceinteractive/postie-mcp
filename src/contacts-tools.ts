@@ -26,7 +26,7 @@ export const CONTACT_SCOPES = {
     write: MS_SCOPES.contactsWrite,
     people: MS_SCOPES.people,
   },
-  zoho: { read: "zohocontacts.contactapi.READ", create: "zohocontacts.contactapi.CREATE", delete: "zohocontacts.contactapi.DELETE" },
+  zoho: { read: "zohocontacts.contactapi.READ", create: "zohocontacts.contactapi.CREATE", update: "zohocontacts.contactapi.UPDATE", delete: "zohocontacts.contactapi.DELETE" },
 } as const;
 
 /** saved: in the address book. suggested: Google "Other contacts" or Microsoft ranked people. org: a directory entry. */
@@ -253,11 +253,14 @@ export const CONTACT_TOOLS: ToolDef[] = [
     group: "contacts_edit",
     scope: CONTACT_SCOPES.google.write,
     msScope: CONTACT_SCOPES.microsoft.write,
+    zohoScope: CONTACT_SCOPES.zoho.update,
+    requiredScopes: (provider) => provider === "zoho" ? [CONTACT_SCOPES.zoho.read] : [],
     description:
-      'Change a saved contact. Only the fields given change; a list given replaces the whole list, and "" clears a text field. If the contact changed since it was read, the change is tried once more, then refused.',
+      'Change a saved contact. Only the fields given change; a list given replaces the whole list. Zoho supports a limited set of fields and refuses clearing or contacts with unsupported data. Check the contact before retrying an unconfirmed change.',
     input: updateContactInput,
     handler: google.updateContact,
     outlook: outlook.updateContact,
+    zoho: zoho.updateContact,
   }),
   tool({
     name: "save_suggested_contact",

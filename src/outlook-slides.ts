@@ -1,6 +1,9 @@
 import type { ToolCtx } from "./tools";
 import { ToolError, untrusted } from "./tool-common";
 import { createOfficeFile } from "./office-create";
+import { editOfficeFile } from "./office-edit";
+import { appendOfficeSlide, officeSlidePath } from "./office-slide-edit";
+import { replaceOfficeText } from "./office-text-edit";
 import { downloadedZip } from "./office-zip";
 import { slideText } from "./office-read";
 
@@ -51,4 +54,21 @@ export async function exportPresentation(ctx: ToolCtx, id: string, format: "pdf"
   requirePresentation(meta);
   const result = await client(ctx).download(`${item(id)}/content${format === "pdf" ? "?format=pdf" : ""}`, budget - 1);
   return { presentation_id: id, format, ...result };
+}
+
+export async function appendSlide(ctx: ToolCtx, a: { presentation_id: string; title: string; text: string }) {
+  return editOfficeFile(ctx, a.presentation_id, "presentation", undefined, async zip => {
+    const { changes, slideId } = await appendOfficeSlide(zip, a.title, a.text);
+    return { changes, result: { presentation_id: a.presentation_id, slide_id: slideId, count: 1 } };
+  });
+}
+
+export async function replaceSlideText(ctx: ToolCtx, a: { presentation_id: string; revision: string; slide_id: string; find: string; replace: string }) {
+  return editOfficeFile(ctx, a.presentation_id, "presentation", a.revision, async zip => {
+    const part = await officeSlidePath(zip, a.slide_id);
+    const { xml, count } = replaceOfficeText(await zip.text(part), "slide", a.find, a.replace);
+    const changes = new Map<string, string>();
+    if (count && a.find !== a.replace) changes.set(part, xml);
+    return { changes, result: { presentation_id: a.presentation_id, slide_id: a.slide_id, replaced: changes.size ? count : 0 } };
+  });
 }

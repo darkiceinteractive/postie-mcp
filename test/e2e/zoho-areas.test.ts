@@ -38,9 +38,11 @@ zohoJourney("contacts", async ({ account, call, deny }) => {
   expect((await call("get_contact", args)).contact).toMatchObject({ name: "Sam" });
   const created = (await call("create_contact", { account, given_name: "Taylor", emails: ["taylor@example.test"] })).contact;
   expect(created).toMatchObject({ name: "Taylor", emails: ["taylor@example.test"] });
+  const changed = (await call("update_contact", { account, contact_id: created.id, company: "Example Co" })).contact;
+  expect(changed).toMatchObject({ name: "Taylor", emails: ["taylor@example.test"], company: "Example Co", writable: true });
   expect((await call("delete_contact", { account, contact_id: created.id })).deleted).toBe(true);
   expect(zohoFake.contactRows["zoho@example.test"].some(c => c.contact_id === created.id)).toBe(false);
-  expect(await deny("update_contact", { ...args, name: "Changed" })).toContain("not available");
+  expect(await deny("update_contact", { ...args, given_name: "Changed" })).toContain("writable");
 });
 
 zohoJourney("tasks", async ({ account, call, deny }) => {

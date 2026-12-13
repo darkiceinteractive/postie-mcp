@@ -10,6 +10,7 @@ export const contacts: Area = {
   scopes: { google: [CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other], microsoft: [CONTACT_SCOPES.microsoft.write, CONTACT_SCOPES.microsoft.people], zoho: [CONTACT_SCOPES.zoho.read] },
   services: {
     contacts_zoho_changes: { label: "Zoho contact changes", description: "Add and delete Zoho contacts.", scopes: { google: [], microsoft: [], zoho: [CONTACT_SCOPES.zoho.create, CONTACT_SCOPES.zoho.delete] } },
+    contacts_zoho_update: { label: "Edit Zoho contacts", description: "Change simple contacts. A simultaneous edit in another app may be lost.", scopes: { google: [], microsoft: [], zoho: [CONTACT_SCOPES.zoho.update] } },
   },
   groups: [
     { id: "contacts", label: "Contacts", description: "Search and read contacts", defaultOn: true },

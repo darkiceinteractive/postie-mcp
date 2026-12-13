@@ -617,8 +617,9 @@ const handlers = [
     } else {
       const contacts = zohoFake.contactRows[mailbox] ??= [{ contact_id: "123", first_name: "Sam" }];
       if (path === "/accounts/self/contacts" && request.method === "POST") {
+        if (url.searchParams.get("source") !== "postie") return HttpResponse.json({ status_code: 500, errors: [{ code: "SOURCE_REQUIRED" }] });
         const body = await request.json() as any;
-        const created = { ...body.contacts[0], contact_id: nextId() }; contacts.push(created);
+        const created = { ...body.contacts[0], contact_id: nextId(), is_writable: true }; contacts.push(created);
         return HttpResponse.json({ contacts: { contact_id: created.contact_id } });
       }
       if (path === "/accounts/self/contacts") return HttpResponse.json({ contacts });
@@ -627,6 +628,13 @@ const handlers = [
         const found = contacts.find(c => c.contact_id === match[1]);
         if (!found) return fail(404, { errorCode: "NOT_FOUND" });
         if (request.method === "DELETE") { contacts.splice(contacts.indexOf(found), 1); return HttpResponse.json({ status_code: 204 }); }
+        if (request.method === "PUT") {
+          const body = await request.json() as { contacts?: Record<string, unknown> };
+          if (!body.contacts || Array.isArray(body.contacts) || !Object.keys(body.contacts).some(k => ["first_name", "last_name", "emails"].includes(k))) return HttpResponse.json({ status_code: 500, errors: [{ code: "INVALID" }] });
+          for (const key of ["first_name", "last_name", "company", "notes", "emails", "phones"]) delete found[key];
+          Object.assign(found, body.contacts);
+          return HttpResponse.json({ status_code: 200, contacts: { contact_id: found.contact_id } });
+        }
         return HttpResponse.json({ contacts: found });
       }
       if (path === "/accounts/self/categories") return HttpResponse.json({ categories: [{ category_id: "1", category_name: "Work" }] });

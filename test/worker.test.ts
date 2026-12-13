@@ -253,7 +253,8 @@ describe("MCP endpoint and sign-in", () => {
     const before = fake.calls.length;
     const denied = await rpc(token, "tools/call", { name: "search", arguments: { account: "a", query: "example" } }, path);
     expect(denied.body.error ?? denied.body.result?.isError).toBeTruthy();
-    expect((await rpc(token, "events/list", {}, path)).body.error.code).toBe(-32601);
+    expect((await rpc(token, "events/list", {}, path)).body.result.events).toMatchObject([{ name: "calendar.changed" }]);
+    expect((await rpc(token, "events/poll", { name: "email.received" }, path)).body.error.code).toBe(-32023);
     expect(fake.calls.length).toBe(before);
   });
 
@@ -409,7 +410,7 @@ describe("MCP endpoint and sign-in", () => {
     expect(dbody.result.supportedVersions).toContain("2026-07-28");
     expect(dbody.result.capabilities.extensions).toEqual({ "io.modelcontextprotocol/events": {} });
     const list = await rpc(token, "events/list");
-    expect((list.body.result.events as { name: string }[]).map((e) => e.name)).toEqual(["email.received", "email.sent"]);
+    expect((list.body.result.events as { name: string }[]).map((e) => e.name)).toEqual(["email.received", "email.sent", "calendar.changed"]);
     const poll = await rpc(token, "events/poll", { name: "email.received", arguments: {}, cursor: null });
     expect(poll.body.result).toMatchObject({ resultType: "complete", events: [], hasMore: false, nextPollMs: 60000 });
     expect(typeof poll.body.result.cursor).toBe("string");

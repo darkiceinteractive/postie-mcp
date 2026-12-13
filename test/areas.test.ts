@@ -50,7 +50,7 @@ describe("areas", () => {
 
   it("exposes Zoho operations only with grantable permissions and keeps optional writes separate", () => {
     expect(areaState(mail, "zoho", mail.scopes.zoho, PROVIDERS.zoho.hasScope)).toBe("on");
-    const denied = new Set(["update_contact", "save_suggested_contact", "append_document_text", "replace_document_text", "replace_slide_text", "export_presentation", "create_task_list", "rename_task_list", "delete_task_list"]);
+    const denied = new Set(["save_suggested_contact", "append_document_text", "replace_document_text", "replace_slide_text", "export_presentation", "create_task_list", "rename_task_list", "delete_task_list"]);
     for (const area of AREAS.filter((entry) => entry.id !== "mail")) {
       expect(areaState(area, "zoho", [], PROVIDERS.zoho.hasScope)).toBe("needs_permission");
       expect(areaState(area, "zoho", area.scopes.zoho, PROVIDERS.zoho.hasScope)).toBe("on");

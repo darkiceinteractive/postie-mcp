@@ -10,6 +10,7 @@ import { EVENTS_EXT, EVENT_TYPES } from "./events";
 import { mcpResponse, prepareMcp } from "./mcp-transport";
 import { AREAS } from "./areas";
 import { connectorTools, describeOnce } from "./tools";
+import { CALENDAR_EVENT_TYPE } from "./calendar-events";
 
 const say = (text: string) => ({ messages: [{ role: "user" as const, content: { type: "text" as const, text } }] });
 
@@ -54,12 +55,12 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     const path = new URL(request.url).pathname;
     const segment = path === "/mcp" ? "all" : path.startsWith("/mcp/") ? path.slice(5) : "";
     if (segment !== "all" && !AREAS.some((area) => area.id === segment)) return new Response("Not found", { status: 404 });
-    const eventsEnabled = env.DEMO_MODE !== "1" && (segment === "all" || segment === "mail");
+    const eventsEnabled = env.DEMO_MODE !== "1" && (segment === "all" || segment === "mail" || segment === "calendar");
     const prepared = await prepareMcp(request);
     if (prepared instanceof Response) return prepared;
     const { message } = prepared;
     if (typeof message.method === "string" && message.method.startsWith("events/")) {
-      const events = await handleEvents(request, { ...message, method: message.method }, hub, email.toLowerCase(), eventsEnabled);
+      const events = await handleEvents(request, { ...message, method: message.method }, hub, email.toLowerCase(), eventsEnabled, segment);
       return mcpResponse(request, events, false);
     }
     const requested = message.method === "tools/call" && typeof message.params?.name === "string" ? message.params.name : undefined;
@@ -108,7 +109,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
 };
 
 // events/* requests are answered here: the SDK does not know them. Anything else goes on to the SDK.
-async function handleEvents(request: Request, msg: { jsonrpc?: string; id?: string | number; method: string; params?: Record<string, unknown> }, hub: ReturnType<typeof hubStub>, principal: string, enabled: boolean): Promise<Response> {
+async function handleEvents(request: Request, msg: { jsonrpc?: string; id?: string | number; method: string; params?: Record<string, unknown> }, hub: ReturnType<typeof hubStub>, principal: string, enabled: boolean, segment: string): Promise<Response> {
   if (msg.jsonrpc !== "2.0" || !(typeof msg.id === "string" || Number.isSafeInteger(msg.id)) ||
     (msg.params !== undefined && (!msg.params || typeof msg.params !== "object" || Array.isArray(msg.params)))) {
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid event request" } }, { status: 400 });
@@ -121,10 +122,13 @@ async function handleEvents(request: Request, msg: { jsonrpc?: string; id?: stri
   // through for clients that do not send it yet, as the body names the event anyway.
   const nameHeader = request.headers.get("mcp-name");
   if (nameHeader && msg.method !== "events/list" && nameHeader !== params.name) return reply({ error: { code: -32020, message: "Mcp-Name does not match params.name" } }, 400);
+  const available = [...(segment === "all" || segment === "mail" ? EVENT_TYPES : []), ...(segment === "all" || segment === "calendar" ? [CALENDAR_EVENT_TYPE] : [])];
+  if (msg.method !== "events/list" && typeof params.name === "string" && !available.some(event => event.name === params.name)) return reply({ error: { code: -32023, message: "Unknown event on this connector", data: { kind: "event" } } });
+  if ((segment === "calendar" || params.name === "calendar.changed") && (msg.method === "events/subscribe" || msg.method === "events/unsubscribe")) return reply({ error: { code: -32026, message: "Calendar events support polling only" } });
   let out: { result: Record<string, unknown> } | { error: Record<string, unknown> };
   switch (msg.method) {
     case "events/list":
-      out = { result: { resultType: "complete", events: EVENT_TYPES } };
+      out = { result: { resultType: "complete", events: available } };
       break;
     case "events/poll":
       out = await hub.pollEvents(params);

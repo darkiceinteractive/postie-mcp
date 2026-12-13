@@ -155,3 +155,8 @@ describe("Zoho Calendar", () => {
     expect(range).toEqual({ start: "20261212T000000Z", end: "20261213T000001Z" });
   });
 });
+
+it("refuses a partial Zoho calendar snapshot even if the page is short", async () => {
+  const { ctx } = setup(() => ({ events: [entry], has_more: true }));
+  await expect(zohoCalendar.listEvents(ctx, { ...args, calendar_id: "main" })).rejects.toThrow(/incomplete/);
+});

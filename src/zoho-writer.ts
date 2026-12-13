@@ -24,9 +24,10 @@ export async function getDocument(ctx: ToolCtx, a: Target) {
   }
   return { account: ctx.alias, document_id: doc.document_id, title: doc.document_name.slice(0, 1024) };
 }
-export async function createDocument(ctx: ToolCtx, a: { title: string }) {
+export async function createDocument(ctx: ToolCtx, a: { title: string; text?: string }) {
   const multipart = new FormData();
   if (a.title) multipart.set("filename", a.title);
+  if (a.text) multipart.set("text", a.text);
   const doc = await client(ctx).request<RecordInfo>("writer", "POST", "/documents", { multipart, once: true });
   if (!validId(doc.document_id) || doc.type !== "document") {
     throw new ToolError("Writer did not confirm the new document. Check Writer before trying again.");

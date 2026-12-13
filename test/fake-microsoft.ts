@@ -44,6 +44,7 @@ export type FakeDriveItem = {
   noSize?: boolean;
   // Serve this many bytes from the download host as a stream instead of `content`.
   streamBytes?: number;
+  eTag?: string;
 };
 
 export const DRIVE_ROOT = "drive-root";
@@ -205,9 +206,9 @@ export function msEvent(e: {
   };
 }
 
-export function msDriveItem(i: { id: string; name: string; parent?: string; folder?: true; text?: string; bytes?: Uint8Array; mime?: string; shared?: boolean; permissions?: unknown[]; noSize?: boolean; streamBytes?: number }): FakeDriveItem {
+export function msDriveItem(i: { id: string; name: string; parent?: string; folder?: true; text?: string; bytes?: Uint8Array; mime?: string; shared?: boolean; permissions?: unknown[]; noSize?: boolean; streamBytes?: number; eTag?: string }): FakeDriveItem {
   const content = i.folder ? undefined : (i.bytes ?? new TextEncoder().encode(i.text ?? ""));
-  return { id: i.id, name: i.name, parent: i.parent ?? DRIVE_ROOT, folder: i.folder, mime: i.mime ?? "text/plain", content, shared: i.shared, permissions: i.permissions, noSize: i.noSize, streamBytes: i.streamBytes };
+  return { id: i.id, name: i.name, parent: i.parent ?? DRIVE_ROOT, folder: i.folder, mime: i.mime ?? "text/plain", content, shared: i.shared, permissions: i.permissions, noSize: i.noSize, streamBytes: i.streamBytes, eTag: i.eTag };
 }
 
 export const msFake = {
@@ -222,7 +223,7 @@ export const msFake = {
   events: {} as Record<string, FakeEvent[]>,
   // OneDrive items per mailbox, and the upload sessions that createUploadSession has handed out.
   drives: {} as Record<string, FakeDriveItem[]>,
-  uploads: {} as Record<string, { mailbox: string; parent: string; name: string; conflict: string }>,
+  uploads: {} as Record<string, { mailbox: string; parent: string; name: string; conflict: string; itemId?: string }>,
   driveNext: 0,
   categories: ["Clients"],
   invalidGrant: new Set<string>(),
@@ -233,7 +234,7 @@ export const msFake = {
   photos: {} as Record<string, "sized" | "plain">,
   // When true, every refresh hands back a new refresh token, as Entra does.
   rotate: false,
-  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch" | "upload" | "download"; prefer?: string; authorization?: string }[],
+  calls: [] as { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "graph" | "token" | "batch" | "upload" | "download"; prefer?: string; authorization?: string; ifMatch?: string }[],
   // Bytes the download host has handed out from streamed items.
   downloadPulled: 0,
   // Where /content redirects to; a test may set a non-https address.
@@ -506,6 +507,7 @@ const driveJson = (box: FakeDriveItem[], i: FakeDriveItem) => ({
   lastModifiedDateTime: i.modified ?? "2026-12-02T00:00:00Z",
   parentReference: { id: i.parent },
   webUrl: `https://onedrive.test/${i.id}`,
+  eTag: i.eTag ?? '"rev-1"',
   ...(i.shared ? { shared: { scope: "users" } } : {}),
   createdBy: { user: { displayName: "Fake Owner" } },
 });
@@ -520,7 +522,7 @@ function freeName(box: FakeDriveItem[], parent: string, name: string) {
 }
 
 function addDriveItem(box: FakeDriveItem[], parent: string, name: string, content: Uint8Array | undefined, folder?: true) {
-  const item: FakeDriveItem = { id: `d-${++msFake.driveNext}`, name, parent, folder, content: folder ? undefined : content, mime: folder ? undefined : (/\.csv$/.test(name) ? "text/csv" : /\.txt$/.test(name) ? "text/plain" : "application/octet-stream") };
+  const item: FakeDriveItem = { id: `d-${++msFake.driveNext}`, name, parent, folder, content: folder ? undefined : content, mime: folder ? undefined : (/\.docx$/i.test(name) ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : /\.pptx$/i.test(name) ? "application/vnd.openxmlformats-officedocument.presentationml.presentation" : /\.csv$/.test(name) ? "text/csv" : /\.txt$/.test(name) ? "text/plain" : "application/octet-stream") };
   box.push(item);
   return item;
 }
@@ -660,6 +662,13 @@ const handlers = [
     const m = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(request.headers.get("content-range") ?? "");
     if (!m || Number(m[1]) !== 0 || Number(m[2]) !== bytes.length - 1 || Number(m[3]) !== bytes.length) return err(416, "bad range");
     const box = (msFake.drives[session.mailbox] ??= []);
+    if (session.itemId) {
+      const item = box.find(i => i.id === session.itemId && !i.trashed);
+      if (!item || item.folder) return err(404, "itemNotFound");
+      item.content = bytes;
+      item.eTag = `"rev-${++msFake.driveNext + 1}"`;
+      return HttpResponse.json(driveJson(box, item));
+    }
     if (session.conflict !== "rename" && box.some((c) => c.parent === session.parent && !c.trashed && c.name === session.name)) return err(409, "nameAlreadyExists");
     return HttpResponse.json(driveJson(box, addDriveItem(box, session.parent, freeName(box, session.parent, session.name), bytes)), { status: 201 });
   }),
@@ -688,7 +697,7 @@ const handlers = [
     const mailbox = mailboxOf(request as unknown as Request);
     const text = request.method === "GET" || request.method === "DELETE" ? "" : await request.text();
     const body = text ? JSON.parse(text) : undefined;
-    msFake.calls.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, mailbox, kind: "graph", prefer: request.headers.get("prefer") ?? "" });
+    msFake.calls.push({ method: request.method, path, query: Object.fromEntries(url.searchParams), body, mailbox, kind: "graph", prefer: request.headers.get("prefer") ?? "", ifMatch: request.headers.get("if-match") ?? undefined });
     if (msFake.unauthorized.has(mailbox)) return err(401, "InvalidAuthenticationToken");
     const box = (msFake.drives[mailbox] ??= []);
     const live = (id: string) => box.find((i) => i.id === id && !i.trashed);
@@ -732,8 +741,16 @@ const handlers = [
       return HttpResponse.json(driveJson(box, addDriveItem(box, id, body.name, undefined, true)), { status: 201 });
     }
     if (!item) return err(404, `unhandled ${path}`);
+    if (op === "createUploadSession" && request.method === "POST") {
+      const ifMatch = request.headers.get("if-match");
+      if (ifMatch !== (item.eTag ?? '"rev-1"')) return err(412, "preconditionFailed");
+      const n = String(++msFake.driveNext);
+      msFake.uploads[n] = { mailbox, parent: item.parent, name: item.name, conflict: body?.item?.["@microsoft.graph.conflictBehavior"] ?? "fail", itemId: item.id };
+      return HttpResponse.json({ uploadUrl: `${msFake.uploadBase}/session/${n}`, expirationDateTime: "2026-12-12T00:00:00Z" });
+    }
     if (op === "content" && request.method === "GET") {
       if (item.folder) return err(400, "folder has no content");
+      if (url.searchParams.get("format") === "pdf") return new HttpResponse("pdf", { headers: { "content-type": "application/pdf" } });
       // Graph answers with a redirect to a pre-authenticated address on another host.
       return new HttpResponse(null, { status: 302, headers: { location: `${msFake.downloadBase}/${encodeURIComponent(mailbox)}/${encodeURIComponent(item.id)}` } });
     }

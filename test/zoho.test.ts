@@ -102,7 +102,7 @@ describe("Zoho app setup on the accounts page", () => {
       "ZohoCliq.Webhooks.CREATE", "ZohoFiles.files.READ", "ZohoMail.tasks.CREATE", "ZohoMail.tasks.DELETE",
       "ZohoMail.tasks.UPDATE", "ZohoSearch.securesearch.READ", "ZohoSheet.dataAPI.READ", "ZohoSheet.dataAPI.UPDATE",
       "ZohoShow.showdocslist.CREATE", "ZohoShow.showdocslist.READ", "ZohoWriter.documentEditor.ALL",
-      "zohocontacts.contactapi.CREATE", "zohocontacts.contactapi.DELETE",
+      "zohocontacts.contactapi.CREATE", "zohocontacts.contactapi.DELETE", "zohocontacts.contactapi.UPDATE",
     ].sort());
 
     const post = (body: unknown) => go(jar, "/api/zoho", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
