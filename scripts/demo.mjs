@@ -1,77 +1,138 @@
 import { spawn } from "node:child_process";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
 import { build } from "esbuild";
 
+const check = process.argv.slice(2).includes("--check");
+if (process.argv.slice(2).some(arg => arg !== "--check") || process.argv.slice(2).length > 1) throw new Error("Usage: node scripts/demo.mjs [--check]");
 const ids = { ZOHO_CLIENT_ID: "", GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", MICROSOFT_CLIENT_ID: "11111111-2222-3333-4444-555555555555" };
 for (const [name, expected] of Object.entries(ids)) {
   if (process.env[name] && process.env[name] !== expected) throw new Error(`${name} is configured with a non-demo value`);
 }
 for (const file of [".dev.vars", ".dev.vars.local", ".env", ".env.local"]) {
-  const contents = await readFile(file, "utf8").catch((error) => error.code === "ENOENT" ? "" : Promise.reject(error));
+  const contents = await readFile(file, "utf8").catch(error => error.code === "ENOENT" ? "" : Promise.reject(error));
   for (const [name, expected] of Object.entries(ids)) {
     const match = contents.match(new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*["']?([^"'\\s#]+)`, "m"));
     if (match && match[1] !== expected) throw new Error(`${name} in ${file} is configured with a non-demo value`);
   }
 }
-await mkdir(".wrangler/demo", { recursive: true });
-await build({ entryPoints: ["scripts/fake-server.ts"], bundle: true, platform: "node", format: "esm", packages: "external", outfile: ".wrangler/demo/fake-server.mjs" });
 const vars = {
   DEMO_MODE: "1", OWNER_EMAILS: "owner@example.test", TOKEN_KEY: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
   ...ids, GOOGLE_CLIENT_SECRET: "fake-google-secret", MICROSOFT_CLIENT_SECRET: "fake-entra-secret-value",
-  PUBLIC_URL: "http://127.0.0.1:8791",
-  CHAT_API_BASE: "http://127.0.0.1:8792/chat",
+  PUBLIC_URL: "http://127.0.0.1:8791", CHAT_API_BASE: "http://127.0.0.1:8792/chat",
   GMAIL_API_BASE: "http://127.0.0.1:8792/gmail", GOOGLE_API_BASE: "http://127.0.0.1:8792/gapi",
   GOOGLE_OAUTH_BASE: "http://127.0.0.1:8792/oauth", GOOGLE_AUTH_URL: "http://127.0.0.1:8792/auth",
   MICROSOFT_LOGIN_BASE: "http://127.0.0.1:8792/mslogin", GRAPH_API_BASE: "http://127.0.0.1:8792/graph",
 };
-await writeFile(".wrangler/demo/demo.env", Object.entries(vars).map(([key, value]) => `${key}=${value}`).join("\n") + "\n");
-const fake = spawn(process.execPath, [".wrangler/demo/fake-server.mjs"], { stdio: "inherit", env: { ...process.env, POSTIE_FAKE_PORT: "8792" } });
-let worker;
-let stopped = false;
-function stop(code) { if (stopped) return; stopped = true; fake.kill(); worker?.kill(); process.exitCode = code; }
-fake.on("exit", (code) => stop(code || 1));
-fake.on("error", () => stop(1));
-process.on("SIGINT", () => stop(0));
-process.on("SIGTERM", () => stop(0));
+const baseEnv = check ? Object.fromEntries(["PATH", "HOME", "TMPDIR", "SYSTEMROOT"].filter(key => process.env[key]).map(key => [key, process.env[key]])) : { ...process.env };
+const childEnv = { ...baseEnv, CI: "1", WRANGLER_HIDE_BANNER: "true", WRANGLER_SEND_METRICS: "false", DO_NOT_TRACK: "1" };
+const children = new Set();
+const terminated = new WeakSet();
+let interrupted = false, stopping = false, unexpected, scratch;
+function start(command, args, env, persistent = false) {
+  const child = spawn(command, args, { stdio: "inherit", env, detached: process.platform !== "win32" });
+  children.add(child);
+  child.on("error", () => { children.delete(child); if (!stopping) unexpected = "A demo process failed to start"; });
+  child.on("exit", (code, signal) => {
+    children.delete(child);
+    if (persistent && !stopping) unexpected = `A demo process exited (${signal || code})`;
+  });
+  return child;
+}
+function signalChild(child, signal) {
+  if (!child.pid) return;
+  if (signal === "SIGTERM" && terminated.has(child)) return;
+  try { if (process.platform === "win32") child.kill(signal); else process.kill(-child.pid, signal); }
+  catch (error) {
+    if (error.code === "EPERM") { try { child.kill(signal); } catch (fallback) { if (fallback.code !== "ESRCH") throw fallback; } }
+    else if (error.code !== "ESRCH") throw error;
+  }
+  if (signal === "SIGTERM") terminated.add(child);
+}
+async function shutdown() {
+  stopping = true;
+  const alive = [...children];
+  const exited = Promise.all(alive.map(child => new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null) resolve(); else child.once("exit", resolve);
+  })));
+  for (const child of alive) signalChild(child, "SIGTERM");
+  let timer;
+  await Promise.race([exited, new Promise(resolve => { timer = setTimeout(resolve, 3000); })]);
+  clearTimeout(timer);
+  for (const child of children) signalChild(child, "SIGKILL");
+  await exited;
+  if (check && scratch) await rm(scratch, { recursive: true, force: true });
+}
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
+  interrupted = true; unexpected = `Interrupted by ${signal}`;
+  for (const child of children) signalChild(child, "SIGTERM");
+});
+function ensureRunning() { if (unexpected) throw new Error(unexpected); }
+async function freePort(port) {
+  const server = createServer();
+  await new Promise((resolve, reject) => { server.once("error", reject); server.listen(port, "127.0.0.1", resolve); });
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
 async function waitReady(url, init = {}) {
   const deadline = Date.now() + 60_000;
-  while (!stopped && Date.now() < deadline) {
+  while (Date.now() < deadline) {
+    ensureRunning();
     try {
       const response = await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(1000) });
       if (response.ok && url.endsWith("/__ready")) {
-        const reader = response.body?.getReader();
-        let text = "";
-        let size = 0;
-        const decoder = new TextDecoder();
+        const reader = response.body?.getReader(); let text = "", size = 0; const decoder = new TextDecoder();
         while (reader) {
-          const { value, done } = await reader.read();
-          if (done) break;
+          const { value, done } = await reader.read(); if (done) break;
           size += value.length;
           if (size > 1024) { void reader.cancel(); throw new Error("Invalid fake readiness response"); }
           text += decoder.decode(value, { stream: true });
         }
-        if (JSON.parse(text + decoder.decode()).ready === true) return true;
+        if (JSON.parse(text + decoder.decode()).ready === true) return;
       } else {
         await response.body?.cancel();
-        if (response.ok) return true;
+        if (response.ok) return;
       }
       if (response.status >= 400 && response.status < 500) throw new Error(`Demo setup failed: ${response.status}`);
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Demo setup failed")) throw error;
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await new Promise(resolve => setTimeout(resolve, 250));
   }
-  return false;
+  throw new Error(`Demo did not become ready: ${new URL(url).port}`);
+}
+async function runCheck(file) {
+  ensureRunning();
+  const child = start(process.execPath, [file], childEnv);
+  const code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", (status, signal) => resolve(signal ? 1 : status)); });
+  ensureRunning();
+  if (code !== 0) throw new Error(`${file} failed (${code})`);
 }
 try {
-  if (await waitReady("http://127.0.0.1:8792/__ready")) {
-    worker = spawn(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--ip", "127.0.0.1", "--port", "8791", "--persist-to", ".wrangler/demo", "--env-file", ".wrangler/demo/demo.env"], { stdio: "inherit", env: { ...process.env, WRANGLER_HIDE_BANNER: "true", WRANGLER_SEND_METRICS: "false", DO_NOT_TRACK: "1" } });
-    worker.on("exit", (code) => stop(code || 1));
-    worker.on("error", () => stop(1));
-    if (await waitReady("http://127.0.0.1:8791/__demo/setup", { method: "POST" })) console.log("Demo ready at http://127.0.0.1:8791/");
-    else if (!stopped) throw new Error("Demo worker did not become ready");
-  } else if (!stopped) throw new Error("Demo fake provider did not become ready");
+  for (const port of [8791, 8792]) {
+    try { await freePort(port); } catch (error) { if (error.code === "EADDRINUSE") throw new Error(`Demo port ${port} is already in use`); throw error; }
+  }
+  await mkdir(".wrangler", { recursive: true });
+  scratch = check ? await mkdtemp(".wrangler/demo-check-") : ".wrangler/demo";
+  await mkdir(scratch, { recursive: true });
+  if (check) { childEnv.HOME = resolve(scratch); childEnv.XDG_CONFIG_HOME = resolve(scratch, "config"); }
+  const fakePath = join(scratch, "fake-server.mjs"), envPath = join(scratch, "demo.env");
+  await build({ entryPoints: ["scripts/fake-server.ts"], bundle: true, platform: "node", format: "esm", packages: "external", outfile: fakePath });
+  await writeFile(envPath, Object.entries(vars).map(([key, value]) => `${key}=${value}`).join("\n") + "\n", { mode: 0o600 });
+  start(process.execPath, [fakePath], { ...childEnv, POSTIE_FAKE_PORT: "8792" }, true);
+  await waitReady("http://127.0.0.1:8792/__ready");
+  start(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--ip", "127.0.0.1", "--port", "8791", "--persist-to", scratch, "--env-file", envPath], childEnv, true);
+  await waitReady("http://127.0.0.1:8791/__demo/setup", { method: "POST" });
+  console.log("Demo ready at http://127.0.0.1:8791/");
+  if (check) {
+    await runCheck("scripts/health.mjs");
+    await runCheck("scripts/transport-check.mjs");
+    console.log("Demo checks passed");
+  } else {
+    while (!unexpected) await new Promise(resolve => setTimeout(resolve, 250));
+    ensureRunning();
+  }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : "Demo startup failed");
-  stop(1);
-}
+  console.error(error instanceof Error ? error.message : "Demo failed");
+  process.exitCode = interrupted ? 130 : 1;
+} finally { await shutdown(); }

@@ -2,9 +2,8 @@
 // Only /api/setup works before sign-in. Everything else needs an owner session, and any change needs a same-origin request.
 // Access rules are not decided here: switches are stored through the Hub, which enforces them (gate() in hub.ts).
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
-import { z } from "zod";
 import type { Group, ToolDef } from "./tools";
-import { AREA_BY_TOOL_NAME, GROUPS, TOOLS, connectorTools } from "./tools";
+import { AREA_BY_TOOL_NAME, GROUPS, TOOLS, connectorTools, describeOnce } from "./tools";
 import { originAllowed, readSession, withSecurityHeaders } from "./session";
 import { MS_LINK_SCOPES } from "./microsoft-link";
 import { PROVIDERS, SERVICES } from "./providers";
@@ -23,9 +22,7 @@ function connectorSize(tools: ToolDef[]): number | null {
     for (const tool of tools) {
       let size = toolBytes.get(tool);
       if (size === undefined) {
-        const inputSchema = z.toJSONSchema(tool.input, { io: "input", target: "draft-2020-12" });
-        const entry = { name: tool.name, title: tool.title, description: tool.description, inputSchema, annotations: { readOnlyHint: !!tool.readOnly, destructiveHint: !!tool.destructive } };
-        size = new TextEncoder().encode(JSON.stringify(entry)).length;
+        size = new TextEncoder().encode(JSON.stringify(describeOnce(tool))).length;
         toolBytes.set(tool, size);
       }
       bytes += size;

@@ -2,6 +2,7 @@ import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
+  define: { POSTIE_TRACE_STEPS: JSON.stringify(process.env.npm_lifecycle_event === "test:e2e") },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },

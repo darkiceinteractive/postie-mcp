@@ -215,6 +215,7 @@ export const msFake = {
   codes: {} as Record<string, { id: string; email: string; scope: string; refresh?: string; mailNull?: boolean; tid?: string }>,
   users: {} as Record<string, { id: string; mail: string | null; userPrincipalName: string }>,
   mailboxes: {} as Record<string, FakeMsg[]>,
+  rules: {} as Record<string, Record<string, unknown>[]>,
   // Calendars and events per mailbox. A mailbox with no calendars set has one default calendar, "cal-main".
   calendars: {} as Record<string, FakeCalendar[]>,
   calendarPageSize: Infinity,
@@ -266,6 +267,7 @@ export const msFake = {
     this.codes = {};
     this.users = {};
     this.mailboxes = {};
+    this.rules = {};
     this.calendars = {};
     this.calendarPageSize = Infinity;
     this.events = {};
@@ -849,8 +851,13 @@ const handlers = [
       return HttpResponse.json({ value: msFake.categories.map((displayName, i) => ({ id: `cat-${i}`, displayName, color: "preset0" })) });
     }
     if (path === "mailFolders/inbox/messageRules") {
-      if (request.method === "POST") return HttpResponse.json({ id: "rule-1", ...body }, { status: 201 });
-      return HttpResponse.json({ value: [] });
+      const rules = (msFake.rules[mailbox] ??= []);
+      if (request.method === "POST") {
+        const rule = { id: `rule-${rules.length + 1}`, ...body };
+        rules.push(rule);
+        return HttpResponse.json(rule, { status: 201 });
+      }
+      return HttpResponse.json({ value: rules });
     }
     const calendar = calendarRoute(request as unknown as Request, url, path, mailbox, body);
     if (calendar) return calendar;

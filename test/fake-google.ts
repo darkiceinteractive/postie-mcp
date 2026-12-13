@@ -248,7 +248,7 @@ export const fake = {
   invalidGrant: new Set<string>(),
   gmailDown: new Set<string>(),
   mailboxes: {} as Record<string, ReturnType<typeof gmailMessage>[][]>,
-  codes: {} as Record<string, { sub: string; email: string; scope: string; refresh?: string; emailVerified?: boolean }>,
+  codes: {} as Record<string, { sub: string; email: string; scope: string; refresh?: string; emailVerified?: boolean; hd?: string }>,
   // kind "token" marks a refresh-token request to the OAuth endpoint; everything else is a Gmail call.
   // kind "people" marks a People API call (path starts with the part after /v1/).
   calls: [] as { method: string; path: string; body: unknown; auth: string; kind: "gmail" | "token" | "people" | "calendar" | "drive" | "tasks" }[],
@@ -429,7 +429,7 @@ const handlers = [
       expires_in: 3600,
       refresh_token: c.refresh,
       scope: c.scope,
-      id_token: idToken({ sub: c.sub, email: c.email, email_verified: c.emailVerified ?? true }),
+      id_token: idToken({ sub: c.sub, email: c.email, email_verified: c.emailVerified ?? true, hd: c.hd }),
     });
   }),
   http.post("https://oauth.test/revoke", async ({ request }) => {

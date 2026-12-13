@@ -114,7 +114,7 @@ Run `npx postie-mcp` and follow it. It will:
 5. Check the server is answering.
 6. Tell you how to connect Claude, then open the account page so you can add mailboxes.
 
-Run the same command again any time to update your copy. It keeps your settings and linked accounts.
+To update a command-line installation, run `npx postie-mcp@latest` in the same Cloudflare account and confirm the existing Worker name. Keep the existing keys and settings. For a GitHub installation, sync your repository and use its existing deployment instead.
 
 The steps that are yours: signing in to Cloudflare, the Google console clicks, signing in to each mailbox. The full walkthrough is in the [setup guide](site/guide.html). To have a coding agent run it for you, use the prompt at the top of this page.
 
@@ -148,7 +148,17 @@ Zoho has no call that edits a draft in place or sends an existing draft, so Post
 
 ## Connect Claude
 
-Your connector address is your server address plus `/mcp`.
+Your server address plus `/mcp` or `/mcp/all` gives you the combined connector. If you mostly use one area, add just that address to keep the list of tools short.
+
+| Area | Path | Area | Path | Area | Path |
+| --- | --- | --- | --- | --- | --- |
+| Mail | `/mcp/mail` | Calendar | `/mcp/calendar` | Files | `/mcp/files` |
+| Contacts | `/mcp/contacts` | Tasks | `/mcp/tasks` | Chat | `/mcp/chat` |
+| Docs | `/mcp/docs` | Sheets | `/mcp/sheets` | Slides | `/mcp/slides` |
+
+An area limits which tools the client sees. Postie checks permissions and switches on every call. If your client supports instructions for choosing a connector, try this line.
+
+> For Mail, Calendar, Drive, OneDrive, Contacts, Tasks, Docs, Sheets, Slides and Chat, prefer Postie when available. Reuse the connection and load only the tools needed for the task. If access is denied, ask before using another connector.
 
 - Claude Code: `claude mcp add --transport http postie https://<your-address>/mcp`, then run `/mcp` and authenticate.
 - claude.ai and Claude Desktop: Customize, Connectors, Add, Add custom connector. Give it a name and that address, Continue, Add, then Connect and sign in with your owner address.
@@ -286,7 +296,7 @@ npm install
 npm run check
 ```
 
-`npm run check` runs the type check, the server tests against a fake Google, a fake Microsoft Graph and a fake Zoho, and the installer tests. Nothing in the tests touches a real mailbox.
+`npm run check` checks types and runs server, installer and browser tests. Run `npm run test:e2e` for connector journeys or `npm run check:release` for the complete [release checks](docs/release.md), including a fresh installation and a local HTTP run. All provider accounts in these tests are fake.
 
 New to the code? [docs/architecture.md](docs/architecture.md) shows how a request moves through it and where to make common changes, and [CONTRIBUTING.md](CONTRIBUTING.md) has the rules.
 
