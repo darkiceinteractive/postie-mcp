@@ -2,8 +2,19 @@ import { reset, abortAllDurableObjects, runInDurableObject } from "cloudflare:te
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CLIENT_ID, OWNER, fake, installFake } from "./fake-google";
+import { ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, zohoFake } from "./fake-zoho";
+import { ZOHO_BASE_SCOPES } from "../src/zoho";
 import { seed, stub } from "./helpers";
-import { SCOPES } from "../src/tools";
+import { SCOPES, TOOLS, connectorTools } from "../src/tools";
+import { CALENDAR_SCOPES } from "../src/calendar-tools";
+import { FILE_SCOPES } from "../src/files-tools";
+import { CONTACT_SCOPES } from "../src/contacts-tools";
+import { TASK_SCOPES } from "../src/tasks-tools";
+import { DOCS_SCOPES } from "../src/docs-tools";
+import { CHAT_SCOPES } from "../src/chat-tools";
+import { encodeCursor } from "../src/events";
+import { MCP_BODY_LIMIT, mcpResponse, prepareMcp } from "../src/mcp-transport";
+import { AREAS } from "../src/areas";
 import type { Env } from "../src/env";
 import { resolveEnv } from "../src/setup";
 
@@ -45,7 +56,7 @@ async function uiLogin(email: string, code = "code-ui") {
 
 const b64u = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-async function mcpSignIn(email: string, clientName = "Test client") {
+async function mcpSignIn(email: string, clientName = "Test client", resourcePath = "/mcp") {
   const reg = await send("/oauth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -54,7 +65,7 @@ async function mcpSignIn(email: string, clientName = "Test client") {
   const client = (await reg.json()) as { client_id: string };
   const verifier = "v".repeat(60);
   const challenge = b64u(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-  const q = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: "https://client.test/cb", scope: "mcp", state: "st1", code_challenge: challenge, code_challenge_method: "S256", resource: `${ORIGIN}/mcp` });
+  const q = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: "https://client.test/cb", scope: "mcp", state: "st1", code_challenge: challenge, code_challenge_method: "S256", resource: `${ORIGIN}${resourcePath}` });
   const jar = new Jar();
   const consent = await go(jar, `/authorize?${q}`);
   const html = await consent.text();
@@ -66,19 +77,20 @@ async function mcpSignIn(email: string, clientName = "Test client") {
   return { consent, html, approve, google, cb, jar, client, verifier };
 }
 
-async function bearer(email = OWNER) {
-  const s = await mcpSignIn(email);
+async function bearer(email = OWNER, resourcePath = "/mcp") {
+  const s = await mcpSignIn(email, "Test client", resourcePath);
   const back = new URL(s.cb.headers.get("location")!);
   const tok = await send("/oauth/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "authorization_code", code: back.searchParams.get("code")!, redirect_uri: "https://client.test/cb", client_id: s.client.client_id, code_verifier: s.verifier, resource: `${ORIGIN}/mcp` }),
+    body: new URLSearchParams({ grant_type: "authorization_code", code: back.searchParams.get("code")!, redirect_uri: "https://client.test/cb", client_id: s.client.client_id, code_verifier: s.verifier, resource: `${ORIGIN}${resourcePath}` }),
   });
+  expect(tok.status).toBe(200);
   return ((await tok.json()) as { access_token: string }).access_token;
 }
 
-async function rpc(token: string, method: string, params: object = {}) {
-  const res = await send("/mcp", {
+async function rpc(token: string, method: string, params: object = {}, path = "/mcp") {
+  const res = await send(path, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
@@ -91,11 +103,254 @@ async function rpc(token: string, method: string, params: object = {}) {
 beforeAll(installFake);
 beforeEach(async () => {
   fake.reset();
+  zohoFake.reset();
   await reset();
   await abortAllDurableObjects();
 });
 
 describe("MCP endpoint and sign-in", () => {
+  it("runs the Zoho read tools on their own connectors and denies calls on another area", async () => {
+    const token = await bearer();
+    const hub = stub();
+    await hub.saveZohoClient(ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET);
+    const scopes = [...new Set([...ZOHO_BASE_SCOPES, ...AREAS.flatMap(area => area.scopes.zoho)])];
+    zohoFake.codes["example"] = { zuid: 123, email: "example@example.test", scope: scopes.join(" ") };
+    const linked = await hub.linkZoho("example", `${ORIGIN}/zoho/callback`, scopes, "au");
+    if ("error" in linked) throw new Error(linked.error);
+    const checks = [
+      ["calendar", "list_calendars", {}, "calendars"],
+      ["calendar", "list_events", { start: "2026-12-13T00:00:00Z", end: "2026-12-14T00:00:00Z" }, "events"],
+      ["calendar", "get_event", { event_id: "event1" }, "event"],
+      ["contacts", "search_contacts", { query: "Sam" }, "contacts"],
+      ["contacts", "get_contact", { contact_id: "123" }, "contact"],
+      ["contacts", "list_contact_groups", {}, "groups"],
+      ["tasks", "list_tasks", {}, "tasks"],
+      ["tasks", "get_task", { task_id: "123", list_id: "456" }, "task"],
+      ["files", "list_folder", {}, "files"],
+      ["files", "get_file", { file_id: "doc" }, "file"],
+    ] as const;
+    for (const [area, name, args, key] of checks) {
+      const input = { name, arguments: { account: linked.account.alias, ...args } };
+      const { body } = await rpc(token, "tools/call", input, `/mcp/${area}`);
+      expect(body.result?.isError, name).toBe(false);
+      const data = JSON.parse(body.result.content[0].text);
+      expect(data.account).toBe(linked.account.alias);
+      expect(data[key], name).toBeDefined();
+      const before = zohoFake.serviceCalls.length + zohoFake.calls.length;
+      const refused = await rpc(token, "tools/call", input, "/mcp/mail");
+      expect(refused.body.error ?? refused.body.result?.isError, name).toBeTruthy();
+      await hub.setSwitch(linked.account.sub, { tool: name }, false);
+      const off = await rpc(token, "tools/call", input, "/mcp/all");
+      expect(off.body.result?.isError, name).toBe(true);
+      expect(off.body.result.content[0].text).toContain(`${name} checkbox is unticked`);
+      expect(zohoFake.serviceCalls.length + zohoFake.calls.length).toBe(before);
+      await hub.setSwitch(linked.account.sub, { tool: name }, true);
+    }
+  });
+
+  it("allows discovery before linking but never reports an empty all-account search as success", async () => {
+    const token = await bearer();
+    const mail = await rpc(token, "tools/list", {}, "/mcp/mail");
+    expect(mail.body.result.tools.map((t: { name: string }) => t.name)).toContain("send_draft");
+    const refused = await rpc(token, "tools/call", { name: "search", arguments: { account: "all", query: "" } });
+    expect(refused.body.result.isError).toBe(true);
+    expect(refused.body.result.content[0].text).toContain("No accounts are linked");
+  });
+
+  it("checks account lookup switches on a scoped route with the same connection", async () => {
+    const a = await seed("a@example.test");
+    const token = await bearer();
+    const lookup = () => rpc(token, "tools/call", { name: "list_accounts", arguments: {} }, "/mcp/sheets");
+    await stub().setSwitch(a.sub, { tool: "list_accounts" }, false);
+    const refused = (await lookup()).body.result;
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("switched off for every account");
+    await stub().setSwitch(a.sub, { tool: "list_accounts" }, true);
+    expect(JSON.parse((await lookup()).body.result.content[0].text).accounts[0].alias).toBe("a");
+  });
+
+  it.each(["/mcp", "/mcp/all", "/mcp/mail", "/mcp/sheets"])("filters account lookup by each account's own switches on %s", async (path) => {
+    const a = await seed("a@example.test");
+    const b = await seed("b@example.test");
+    const token = await bearer();
+    const lookup = async () => (await rpc(token, "tools/call", { name: "list_accounts", arguments: {} }, path)).body.result;
+    const visible = async () => {
+      const response = await lookup();
+      expect(response.isError).toBe(false);
+      return JSON.parse(response.content[0].text).accounts;
+    };
+    const original = await visible();
+    expect(original).toHaveLength(2);
+    await stub().setSwitch(a.sub, { tool: "list_accounts" }, false);
+    expect(await visible()).toEqual([expect.objectContaining({ alias: "b", isDefault: false })]);
+    await stub().setSwitch(b.sub, { group: "read" }, false);
+    expect((await lookup()).isError).toBe(true);
+    await stub().setSwitch(a.sub, { tool: "list_accounts" }, true);
+    expect(await visible()).toEqual([expect.objectContaining({ alias: "a", isDefault: true })]);
+    await stub().setSwitch(b.sub, { group: "read" }, true);
+    expect(await visible()).toEqual(original);
+  });
+
+  it("discovers the canonical resource and signs in afresh using each connector URL", async () => {
+    await seed("a@example.test");
+    for (const path of ["/mcp", "/mcp/mail", "/mcp/all"]) {
+      const challenge = await send(path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+      expect(challenge.status).toBe(401);
+      const metadata = /resource_metadata="([^"]+)"/.exec(challenge.headers.get("www-authenticate") ?? "")?.[1];
+      expect(metadata).toBe(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`);
+      const doc = await (await send(new URL(metadata!).pathname)).json();
+      expect(doc).toMatchObject({ resource: `${ORIGIN}/mcp`, authorization_servers: [ORIGIN] });
+      const token = await bearer(OWNER, path);
+      expect((await rpc(token, "tools/list", {}, path)).res.status).toBe(200);
+    }
+  });
+
+  it("refuses an unexpected resource without consuming a valid authorization code", async () => {
+    const s = await mcpSignIn(OWNER, "Test client", "/mcp/mail");
+    const challenge = b64u(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s.verifier)));
+    const query = new URLSearchParams({ response_type: "code", client_id: s.client.client_id, redirect_uri: "https://client.test/cb", scope: "mcp", state: "st2", code_challenge: challenge, code_challenge_method: "S256", resource: `${ORIGIN}/mcp/not-an-area` });
+    const auth = await send(`/authorize?${query}`);
+    expect(auth.status).toBe(302);
+    expect(new URL(auth.headers.get("location")!).searchParams.get("error")).toBe("invalid_target");
+    const code = new URL(s.cb.headers.get("location")!).searchParams.get("code")!;
+    const form = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: "https://client.test/cb", client_id: s.client.client_id, code_verifier: s.verifier, resource: `${ORIGIN}/mcp/not-an-area` });
+    const bad = await send("/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ error: "invalid_target" });
+    form.set("resource", `${ORIGIN}/mcp/mail`);
+    const good = await send("/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form });
+    expect(good.status).toBe(200);
+    const token = ((await good.json()) as { access_token: string }).access_token;
+    expect((await rpc(token, "tools/list", {}, "/mcp/mail")).res.status).toBe(200);
+  });
+  it("keeps each registered area's real tool list within its byte budget", async () => {
+    const scopes = AREAS.flatMap(area => [...area.scopes.google, ...Object.values(area.services ?? {}).flatMap(service => service.scopes.google)]);
+    const account = await stub().upsertAccount({ sub: "sub-a", email: "a@example.test", refreshToken: "rt-a@example.test", scopes: [...new Set(scopes)], chatEligible: true });
+    for (const group of AREAS.flatMap(area => area.groups)) {
+      if (!group.defaultOn) await stub().setSwitch(account.sub, { group: group.id }, true);
+    }
+    const token = await bearer();
+    const { jar } = await uiLogin(OWNER);
+    const state = await (await go(jar, "/api/state")).json() as any;
+    for (const area of AREAS) {
+      const listed = await rpc(token, "tools/list", {}, `/mcp/${area.id}`);
+      expect(listed.res.status).toBe(200);
+      const tools = listed.body.result.tools as { name: string }[];
+      const bytes = new TextEncoder().encode(JSON.stringify(tools)).length;
+      console.log(`${area.id} tools: ${bytes} bytes, about ${Math.ceil(bytes / 4)} tokens`);
+      expect(bytes).toBeLessThanOrEqual(24000);
+      const card = state.areas.find((entry: any) => entry.id === area.id);
+      expect(card).toMatchObject({ enabled: true, mcpUrl: `${ORIGIN}/mcp/${area.id}`, toolCount: tools.length });
+      expect(card.estimatedTokens).toBeGreaterThan(0);
+      expect(Math.abs(card.estimatedTokens * 4 - bytes)).toBeLessThan(bytes * 0.1);
+      expect(tools.map(t => t.name)).toContain("list_accounts");
+      if (area.scopes.google.length && area.tools.length) expect(tools.some(t => t.name !== "list_accounts")).toBe(true);
+      expect(tools.every((t) => t.name === "list_accounts" || area.tools.some((tool) => tool.name === t.name))).toBe(true);
+    }
+  });
+
+  it("registers only the requested in-area tool on calls and checks switches without provider reads", async () => {
+    const scopes = [...AREAS.find(area => area.id === "mail")!.scopes.google, ...AREAS.find(area => area.id === "sheets")!.scopes.google];
+    const account = await stub().upsertAccount({ sub: "sub-a", email: "a@example.test", refreshToken: "rt-a@example.test", scopes });
+    for (const group of AREAS.find(area => area.id === "sheets")!.groups) await stub().setSwitch(account.sub, { group: group.id }, true);
+    const token = await bearer();
+    const before = fake.calls.length;
+    const sheets = await rpc(token, "tools/list", {}, "/mcp/sheets");
+    expect(sheets.body.result.tools.map((t: any) => t.name)).toContain("get_workbook");
+    expect(connectorTools("sheets", "search")).toEqual([]);
+    expect(connectorTools("mail", "get_workbook")).toEqual([]);
+    expect(connectorTools("all", "get_workbook").map(t => t.name)).toEqual(["get_workbook"]);
+    await stub().setSwitch(account.sub, { tool: "get_workbook" }, false);
+    expect(connectorTools("sheets", "get_workbook").map(t => t.name)).toEqual(["get_workbook"]);
+    expect(await stub().listEnabledTools()).not.toContain("get_workbook");
+    const denied = await rpc(token, "tools/call", { name: "get_workbook", arguments: { account: "a", workbook_id: "demo" } }, "/mcp/sheets");
+    expect(denied.body.error ?? denied.body.result?.isError).toBeTruthy();
+    expect(fake.calls).toHaveLength(before);
+  });
+
+  it("handles long poll cursors and rejects malformed events before dispatch", async () => {
+    await seed("a@example.test");
+    const token = await bearer();
+    const cursor = encodeCursor({ v: 1, n: "email.received", a: { "sub-a": { w: Date.now(), s: Array.from({ length: 400 }, (_, i) => i + "m".repeat(160)) } } });
+    expect(cursor.length).toBeGreaterThan(65536);
+    const poll = await rpc(token, "events/poll", { name: "email.received", arguments: {}, cursor });
+    expect(poll.body.result).toMatchObject({ resultType: "complete", events: [] });
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" };
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "events/subscribe", params: { name: "email.received" } });
+    const before = fake.calls.length;
+    expect((await send("/mcp", { method: "POST", headers: { ...headers, origin: "https://other.example" }, body })).status).toBe(403);
+    expect((await send("/mcp", { method: "POST", headers, body: JSON.stringify({ method: "events/subscribe", params: {} }) })).status).toBe(400);
+    expect((await send("/mcp", { method: "POST", headers: { ...headers, "mcp-method": "tools/list" }, body })).status).toBe(400);
+    const call = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search", arguments: { query: "test" } } });
+    expect((await send("/mcp", { method: "POST", headers: { ...headers, "mcp-name": "get_workbook" }, body: call })).status).toBe(400);
+    expect(fake.calls).toHaveLength(before);
+  });
+
+  it("caps streamed MCP bytes without relying on Content-Length", async () => {
+    for (const length of [undefined, "1"]) {
+      let cancelled = false;
+      let chunks = 0;
+      const chunk = new Uint8Array(65536);
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (chunks++ > MCP_BODY_LIMIT / chunk.length + 3) throw new Error("Overread");
+          controller.enqueue(chunk);
+        },
+        cancel() { cancelled = true; },
+      });
+      const headers = new Headers({ "content-type": "application/json" });
+      if (length) headers.set("content-length", length);
+      const result = await prepareMcp(new Request(ORIGIN + "/mcp", { method: "POST", headers, body }));
+      expect(result).toBeInstanceOf(Response);
+      expect((result as Response).status).toBe(413);
+      expect(cancelled).toBe(true);
+    }
+  });
+
+  it("compresses only negotiated, finite discovery and leaves tool streams readable", async () => {
+    const content = "event: message\\ndata: " + JSON.stringify({ data: "mail".repeat(2048) }) + "\\n\\n";
+    for (const [encoding, discover, compressed] of [["gzip", true, true], ["br, gzip;q=0.8", true, true], ["gzip;q=0, *", true, false], ["identity", true, false], ["gzip", false, false]] as const) {
+      const req = new Request(ORIGIN + "/mcp", { headers: { "accept-encoding": encoding } });
+      const original = new Response(content, { headers: { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform" } });
+      const response = mcpResponse(req, original, discover);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      expect(response.headers.get("content-encoding")).toBe(compressed ? "gzip" : null);
+      if (discover) expect(response.headers.get("vary")).toContain("Accept-Encoding");
+      const stream = compressed ? response.body!.pipeThrough(new DecompressionStream("gzip")) : response.body;
+      expect(await new Response(stream).text()).toBe(content);
+    }
+  });
+
+  it("refuses mail tools and events on another area's connector", async () => {
+    await seed("a@example.test");
+    const token = await bearer();
+    const path = "/mcp/calendar";
+    const result = await rpc(token, "tools/list", {}, path);
+    const names = result.body.result.tools.map((t: { name: string }) => t.name);
+    expect(names).toContain("list_accounts");
+    expect(names).toContain("list_calendars");
+    expect(names).not.toContain("search");
+    const before = fake.calls.length;
+    const denied = await rpc(token, "tools/call", { name: "search", arguments: { account: "a", query: "example" } }, path);
+    expect(denied.body.error ?? denied.body.result?.isError).toBeTruthy();
+    expect((await rpc(token, "events/list", {}, path)).body.error.code).toBe(-32601);
+    expect(fake.calls.length).toBe(before);
+  });
+
+  it("protects each connector and uses one token for the existing, mail and all routes", async () => {
+    await seed("a@example.test");
+    for (const path of ["/mcp/mail", "/mcp/all"]) expect((await send(path, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })).status).toBe(401);
+    const token = await bearer();
+    const original = await rpc(token, "tools/list");
+    const mail = await rpc(token, "tools/list", {}, "/mcp/mail");
+    const all = await rpc(token, "tools/list", {}, "/mcp/all");
+    expect(mail.res.status).toBe(200);
+    expect(all.res.status).toBe(200);
+    expect(all.body.result.tools).toEqual(original.body.result.tools);
+    expect(mail.body.result.tools.map((tool: { name: string }) => tool.name)).toContain("list_accounts");
+    expect((await rpc(token, "events/list", {}, "/mcp/mail")).body.result.events).toEqual(expect.any(Array));
+    expect((await send("/mcp/not-an-area", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: "{}" })).status).toBe(404);
+  });
   it("answers an unauthenticated /mcp with 401 and a resource_metadata challenge", async () => {
     const res = await send("/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
     expect(res.status).toBe(401);
@@ -265,24 +520,63 @@ describe("MCP endpoint and sign-in", () => {
     await seed("a@example.test");
     const token = await bearer();
     const r = await rpc(token, "tools/call", { name: "send_draft", arguments: { account: "a", draft_id: "d1" } });
-    expect(JSON.stringify(r.body)).toMatch(/Tool send_draft not found/);
+    expect(r.body.result.isError).toBe(true);
+    const text = r.body.result.content[0].text;
+    expect(text).toContain("Refused for a: send_draft is switched off for this account (the Send switch is off)");
+    expect(text).toContain(`${ORIGIN}/`);
     expect(fake.calls.some((c) => c.path === "drafts/send")).toBe(false);
     expect(fake.calls.filter((c) => c.kind === "gmail")).toHaveLength(0);
   });
 
-  it("lists only switched-on tools in tools/list, and calls go through the Durable Object", async () => {
+  it.each(["/mcp", "/mcp/all", "/mcp/mail"])("applies account switches without rediscovery on %s", async (path) => {
+    const a = await seed("a@example.test");
+    await seed("b@example.test");
+    const token = await bearer();
+    const { jar } = await uiLogin(OWNER);
+    const flip = (body: object) => go(jar, `/api/accounts/${a.sub}/switch`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN }, body: JSON.stringify(body) });
+    const names = async () => (await rpc(token, "tools/list", {}, path)).body.result.tools.map((t: { name: string }) => t.name);
+    const sendDraft = (account: string) => rpc(token, "tools/call", { name: "send_draft", arguments: { account, draft_id: "d1" } }, path);
+    const before = await names();
+    expect(before).toContain("send_draft");
+    expect((await sendDraft("a")).body.result.isError).toBe(true);
+    expect((await flip({ group: "send", on: true })).status).toBe(200);
+    const sent = await sendDraft("a");
+    expect(JSON.parse(sent.body.result.content[0].text)).toMatchObject({ account: "a", sent: true });
+    expect((await sendDraft("b")).body.result.isError).toBe(true);
+    expect((await flip({ tool: "send_draft", on: false })).status).toBe(200);
+    const off = await sendDraft("a");
+    expect(off.body.result.isError).toBe(true);
+    expect(off.body.result.content[0].text).toContain("send_draft checkbox is unticked");
+    expect(fake.calls.filter(c => c.path === "drafts/send")).toHaveLength(1);
+    expect(await names()).toEqual(before);
+  });
+
+  it("refuses all-account reads when no account is eligible, including polling", async () => {
+    const token = await bearer();
+    const a = await seed("a@example.test");
+    await stub().setSwitch(a.sub, { group: "read" }, false);
+    const before = fake.calls.length;
+    for (const name of ["search", "check_new_mail"]) {
+      const args = name === "search" ? { account: "all", query: "mail" } : { account: "all" };
+      const response = (await rpc(token, "tools/call", { name, arguments: args })).body.result;
+      expect(response.isError).toBe(true);
+      expect(response.content[0].text).toContain(`a: ${name} is switched off`);
+      expect(response.content[0].text).toContain(`${ORIGIN}/`);
+    }
+    expect(fake.calls).toHaveLength(before);
+  });
+
+  it("lists the same definitions regardless of permissions and checks calls in the Hub", async () => {
     const a = await seed("a@example.test");
     const token = await bearer();
     let names = ((await rpc(token, "tools/list")).body.result.tools as { name: string }[]).map((t) => t.name);
     expect(names).toContain("search");
     expect(names).toContain("create_draft");
-    expect(names).not.toContain("send_draft");
-    expect(names).not.toContain("list_filters");
+    expect(names).toEqual(TOOLS.map(t => t.name));
 
     await stub().setSwitch(a.sub, { group: "draft" }, false);
     names = ((await rpc(token, "tools/list")).body.result.tools as { name: string }[]).map((t) => t.name);
-    expect(names).not.toContain("create_draft");
-    expect(names).not.toContain("reply_draft");
+    expect(names).toEqual(TOOLS.map(t => t.name));
 
     const listed = await rpc(token, "tools/call", { name: "list_accounts", arguments: {} });
     expect(JSON.parse(listed.body.result.content[0].text).accounts[0].alias).toBe("a");
@@ -379,6 +673,18 @@ describe("account UI", () => {
     const dupe = await seed("b@example.test");
     const clash = await go(jar, `/api/accounts/${dupe.sub}/alias`, { method: "POST", headers: { ...headers, origin: ORIGIN }, body });
     expect(clash.status).toBe(400);
+  });
+
+  it("rejects ambiguous, malformed or unbounded switch requests before changing permissions", async () => {
+    const account = await seed("a@example.test");
+    const { jar } = await uiLogin(OWNER);
+    const headers = { "content-type": "application/json", origin: ORIGIN };
+    const before = await stub().accountState();
+    for (const body of ["null", "{", "[]", '{"group":"read"}', '{"tool":"search","on":"false"}', '{"tool":"search","group":"read","on":false}', JSON.stringify({ group: "read", on: false, extra: "x".repeat(65536) })]) {
+      const response = await go(jar, `/api/accounts/${account.sub}/switch`, { method: "POST", headers, body });
+      expect(response.status).toBe(body.length > 65536 ? 413 : 400);
+    }
+    expect(await stub().accountState()).toEqual(before);
   });
 
   it("changes switches and the default through the API", async () => {
@@ -592,6 +898,118 @@ describe("Google account linking", () => {
   });
 });
 
+describe("services on Google accounts", () => {
+  const BASE_GRANT = ["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose];
+  const startScopes = async (jar: Jar, query: string) => {
+    const g = new URL((await go(jar, `/google/start${query}`)).headers.get("location")!);
+    return { g, scopes: g.searchParams.get("scope")!.split(" ") };
+  };
+  const finish = (jar: Jar, g: URL, code: string) => go(jar, `/google/callback?code=${code}&state=${encodeURIComponent(g.searchParams.get("state")!)}`);
+
+  it("asks for a service's scopes from services=, still accepts settings=1, and ignores unknown ids", async () => {
+    const { jar } = await uiLogin(OWNER);
+    const plain = (await startScopes(jar, "")).scopes;
+    expect(plain).not.toContain(SCOPES.settings);
+    expect((await startScopes(jar, "?services=settings")).scopes).toEqual([...plain, SCOPES.settings]);
+    expect((await startScopes(jar, "?settings=1")).scopes).toEqual([...plain, SCOPES.settings]);
+    expect((await startScopes(jar, "?services=nope,settings,toString")).scopes).toEqual([...plain, SCOPES.settings]);
+    expect((await startScopes(jar, "?services=nope,__proto__")).scopes).toEqual(plain);
+    expect(plain).not.toContain(FILE_SCOPES.google.write);
+    expect((await startScopes(jar, "?services=files")).scopes).toEqual([...plain, FILE_SCOPES.google.write]);
+    expect((await startScopes(jar, "?services=settings,files")).scopes).toEqual([...plain, SCOPES.settings, FILE_SCOPES.google.write]);
+  });
+
+  it("adds both Google Contacts grants without dropping prior services", async () => {
+    const held = [...BASE_GRANT, CALENDAR_SCOPES.read];
+    const acct = await seed("work@example.test", { sub: "g-111", scopes: held });
+    const { jar } = await uiLogin(OWNER);
+    const { g, scopes } = await startScopes(jar, "?account=g-111&services=contacts");
+    const expected = [...held, CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other];
+    expect(scopes).toEqual(expect.arrayContaining(expected));
+    fake.codes["contacts"] = { sub: acct.sub, email: acct.email, scope: expected.join(" "), refresh: "rt-work@example.test" };
+    expect((await finish(jar, g, "contacts")).headers.get("location")).toBe("/?linked=work");
+    expect((await stub().listAccounts())[0]).toMatchObject({ scopes: expect.arrayContaining(expected), services: { contacts: true } });
+  });
+
+  it("with account= asks for every scope the account holds plus the service, and keeps its alias and switches", async () => {
+    const held = [...BASE_GRANT, "https://www.googleapis.com/auth/userinfo.profile"];
+    const acct = await seed("work@example.test", { sub: "g-111", scopes: held });
+    expect(acct.services.settings).toBe(false);
+    expect(acct.services.calendar).toBe(false);
+    expect(acct.services.files).toBe(false);
+    expect(acct.services.contacts).toBe(false);
+    expect(acct.services.tasks).toBe(false);
+    await stub().setAlias(acct.sub, "office");
+    await stub().setSwitch(acct.sub, { group: "send" }, true);
+    const { jar } = await uiLogin(OWNER);
+
+    const { g, scopes } = await startScopes(jar, "?account=g-111&services=settings&hint=other@example.test");
+    expect(scopes).toEqual(expect.arrayContaining([...held, SCOPES.settings]));
+    expect(new Set(scopes).size).toBe(scopes.length);
+    expect(g.searchParams.get("login_hint")).toBe("work@example.test");
+    expect(g.searchParams.get("include_granted_scopes")).toBe("true");
+
+    fake.codes["s1"] = { sub: "g-111", email: "work@example.test", scope: [...held, SCOPES.settings].join(" "), refresh: "rt-work2@example.test" };
+    expect((await finish(jar, g, "s1")).headers.get("location")).toBe("/?linked=office");
+    const [after] = await stub().listAccounts();
+    expect(after).toMatchObject({ sub: "g-111", alias: "office", status: "ok", services: { settings: true } });
+    expect(after.scopes).toEqual(expect.arrayContaining([...held, SCOPES.settings]));
+    expect(after.groups.send).toBe(true);
+  });
+
+  it("refuses a callback for a different account than account= named, and stores nothing", async () => {
+    await seed("work@example.test", { sub: "g-111", scopes: BASE_GRANT });
+    const { jar } = await uiLogin(OWNER);
+    const { g } = await startScopes(jar, "?account=g-111&services=settings");
+    fake.codes["s2"] = { sub: "g-999", email: "other@example.test", scope: [...BASE_GRANT, SCOPES.settings].join(" "), refresh: "rt-other@example.test" };
+    expect((await finish(jar, g, "s2")).headers.get("location")).toBe("/?link_error=wrong_account");
+    const accounts = await stub().listAccounts();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({ sub: "g-111", scopes: BASE_GRANT, services: { settings: false } });
+    expect(fake.revoked).toEqual([]);
+  });
+
+  it("refuses account= naming no Google account", async () => {
+    await stub().upsertAccount({ sub: "ms:id-x", email: "x@contoso.test", refreshToken: "msrt-x", scopes: [], provider: "microsoft" });
+    const { jar } = await uiLogin(OWNER);
+    for (const sub of ["nope", "ms:id-x"]) {
+      const res = await go(jar, `/google/start?account=${encodeURIComponent(sub)}`);
+      expect(res.headers.get("location")).toBe("/?link_error=account_not_found");
+    }
+  });
+
+  it("lists the services in /api/state and shows which each account has granted", async () => {
+    await seed("a@example.test", { scopes: BASE_GRANT });
+    await seed("b@example.test", { scopes: [...BASE_GRANT, SCOPES.settings] });
+    const { jar } = await uiLogin(OWNER);
+    const state = (await (await go(jar, "/api/state")).json()) as any;
+    expect(state.services.find((s: any) => s.id === "settings")).toEqual({ id: "settings", areaId: "mail", label: "Mail settings", description: expect.any(String), providers: ["google", "microsoft"] });
+    expect(state.areas.find((area: any) => area.id === "mail")).toMatchObject({ label: "Mail", providers: ["google", "microsoft", "zoho"] });
+    expect(state.areas.find((area: any) => area.id === "mail").mcpUrl).toBe(`${ORIGIN}/mcp/mail`);
+    expect(state.accounts.find((x: any) => x.alias === "a").areas).toContainEqual({ id: "mail", state: "on" });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.settings).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.settings).toBe(true);
+    expect(state.services.find((s: any) => s.id === "calendar")).toEqual({ id: "calendar", areaId: "calendar", label: "Calendar", description: expect.any(String), providers: ["google", "microsoft", "zoho"] });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.calendar).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.calendar).toBe(false);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events]));
+    expect(state.services.find((s: any) => s.id === "files")).toEqual({ id: "files", areaId: "files", label: "Files", description: expect.any(String), providers: ["google", "microsoft", "zoho"] });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.files).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.files).toBe(false);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toContain(FILE_SCOPES.google.write);
+    expect(state.services.find((s: any) => s.id === "contacts")).toEqual({ id: "contacts", areaId: "contacts", label: "Contacts", description: expect.any(String), providers: ["google", "microsoft", "zoho"] });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.contacts).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.contacts).toBe(false);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other, TASK_SCOPES.google.write]));
+    expect(state.services.find((s: any) => s.id === "tasks")).toEqual({ id: "tasks", areaId: "tasks", label: "Tasks", description: expect.any(String), providers: ["google", "microsoft", "zoho"] });
+    expect(state.accounts.find((x: any) => x.alias === "a").services.tasks).toBe(false);
+    expect(state.accounts.find((x: any) => x.alias === "b").services.tasks).toBe(false);
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, DOCS_SCOPES.read, DOCS_SCOPES.edit, DOCS_SCOPES.export]));
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, "https://www.googleapis.com/auth/presentations.readonly", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/presentations"]));
+    expect(((await (await send("/api/setup")).json()) as any).scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, ...Object.values(CHAT_SCOPES)]));
+  });
+});
+
 describe("transport", () => {
   it("sends HSTS with pages and API answers", async () => {
     for (const path of ["/", "/api/setup"]) {
@@ -657,7 +1075,10 @@ describe("first-run setup with SETUP_CODE", () => {
     expect(s).toMatchObject({ origin: ORIGIN, homeUrl: ORIGIN, privacyUrl: `${ORIGIN}/privacy`, authorizedDomain: "example.com" });
     expect(s.redirectUris).toEqual([`${ORIGIN}/login/callback`, `${ORIGIN}/google/callback`]);
     expect(s.scopes.required).toEqual(["openid", "email", SCOPES.read, SCOPES.modify, SCOPES.compose]);
-    expect(s.scopes.optional).toEqual([SCOPES.settings]);
+    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events, FILE_SCOPES.google.write, CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other, TASK_SCOPES.google.write]));
+    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, DOCS_SCOPES.read, DOCS_SCOPES.edit, DOCS_SCOPES.export]));
+    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, "https://www.googleapis.com/auth/presentations.readonly", "https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/presentations"]));
+    expect(s.scopes.optional).toEqual(expect.arrayContaining([SCOPES.settings, ...Object.values(CHAT_SCOPES)]));
     expect(s.setupCodeTooShort).toBeUndefined();
     expect(JSON.stringify(s)).not.toContain(CODE);
   });

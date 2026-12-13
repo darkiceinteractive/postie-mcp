@@ -20,13 +20,14 @@ const COMMAND_FLAGS = {
   deploy: ["yes"],
   "google-steps": ["url"],
   "microsoft-steps": ["url"],
+  "zoho-steps": ["url"],
   secrets: ["stdin", "rotate-token-key"],
   verify: ["url"],
   doctor: ["url"],
   connect: ["url"],
 };
 // Commands that take --url. Only verify and doctor contact the server; the others print text for that address.
-const URL_REQUIRED = new Set(["google-steps", "microsoft-steps", "verify", "doctor", "connect"]);
+const URL_REQUIRED = new Set(["google-steps", "microsoft-steps", "zoho-steps", "verify", "doctor", "connect"]);
 const OPTIONS = {
   name: { type: "string" },
   help: { type: "boolean", short: "h" },
@@ -39,7 +40,7 @@ const OPTIONS = {
 
 /** The --help text. `bin` is the package name. */
 export function helpText(bin) {
-  return `${bin}: set up your own Gmail and Microsoft mail MCP server on Cloudflare Workers
+  return `${bin}: set up your own Gmail, Microsoft and Zoho mail MCP server on Cloudflare Workers
 
 Usage:
   ${bin} [setup]              guided setup (deploy, Google sign-in, secrets, verify, connect)
@@ -51,6 +52,7 @@ Commands:
   deploy [--yes]              show the plan; with --yes run wrangler deploy
   google-steps --url URL      Google Cloud console steps and exact values for URL
   microsoft-steps --url URL   Microsoft Entra steps and exact values for URL (optional, for Microsoft mailboxes)
+  zoho-steps --url URL        Zoho API console steps and exact values for URL (optional, for Zoho mailboxes)
   secrets [--stdin] [--rotate-token-key]
                               set secrets; values from GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
                               OWNER_EMAILS (and optional TOKEN_KEY) in the environment, or a JSON object on stdin

@@ -15,7 +15,7 @@ Uses the Postie connector's tools. If they aren't available, tell the user to co
 4. Propose a plan as a table: sender, count, suggested action. Actions:
    - **Archive** existing threads (`archive`).
    - **Label** them (`create_label` if needed, then `modify_labels`).
-   - **Filter** future mail (`create_filter` with `from` set to the sender's full email address, `add_label` and `archive: true`). Only when the account has the Settings permission. On Microsoft accounts this makes an inbox rule.
+   - **Filter** future mail (`create_filter` with `from` set to the sender's full email address, `add_label` and `archive: true`). Only when the account has the Settings permission. On Microsoft accounts this makes an inbox rule. Zoho accounts have no filter tools, so for them offer archive or label for the mail already there and say that future mail needs a rule made in Zoho Mail.
    - **Leave it.**
    Receipts and anything from a person default to Leave it.
 5. Do nothing until the user approves the plan, or changes it. Then carry it out and report what was done, per sender.

@@ -2,15 +2,39 @@
 // Only /api/setup works before sign-in. Everything else needs an owner session, and any change needs a same-origin request.
 // Access rules are not decided here: switches are stored through the Hub, which enforces them (gate() in hub.ts).
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
-import type { Group } from "./tools";
-import { GROUPS, TOOLS } from "./tools";
+import { z } from "zod";
+import type { Group, ToolDef } from "./tools";
+import { AREA_BY_TOOL_NAME, GROUPS, TOOLS, connectorTools } from "./tools";
 import { originAllowed, readSession, withSecurityHeaders } from "./session";
 import { MS_LINK_SCOPES } from "./microsoft-link";
+import { PROVIDERS, SERVICES } from "./providers";
+import { AREAS, areaState } from "./areas";
+import { ZOHO_LINK_SCOPES } from "./zoho-link";
 import { readCapped } from "./events";
 import { SETUP_SCOPES, forgetWorkerConfig, registrableDomain, setupCodeUsable, setupState } from "./setup";
 
 /** Largest setup POST body read, in bytes. The page sends far less. */
 const SETUP_BODY_MAX = 8192;
+const toolBytes = new WeakMap<ToolDef, number>();
+
+function connectorSize(tools: ToolDef[]): number | null {
+  try {
+    let bytes = new TextEncoder().encode('{"tools":[]}').length + Math.max(0, tools.length - 1);
+    for (const tool of tools) {
+      let size = toolBytes.get(tool);
+      if (size === undefined) {
+        const inputSchema = z.toJSONSchema(tool.input, { io: "input", target: "draft-2020-12" });
+        const entry = { name: tool.name, title: tool.title, description: tool.description, inputSchema, annotations: { readOnlyHint: !!tool.readOnly, destructiveHint: !!tool.destructive } };
+        size = new TextEncoder().encode(JSON.stringify(entry)).length;
+        toolBytes.set(tool, size);
+      }
+      bytes += size;
+    }
+    return Math.ceil(bytes / 4);
+  } catch {
+    return null;
+  }
+}
 
 const json = (data: unknown, status = 200) =>
   withSecurityHeaders(Response.json(data, { status, headers: { "cache-control": "no-store" } }));
@@ -70,19 +94,63 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
 
   if (path === "/api/state" && request.method === "GET") {
     const origin = publicOrigin(env, request);
+    const [{ accounts, enabled }, microsoft, zoho] = await Promise.all([hub.accountState(), hub.microsoftState(), hub.zohoState()]);
+    const enabledTools = new Set(enabled);
     return json({
       owner: session.email,
-      microsoft: { ...(await hub.microsoftState()), redirectUri: `${origin}/microsoft/callback`, scopes: MS_LINK_SCOPES },
-      accounts: await hub.listAccounts(),
+      ...(env.DEMO_MODE === "1" ? { demo: true } : {}),
+      microsoft: { ...microsoft, redirectUri: `${origin}/microsoft/callback`, scopes: MS_LINK_SCOPES },
+      zoho: { ...zoho, redirectUri: `${origin}/zoho/callback`, scopes: ZOHO_LINK_SCOPES },
+      accounts: accounts.map((account) => ({
+        ...account,
+        areas: AREAS.map((area) => ({ id: area.id, state: area.eligible && !area.eligible(account) ? "unavailable" : areaState(area, account.provider, account.scopes, PROVIDERS[account.provider].hasScope) })),
+      })),
+      areas: AREAS.map((area) => {
+        const supported = connectorTools(area.id);
+        return {
+          id: area.id, label: area.label, description: area.description, groups: area.groups,
+          tools: area.tools.map((tool) => tool.name),
+          toolCount: supported.length,
+          estimatedTokens: connectorSize(supported),
+          enabled: area.tools.some((tool) => tool.name !== "list_accounts" && enabledTools.has(tool.name)),
+          mcpUrl: `${origin}/mcp/${encodeURIComponent(area.id)}`,
+          providers: (Object.keys(area.scopes) as (keyof typeof area.scopes)[]).filter((provider) => area.scopes[provider].length > 0),
+          included: !!area.included,
+        };
+      }),
       groups: Object.entries(GROUPS).map(([id, g]) => ({ id, ...g })),
-      tools: TOOLS.map((t) => ({ name: t.name, group: t.group, scope: t.scope, description: t.description })),
+      services: Object.entries(SERVICES).map(([id, s]) => ({ id, label: s.label, description: s.description, areaId: AREAS.find((area) => area.id === id || id in (area.services ?? {}))?.id, providers: (Object.keys(s.scopes) as (keyof typeof s.scopes)[]).filter((provider) => s.scopes[provider].length > 0) })),
+      tools: TOOLS.map((t) => ({
+        name: t.name, group: t.group, scope: t.scope, description: t.description,
+        providers: (Object.keys(PROVIDERS) as (keyof typeof PROVIDERS)[]).filter((provider) =>
+          t.noAccount || (!!AREA_BY_TOOL_NAME.get(t.name)?.scopes[provider]?.length && !!PROVIDERS[provider].handlerFor(t))),
+      })),
       mcpUrl: `${origin}/mcp`,
     });
   }
 
+  let body: Record<string, unknown> = {};
+  if (request.method === "POST") {
+    const { text, over } = await readCapped(request.body, 65_536);
+    if (over) return json({ error: "request_too_large" }, 413);
+    if (text) {
+      try {
+        const parsed: unknown = JSON.parse(text);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return json({ error: "bad_request" }, 400);
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return json({ error: "bad_request" }, 400);
+      }
+    }
+  }
+
   if (path === "/api/microsoft" && request.method === "POST") {
-    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const result = await hub.saveMicrosoftClient(typeof body.clientId === "string" ? body.clientId : "", typeof body.clientSecret === "string" ? body.clientSecret : "");
+    return "ok" in result ? json({ ok: true }) : json({ error: result.error }, 400);
+  }
+
+  if (path === "/api/zoho" && request.method === "POST") {
+    const result = await hub.saveZohoClient(typeof body.clientId === "string" ? body.clientId : "", typeof body.clientSecret === "string" ? body.clientSecret : "");
     return "ok" in result ? json({ ok: true }) : json({ error: result.error }, 400);
   }
 
@@ -95,7 +163,6 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     return json({ error: "bad_request" }, 400);
   }
   const action = m[2];
-  const body = request.method === "POST" ? ((await request.json().catch(() => ({}))) as Record<string, unknown>) : {};
 
   if (request.method === "GET" && action === "photo") {
     const photo = await hub.accountPhoto(sub);
@@ -118,7 +185,8 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
       return result ? json(result) : json({ error: "not_found" }, 404);
     }
     if (request.method === "POST" && action === "switch") {
-      const on = body.on === true;
+      if (typeof body.on !== "boolean" || (typeof body.group === "string") === (typeof body.tool === "string")) return json({ error: "bad_request" }, 400);
+      const on = body.on;
       if (typeof body.group === "string") return json(await hub.setSwitch(sub, { group: body.group as Group }, on));
       if (typeof body.tool === "string") return json(await hub.setSwitch(sub, { tool: body.tool }, on));
     }

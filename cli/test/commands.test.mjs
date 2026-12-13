@@ -117,8 +117,16 @@ test("google-steps: exact values for the URL", async () => {
   assert.equal(r.json.authorized_domain, "me.workers.dev");
   assert.equal(r.json.gcloud.can_create_consent_screen, false);
   assert.ok(r.json.human_only_steps.length > 0);
+  assert.deepEqual(r.json.files_scopes, ["https://www.googleapis.com/auth/drive"]);
   const text = JSON.stringify(r.json);
   for (const s of ["In production", "External", "https://x.me.workers.dev/privacy", "Web application", "Branding"]) assert.ok(text.includes(s), s);
+  assert.deepEqual(r.json.calendar_scopes, ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events"]);
+  assert.ok(text.includes("calendar-json.googleapis.com"));
+  assert.ok(text.includes("Google Drive API"));
+  assert.ok(text.includes("People API"));
+  assert.ok(text.includes("auth/contacts.other.readonly"));
+  assert.ok(text.includes("Tasks API"));
+  assert.ok(text.includes("auth/tasks"));
 });
 
 test("microsoft-steps: exact values for the URL", async () => {
@@ -126,10 +134,27 @@ test("microsoft-steps: exact values for the URL", async () => {
   assert.equal(r.code, 0);
   assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/microsoft/callback");
   for (const s of ["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"]) assert.ok(r.json.scopes.includes(s), s);
-  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite"]);
+  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite", "Contacts.ReadWrite", "People.Read", "Tasks.ReadWrite"]);
+  assert.deepEqual(r.json.calendar_scopes, ["Calendars.Read", "Calendars.ReadWrite"]);
+  assert.deepEqual(r.json.files_scopes, ["Files.ReadWrite"]);
   const text = JSON.stringify(r.json);
   for (const s of ["personal Microsoft accounts", "Web", "Certificates and secrets", "Value", "MICROSOFT_CLIENT_ID"]) assert.ok(text.includes(s), s);
   assert.equal((await call(["microsoft-steps", "--url", "http://example.com"])).code, 1);
+});
+
+test("zoho-steps: exact values for the URL", async () => {
+  const r = await call(["zoho-steps", "--url", "https://x.me.workers.dev/"]);
+  assert.equal(r.code, 0);
+  assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/zoho/callback");
+  assert.equal(r.json.scopes.length, 8);
+  for (const s of ["ZohoMail.accounts.READ", "ZohoMail.messages.CREATE", "ZohoMail.messages.DELETE"]) assert.ok(r.json.scopes.includes(s), s);
+  assert.deepEqual(r.json.optional_scopes, []);
+  assert.deepEqual(r.json.human_only_steps, r.json.steps.map((s) => s.n));
+  const text = JSON.stringify(r.json);
+  for (const s of ["Server-based Applications", "api-console.zoho.com", "https://x.me.workers.dev", "same OAuth credentials for all data centers", "ZOHO_CLIENT_ID"]) assert.ok(text.includes(s), s);
+  assert.ok(!text.includes("accounts-server"));
+  assert.equal((await call(["zoho-steps", "--url", "http://example.com"])).code, 1);
+  assert.equal((await call(["zoho-steps"])).code, 2);
 });
 
 test("google-steps: bad URL is exit 1 with next_action", async () => {
@@ -285,7 +310,7 @@ test("usage errors exit 2: a JSON command prints exactly one JSON object on stdo
 });
 
 test("--help on a JSON command is one JSON object with the help text; top-level --help and --version stay plain text", async () => {
-  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "secrets", "verify", "doctor", "connect"]) {
+  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "zoho-steps", "secrets", "verify", "doctor", "connect"]) {
     const r = await call([command, "--help"]);
     assert.equal(r.code, 0, command);
     assert.deepEqual([r.json.command, r.json.ok], [command, true]);

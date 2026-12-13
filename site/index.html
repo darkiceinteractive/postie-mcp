@@ -176,7 +176,20 @@
               <tr><th class="rowhead" scope="row">Organise</th><td data-label="What Claude can do">Archive, mark read, star, label, trash.</td><td data-label="Note"></td></tr>
               <tr><th class="rowhead" scope="row">Draft</th><td data-label="What Claude can do">Write, reply and forward as drafts.</td><td data-label="Note"></td></tr>
               <tr><th class="rowhead" scope="row">Send</th><td data-label="What Claude can do">Send a draft.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
-              <tr><th class="rowhead" scope="row">Settings</th><td data-label="What Claude can do">Filters and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional settings permission at Google.</td></tr>
+              <tr><th class="rowhead" scope="row">Settings</th><td data-label="What Claude can do">Filters and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional Mail settings permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Calendar</th><td data-label="What Claude can do">List calendars and events, open an event, find free time.</td><td data-label="Note">Needs the optional Calendar permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Calendar changes</th><td data-label="What Claude can do">Create, change and delete events with no guests.</td><td data-label="Note">Needs the optional Calendar permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Invites</th><td data-label="What Claude can do">Events with guests, and answering invitations.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+
+              <tr><th class="rowhead" scope="row">Files</th><td data-label="What Claude can do">Search, list, open and read files in Google Drive or OneDrive.</td><td data-label="Note">Needs the optional Files permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">File changes</th><td data-label="What Claude can do">Make folders, upload, rename, move and trash files. Nothing is deleted for good.</td><td data-label="Note">Needs the Files permission.</td></tr>
+              <tr><th class="rowhead" scope="row">Share</th><td data-label="What Claude can do">Share a file with people by email.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the Files permission.</td></tr>
+              <tr><th class="rowhead" scope="row">Contacts</th><td data-label="What Claude can do">Search and read contacts, list contact groups.</td><td data-label="Note">Needs the optional Contacts permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Contact changes</th><td data-label="What Claude can do">Create and update contacts, save a suggested contact.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Delete contacts</th><td data-label="What Claude can do">Delete a contact.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Tasks</th><td data-label="What Claude can do">List task lists, list and read tasks.</td><td data-label="Note">Needs the optional Tasks permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Task changes</th><td data-label="What Claude can do">Create, update and complete tasks, create and rename task lists.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Delete tasks</th><td data-label="What Claude can do">Delete a task or a task list.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
             </tbody>
           </table>
           <p class="small muted" style="margin-top:1rem">Individual tools can be switched on and off as well. The switches are enforced on the server.</p>
@@ -246,7 +259,7 @@
         </div>
       </div>
       <dl class="board">
-        <div><dt>Which accounts</dt><dd>Personal Gmail and Google Workspace accounts, mixed. A Workspace administrator can block unverified apps, so if adding a work account is refused, the administrator has to allow the app.</dd></div>
+        <div><dt>Which accounts</dt><dd>Personal Gmail and Google Workspace accounts, mixed, plus Outlook.com, Microsoft 365 and Zoho Mail accounts if you register an app with each. A Workspace administrator can block unverified apps, so if adding a work account is refused, the administrator has to allow the app.</dd></div>
         <div><dt>Docker</dt><dd>A Docker image is included for running it on your own machine instead of Cloudflare. It is experimental.</dd></div>
       </dl>
     </div>

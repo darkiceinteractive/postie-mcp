@@ -8,8 +8,20 @@ export const GOOGLE_SCOPES = [
   "https://www.googleapis.com/auth/gmail.modify",
   "https://www.googleapis.com/auth/gmail.compose",
 ];
-/** Asked for only when the person ticks the Settings option on the accounts page. */
+/** The scope of the `settings` service, requested only when the person allows it. */
 export const OPTIONAL_SCOPES = ["https://www.googleapis.com/auth/gmail.settings.basic"];
+/** The scopes of the `calendar` service in SERVICES (src/providers.ts): read-only for the read tools, events for create, update and delete. Asked for only when the person ticks Calendar or presses Allow. */
+export const CALENDAR_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.readonly",
+  "https://www.googleapis.com/auth/calendar.events",
+];
+/** The scope of the `files` service in SERVICES (src/providers.ts): Google Drive, asked for only when the person ticks Files or presses Allow. It needs the Drive API turned on in the project. */
+export const FILES_SCOPES = ["https://www.googleapis.com/auth/drive"];
+export const CONTACTS_SCOPES = [
+  "https://www.googleapis.com/auth/contacts",
+  "https://www.googleapis.com/auth/contacts.other.readonly",
+];
+export const TASKS_SCOPES = ["https://www.googleapis.com/auth/tasks"];
 // Second-level labels such as the co in example.co.uk, a short list rather than the full public suffix list.
 const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
 
@@ -31,7 +43,8 @@ export function googleSteps(url) {
   const steps = [
     { n: 1, title: "Create or pick a Google Cloud project and enable the Gmail API",
       console: "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
-      detail: "Create a project if you have none, then click Enable on the Gmail API page." },
+      detail: "Create a project if you have none, then click Enable on the Gmail API page. " +
+        "If you will tick Calendar, also enable the Google Calendar API (https://console.cloud.google.com/apis/library/calendar-json.googleapis.com). For Files, enable the Google Drive API (https://console.cloud.google.com/apis/library/drive.googleapis.com) in the same project. For Contacts, enable the People API (https://console.cloud.google.com/apis/library/people.googleapis.com). For Tasks, enable the Tasks API (https://console.cloud.google.com/apis/library/tasks.googleapis.com)." },
     { n: 2, title: "Set up the Google Auth Platform consent screen",
       console: "https://console.cloud.google.com/auth/overview",
       values: { "App name": "Postie", "User support email": "your address", Audience: "External", "Developer contact email": "your address" } },
@@ -45,8 +58,9 @@ export function googleSteps(url) {
         "The unverified-app warning at sign-in is expected; click Advanced, then continue." },
     { n: 5, title: "Add data access scopes",
       console: "https://console.cloud.google.com/auth/scopes",
-      values: { Scopes: [...GOOGLE_SCOPES], "Optional scope (only for the Settings tools)": [...OPTIONAL_SCOPES] },
-      detail: "Add them on the Data access page. An unverified app is capped at 100 users, which is plenty here." },
+      values: { Scopes: [...GOOGLE_SCOPES], "Optional scope (only for the Mail settings service)": [...OPTIONAL_SCOPES],
+        "Optional scopes (only for the Calendar service)": [...CALENDAR_SCOPES], "Optional scope (only for the Files service)": [...FILES_SCOPES], "Optional scopes (only for the Contacts service)": [...CONTACTS_SCOPES], "Optional scope (only for the Tasks service)": [...TASKS_SCOPES] },
+      detail: "Add them on the Data access page. The Drive scope is restricted and requested only for Files. An unverified app is capped at 100 users." },
     { n: 6, title: "Create an OAuth client of type Web application",
       console: "https://console.cloud.google.com/auth/clients",
       values: { "Application type": "Web application", Name: "Postie", "Authorized redirect URIs": redirects },

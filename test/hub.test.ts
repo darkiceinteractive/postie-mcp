@@ -6,6 +6,7 @@ import { seed, stub } from "./helpers";
 import { subrequestBudget, type Env } from "../src/env";
 import { GmailClient, TokenCache } from "../src/gmail";
 import { SCOPES, TOOLS } from "../src/tools";
+import { SERVICES } from "../src/providers";
 
 const BASE = "https://example.com";
 const call = async (name: string, args: Record<string, unknown>) => {
@@ -25,6 +26,23 @@ beforeEach(async () => {
 });
 
 describe("tool gating, enforced in the Durable Object", () => {
+  it("offers compact search results while keeping the existing full shape by default", async () => {
+    await seed("a@example.test");
+    const message = gmailMessage({ id: "m1", threadId: "t1", from: "b@example.test", to: "a@example.test", subject: "Hello", body: "body", messageId: "<m1@example.test>", labels: Array.from({ length: 30 }, (_, i) => `label-${i}`) });
+    message.snippet = "x".repeat(200);
+    fake.mailboxes["a@example.test"] = [[message]];
+    const full = await call("search", { account: "a", query: "" });
+    const compact = await call("search", { account: "a", query: "", detail: "compact" });
+    expect(full.json.threads[0].labels).toHaveLength(30);
+    expect(full.json.threads[0].snippet).toHaveLength(200);
+    expect(compact.json.threads[0].labels).toBeUndefined();
+    expect(compact.json.threads[0].snippet).toHaveLength(100);
+    expect(compact.text.length).toBeLessThan(full.text.length * 0.7);
+    const request = fake.calls.find((c) => c.path.startsWith("threads/t1?"))!;
+    const query = new URL(`https://example.test/${request.path}`).searchParams;
+    expect(query.getAll("metadataHeaders")).toEqual(["Subject", "From", "Date"]);
+    expect(query.get("fields")).toContain("snippet");
+  });
   it("refuses send_draft when the Send switch is off even though the scope is granted", async () => {
     const acct = await seed("a@example.test");
     expect(acct.scopes).toContain(SCOPES.compose);
@@ -111,6 +129,39 @@ describe("tool gating, enforced in the Durable Object", () => {
 
   it("lists only the account tools while no account exists", async () => {
     expect(await stub().listEnabledTools()).toEqual(["list_accounts", "add_account"]);
+  });
+});
+
+describe("services", () => {
+  const BASE = [SCOPES.read, SCOPES.modify, SCOPES.compose];
+
+  it("shows a service as granted only when its scopes are, without changing the account status", async () => {
+    const without = await seed("a@example.test", { scopes: BASE });
+    const withIt = await seed("b@example.test", { scopes: [...BASE, SCOPES.settings] });
+    const onlySettings = await seed("c@example.test", { scopes: [SCOPES.settings] });
+    expect(without).toMatchObject({ status: "ok", services: { settings: false } });
+    expect(withIt).toMatchObject({ status: "ok", services: { settings: true } });
+    expect(onlySettings).toMatchObject({ status: "needs_scopes", services: { settings: true } });
+  });
+
+  it("gives the scopes to ask for when adding a service: every held scope plus the service's, once each", async () => {
+    const acct = await seed("a@example.test", { sub: "g-1", scopes: ["openid", "email", ...BASE] });
+    expect(await stub().linkScopes(acct.sub, "google", ["settings"])).toEqual({ sub: "g-1", email: "a@example.test", scopes: ["openid", "email", ...BASE, SCOPES.settings] });
+    expect(await stub().linkScopes(acct.sub, "google", [])).toEqual({ sub: "g-1", email: "a@example.test", scopes: ["openid", "email", ...BASE] });
+    const full = await seed("b@example.test", { sub: "g-2", scopes: [...BASE, SCOPES.settings] });
+    expect((await stub().linkScopes(full.sub, "google", ["settings"]))!.scopes).toEqual([...BASE, SCOPES.settings]);
+  });
+
+  it("can request Chat on relink before eligibility has been established", async () => {
+    const account = await seed("a@example.test");
+    expect(account.chatEligible).toBe(false);
+    expect((await stub().linkScopes(account.sub, "google", ["chat"]))?.scopes).toEqual(expect.arrayContaining(SERVICES.chat.scopes.google));
+  });
+
+  it("gives nothing for an unknown account or one of another provider", async () => {
+    await seed("a@example.test", { sub: "g-1", scopes: BASE });
+    expect(await stub().linkScopes("nope", "google", ["settings"])).toBeNull();
+    expect(await stub().linkScopes("g-1", "microsoft", ["settings"])).toBeNull();
   });
 });
 

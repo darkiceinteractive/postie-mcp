@@ -47,6 +47,7 @@
         <li><a href="#google">The Google console</a></li>
         <li><a href="#finish">Finish</a></li>
         <li><a href="#microsoft">Microsoft mailboxes</a></li>
+        <li><a href="#zoho">Zoho mailboxes</a></li>
         <li><a href="#later">Check it, then update later</a></li>
       </ul>
     </nav>
@@ -116,6 +117,11 @@
                 <li>Create a project. Give it a name you will recognise.</li>
                 <li>Go to APIs and Services, then Library.</li>
                 <li>Find the Gmail API and choose Enable.</li>
+                <li>If you will give any account the Calendar service, also find the Google Calendar API and choose Enable.</li>
+
+                <li>Optional, for the Files service: find the Google Drive API and choose Enable too.</li>
+                <li>For the Contacts service, also find the People API and choose Enable. Without it, contact tools fail with an API-not-enabled error.</li>
+                <li>For the Tasks service, also find the Tasks API and choose Enable. Without it, task tools fail the same way.</li>
               </ul>
             </div>
           </li>
@@ -173,7 +179,14 @@ https://www.googleapis.com/auth/userinfo.email
 https://www.googleapis.com/auth/gmail.readonly
 https://www.googleapis.com/auth/gmail.modify
 https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="button">Copy</button></li>
-                <li class="wide"><span class="k">Optional, only for the Settings tools</span><code class="v">https://www.googleapis.com/auth/gmail.settings.basic</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Mail settings service</span><code class="v">https://www.googleapis.com/auth/gmail.settings.basic</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Calendar service</span><pre class="v">https://www.googleapis.com/auth/calendar.readonly
+https://www.googleapis.com/auth/calendar.events</pre><button class="copy" type="button">Copy</button></li>
+
+                <li class="wide"><span class="k">Optional, only for the Files service</span><code class="v">https://www.googleapis.com/auth/drive</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Contacts service</span><pre class="v">https://www.googleapis.com/auth/contacts
+https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Tasks service</span><code class="v">https://www.googleapis.com/auth/tasks</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">A "verification required" notice appears. For your own use you do not need to submit for verification.</p>
             </div>
@@ -274,7 +287,12 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
               <p class="where">API permissions, Add a permission, Microsoft Graph, Delegated permissions.</p>
               <ul class="vals">
                 <li><span class="k">Permissions</span><code class="v">openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read</code><button class="copy" type="button">Copy</button></li>
-                <li><span class="k">Optional, for the Settings tools</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Mail settings service</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Calendar service</span><code class="v">Calendars.Read Calendars.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+
+                <li><span class="k">Optional, for the Files service</span><code class="v">Files.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Contacts service</span><code class="v">Contacts.ReadWrite People.Read</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Tasks service</span><code class="v">Tasks.ReadWrite</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
             </div>
@@ -286,6 +304,40 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
               <details>
                 <summary>How the tools map to Outlook</summary>
                 <p>Threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. <code>list_send_as</code> is Gmail only. Send stays off until you switch it on.</p>
+              </details>
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <section class="part" id="zoho">
+        <h2>Add Zoho mailboxes (optional)</h2>
+        <p class="lede">Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same connector. You register one client in the Zoho API Console, once. You still sign in to the server with your Google owner address.</p>
+        <ol class="steps">
+          <li>
+            <div class="body">
+              <h3>Add the client</h3>
+              <p class="where">Zoho API Console, Add Client, then Server-based Applications.</p>
+              <p>Enter any plain name, and set:</p>
+              <ul class="vals">
+                <li><span class="k">Homepage URL</span><code class="v">&lt;your address&gt;</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Authorized Redirect URIs</span><code class="v">&lt;your address&gt;/zoho/callback</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Other data centres</h3>
+              <p>If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers". Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</p>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Paste the ID and secret and add mailboxes</h3>
+              <p>Copy the Client ID and Client Secret. Sign in to your server, fill in Add a Zoho account with them, then choose Add a Zoho account for each mailbox. Postie asks Zoho for mail read, update, create and delete, folder, tag and account read, and tag create. <code>npx postie-mcp zoho-steps --url &lt;your address&gt;</code> prints these steps with your values filled in.</p>
+              <details>
+                <summary>How the tools map to Zoho</summary>
+                <p>Threads are Zoho conversations, labels are Zoho tags, archive moves mail to the Archive folder, and star is the important flag. Filters and <code>list_send_as</code> are not available for Zoho accounts. Zoho can't edit or send an existing draft, so an edited draft gets a new id, and sending a draft sends a copy and then deletes the draft; it never sends twice. Zoho adds its own <code>X-Mailer</code> and <code>User-Agent</code> headers to sent mail. Send stays off until you switch it on.</p>
               </details>
             </div>
           </li>

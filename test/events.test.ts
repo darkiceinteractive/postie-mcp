@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, reset, runDurableObjectAlarm } from "cloudflare:test";
+import { abortAllDurableObjects, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { HttpResponse, http } from "msw";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OWNER, fake, gmailMessage, installFake, useHandlers } from "./fake-google";
@@ -55,6 +55,28 @@ beforeEach(async () => {
 });
 
 describe("events/poll", () => {
+  it("reports an account set that cannot fit in the request budget", async () => {
+    for (let i = 0; i < 12; i++) await seed(`u${i}@example.test`);
+    const start = await poll({ name: "email.received", arguments: {}, cursor: null });
+    const result = await stub().pollEvents({ name: "email.received", arguments: {}, cursor: start.cursor });
+    expect(result).toMatchObject({ error: { code: -32025, message: expect.stringMatching(/too many to check/) } });
+    expect(fake.calls.filter((c) => c.kind === "gmail")).toHaveLength(0);
+  });
+
+  it("reports provider failures without advancing the failed account's cursor", async () => {
+    await seed("a@example.test");
+    await seed("b@example.test");
+    const start = await poll({ name: "email.received", arguments: {}, cursor: null });
+    addGmail("a@example.test", "m1", "A");
+    addGmail("b@example.test", "m2", "B");
+    fake.gmailDown.add("b@example.test");
+    const response = await stub().pollEvents({ name: "email.received", arguments: {}, cursor: start.cursor });
+    expect(response).toMatchObject({ result: { errors: [{ account: "b", error: expect.stringMatching(/500/) }] } });
+    const result = (response as { result: { events: { data: { messageId: string } }[]; cursor: string } }).result;
+    expect(result.events.map((e) => e.data.messageId)).toEqual(["m1"]);
+    fake.gmailDown.clear();
+    expect((await poll({ name: "email.received", arguments: {}, cursor: result.cursor })).events.map((e) => e.data.messageId)).toEqual(["m2"]);
+  });
   it("starts from now with no provider calls, then reports new inbox mail once", async () => {
     await seed("a@example.test");
     addGmail("a@example.test", "old", "Before the subscription", { msAgo: 60_000 });
@@ -111,6 +133,67 @@ describe("events/poll", () => {
 describe("events/subscribe (webhook)", () => {
   const params = (over: Record<string, unknown> = {}) => ({ name: "email.received", arguments: {}, delivery: { mode: "webhook", url: HOOK, secret: SECRET }, ...over });
 
+  it.each(["read", "search", "removed", "rebound", "legacy"])("drops a failed queued event after %s", async (change) => {
+    const a = await seed("a@example.test");
+    const b = await seed("b@example.test");
+    await stub().subscribeEvents(OWNER, params());
+    addGmail("a@example.test", "m1", "Private queued subject");
+    hook.status = 500;
+    await runDurableObjectAlarm(stub());
+    expect(hook.received.filter((h) => JSON.parse(h.body).eventId)).toHaveLength(1);
+    if (change === "read") await stub().setSwitch(a.sub, { group: "read" }, false);
+    if (change === "search") await stub().setSwitch(a.sub, { tool: "search" }, false);
+    if (change === "removed") await stub().removeAccount(a.sub);
+    if (change === "rebound") {
+      await stub().setAlias(a.sub, "renamed");
+      await stub().setAlias(b.sub, "a");
+    }
+    if (change === "legacy") await runInDurableObject(stub(), (_instance, state) => {
+      const row = state.storage.sql.exec<{ id: string; pending: string }>("SELECT id, pending FROM event_subs").one();
+      const pending = JSON.parse(row.pending) as { accountSub?: string }[];
+      for (const item of pending) delete item.accountSub;
+      state.storage.sql.exec("UPDATE event_subs SET pending = ? WHERE id = ?", JSON.stringify(pending), row.id);
+    });
+    hook.received = [];
+    hook.status = 200;
+    await runDurableObjectAlarm(stub());
+    expect(hook.received.some((h) => h.body.includes("Private queued subject"))).toBe(false);
+    if (change === "legacy") {
+      expect(hook.received).toHaveLength(1);
+      const gap = JSON.parse(hook.received[0].body);
+      expect(gap).toEqual({ type: "gap", cursor: expect.any(String) });
+      const recovery = await stub().pollEvents({ name: "email.received", arguments: {}, cursor: gap.cursor });
+      expect(recovery).toMatchObject({ result: { events: [{ data: { subject: "Private queued subject" } }] } });
+      expect((await stub().listEventSubscriptions())[0].lastError).toMatch(/queued events were skipped during upgrade/);
+      await runDurableObjectAlarm(stub());
+      expect((await stub().listEventSubscriptions())[0].lastError).toMatch(/queued events were skipped during upgrade/);
+    }
+    if (change === "read") await stub().setSwitch(a.sub, { group: "read" }, true);
+    if (change === "search") await stub().setSwitch(a.sub, { tool: "search" }, true);
+    if (change === "read" || change === "search") {
+      await runDurableObjectAlarm(stub());
+      expect(hook.received.some((h) => h.body.includes("Private queued subject"))).toBe(false);
+    }
+  });
+
+  it("drops only a revoked account's queued event and still delivers another account's event", async () => {
+    const a = await seed("a@example.test");
+    await seed("b@example.test");
+    await stub().subscribeEvents(OWNER, params());
+    addGmail("a@example.test", "m1", "Private A", { msAgo: 1000 });
+    addGmail("b@example.test", "m2", "Allowed B", { msAgo: -1000 });
+    hook.status = 500;
+    await runDurableObjectAlarm(stub());
+    await stub().setSwitch(a.sub, { group: "read" }, false);
+    hook.received = [];
+    hook.status = 200;
+    await runDurableObjectAlarm(stub());
+    expect(hook.received.map((h) => JSON.parse(h.body).data?.subject).filter(Boolean)).toEqual(["Allowed B"]);
+    const body = JSON.parse(hook.received[0].body);
+    const cursor = JSON.parse(atob(body.cursor.replace(/-/g, "+").replace(/_/g, "/")));
+    expect(cursor.a[a.sub]).toBeUndefined();
+  });
+
   it("verifies the endpoint, then delivers signed events from the alarm", async () => {
     await seed("a@example.test");
     const sub = await stub().subscribeEvents(OWNER, params());
@@ -166,6 +249,24 @@ describe("events/subscribe (webhook)", () => {
     expect(deliveries[0].headers["webhook-id"]).toBe(deliveries[1].headers["webhook-id"]);
     const status = (await stub().subscribeEvents(OWNER, params())) as { result: { deliveryStatus: { lastError: string | null } } };
     expect(status.result.deliveryStatus.lastError).toBeNull();
+  });
+
+  it("records a successful delivery even when another account's scan fails", async () => {
+    await seed("a@example.test");
+    await seed("b@example.test");
+    await stub().subscribeEvents(OWNER, params({ ttlMs: null }));
+    await runInDurableObject(stub(), (_instance, state) => {
+      state.storage.sql.exec("UPDATE event_subs SET failed_since = ?, last_delivery_at = NULL, active = 0", Date.now() - 23 * 60 * 60 * 1000);
+    });
+    addGmail("a@example.test", "m1", "Delivered despite scan error");
+    fake.gmailDown.add("b@example.test");
+    await runDurableObjectAlarm(stub());
+    expect(hook.received.some((h) => h.body.includes("Delivered despite scan error"))).toBe(true);
+    const status = (await stub().listEventSubscriptions())[0];
+    expect(status.active).toBe(true);
+    expect(status.lastDeliveryAt).not.toBeNull();
+    expect(status.lastError).toMatch(/Could not check mail for: b/);
+    expect(status.failedSince).toBeUndefined();
   });
 
   it("refuses endpoints that fail the challenge, plain http, bad secrets and no principal", async () => {

@@ -78,6 +78,22 @@
           </dl>
         </div>
 
+        <div class="trouble" id="t-wrong-account">
+          <h3>"Wrong account" after pressing Allow</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>You signed in with a different mailbox than the one you pressed Allow on. Nothing was saved.</dd>
+            <dt>Fix</dt><dd>Press Allow again and sign in with the same mailbox. The account's own address is offered as the sign-in hint.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-withdraw">
+          <h3>Taking a permission back</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>Allowing a service only ever adds permissions. Postie does not drop one at the provider.</dd>
+            <dt>Fix</dt><dd>Switch the tools off on the accounts page, or remove the account and add it again without that tick.</dd>
+          </dl>
+        </div>
+
         <div class="trouble" id="t-signin">
           <h3>An account shows "Sign in again"</h3>
           <dl class="fix">
@@ -115,6 +131,14 @@
           <dl class="fix">
             <dt>Cause</dt><dd>The 2 authorised redirect URIs do not match your address.</dd>
             <dt>Fix</dt><dd>In Clients, check that they match your address exactly: <code>&lt;your address&gt;/login/callback</code> and <code>&lt;your address&gt;/google/callback</code>.</dd>
+          </dl>
+        </div>
+
+        <div class="trouble" id="t-zoho">
+          <h3>Zoho says the redirect URI is invalid, or will not add a mailbox</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>The client in the Zoho API Console is not a Server-based Application, its redirect URI does not match your address, or the mailbox is in a Zoho data centre that is not switched on for the client or not supported.</dd>
+            <dt>Fix</dt><dd>Check the redirect URI is exactly <code>&lt;your address&gt;/zoho/callback</code>. For a mailbox in another data centre, turn that data centre on in the client's Settings and tick the shared credentials box. Supported data centres are US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</dd>
           </dl>
         </div>
       </section>
@@ -155,7 +179,7 @@
         </details>
         <details>
           <summary>What is planned?</summary>
-          <p>Telling Claude when new mail arrives without it asking, Calendar, and other mail providers. None of these is built yet. Claude can already ask what came in since it last checked.</p>
+          <p>Telling Claude when new mail arrives without it asking, and other mail providers. Neither is built yet. Claude can already ask what came in since it last checked.</p>
         </details>
         <details>
           <summary>How do I update it?</summary>

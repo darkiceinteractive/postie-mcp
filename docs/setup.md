@@ -1,6 +1,6 @@
 # Set up Postie
 
-This is the full walkthrough for getting every Gmail and Microsoft mailbox you have into Claude through one connector. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order.
+This is the full walkthrough for getting every Gmail, Microsoft and Zoho mailbox you have into Claude through one connector. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order.
 
 <p align="center"><img src="images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from several pigeonholes into one inbox" width="700"></p>
 
@@ -14,7 +14,7 @@ This is the full walkthrough for getting every Gmail and Microsoft mailbox you h
 
 - A Cloudflare account. It is free to create at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up) and the free Workers plan is enough for a few mailboxes.
 - A GitHub account, for the Deploy button.
-- A Google account to own a free Google Cloud project. This is needed even if most of your mailboxes are Microsoft, as you sign in to your server with a Google address.
+- A Google account to own a free Google Cloud project. This is needed even if most of your mailboxes are Microsoft or Zoho, as you sign in to your server with a Google address.
 - About half an hour.
 
 Wherever you see `<your address>`, use the address of your server, for example `https://postie.<your-subdomain>.workers.dev`.
@@ -42,14 +42,14 @@ Your server's first page shows these steps with the exact values for your addres
 
 <img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
 
-1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable.
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. For Calendar, Files, Contacts or Tasks, enable the Google Calendar API, Google Drive API, People API or Tasks API respectively in the same project.
 2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
 3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
    - Application home page: `<your address>`
    - Privacy policy link: `<your address>/privacy`
    - Authorised domain: `<your-subdomain>.workers.dev`
 4. **Publish the app.** Under Audience choose Publish app, then Confirm. The status should read "In production". If it is left in Testing, Google expires every sign-in after 7 days.
-5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list from the setup page. A "verification required" notice appears. For your own use you do not need to submit for verification.
+5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list from the setup page. Add the optional `https://www.googleapis.com/auth/drive` scope too if you want the Files service. A "verification required" notice appears. For your own use you do not need to submit for verification.
 6. **Create the client.** Under Clients choose Create client, set the type to Web application, and add 2 authorised redirect URIs:
    - `<your address>/login/callback`
    - `<your address>/google/callback`
@@ -66,7 +66,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/accounts-dark.png">
-  <img alt="The accounts page, with linked mailboxes, a switch for each permission, and panels to add Google and Microsoft accounts" src="images/accounts-light.png" width="700">
+  <img alt="The accounts page, with linked mailboxes, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="images/accounts-light.png" width="700">
 </picture>
 
 Each mailbox has its own switches:
@@ -78,8 +78,53 @@ Each mailbox has its own switches:
 | Draft | Write, reply and forward as drafts | on |
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
+| Calendar | List calendars and events, open one event, find free time | on |
+| Calendar changes | Create, change and delete events that have no guests | on |
+| Invites | Create, change or delete events that have guests, and answer invitations | off |
+| Files | Search, list, open and read files in Google Drive or OneDrive | on |
+| File changes | Make folders, upload, rename, move and trash files | on |
+| Share | Share a file with people by email | off |
+| Contacts | Search and read contacts, list contact groups | on |
+| Contact changes | Create and update contacts, save a suggested contact | on |
+| Delete contacts | Delete a contact | off |
+| Tasks | List task lists, list and read tasks | on |
+| Task changes | Create, update and complete tasks, create and rename task lists | on |
+| Delete tasks | Delete a task or a task list | off |
+
+Files, File changes and Share need the Files service below. Without it an account keeps working for mail and the file tools are refused with a message saying what is missing. There is no tool that deletes a file for good: trash goes to the provider's own trash or recycle bin, and you can restore it there.
+
+The three contact switches work only once the account has been given the Contacts service, and the three task switches only once it has been given the Tasks service (see below). Without it, contact tools are refused with a message that says which permission is missing.
+
+Zoho accounts can't use the Settings tools: `list_filters`, `create_filter` and `list_send_as` are refused with "not available for Zoho accounts".
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
+
+The three calendar switches only matter for a mailbox that was given the Calendar service (see below). Anything that invites other people, or answers an invitation, stays off until you switch Invites on for that mailbox.
+
+### Services and permissions
+
+A service is a named bundle of extra permissions at the provider:
+
+| Service | Google | Microsoft | Needed for |
+|---|---|---|---|
+| Mail settings | `gmail.settings.basic` | `MailboxSettings.ReadWrite` | The Settings tools |
+| Calendar | `calendar.readonly`, `calendar.events` | `Calendars.Read`, `Calendars.ReadWrite` | The calendar tools |
+| Files | `drive` (Drive API must be enabled in your project) | `Files.ReadWrite` | Files, File changes and Share tools |
+| Contacts | `contacts`, `contacts.other.readonly` | `Contacts.ReadWrite`, `People.Read` | Contact tools, including suggested contacts |
+| Tasks | `tasks` | `Tasks.ReadWrite` | Task tools |
+
+Calendar is never asked for unless you tick it. A mailbox linked without it stays fully working for mail, and the calendar tools are refused for it with a message saying the permission is missing.
+
+The read tools accept the read-only permission or the read and write one, but Postie asks for the read and write one so a single sign-in covers every file tool. On Google, `drive` is a restricted scope. Your own unverified app can use it for your own accounts, as it does Gmail, with the 100-user cap. Microsoft's `Files.ReadWrite` covers the account's own OneDrive; it does not reach files other people shared with the account.
+
+The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. Read-only task permissions (`tasks.readonly`, `Tasks.Read`) are enough for listing and reading tasks, but not for changes. You can give a service in two ways:
+
+- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in. For Zoho, link Mail first so Postie can check which services are available in that data centre.
+- On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
+
+If you sign in with a different mailbox than the one you pressed Allow on, nothing is saved and the page says so.
+
+To withdraw a service, switch the tools off on the accounts page, or remove the mailbox and add it again without that tick. Postie does not drop a permission at the provider by itself.
 
 ## Part 4: Microsoft mailboxes (optional)
 
@@ -89,12 +134,49 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` as well if you want the Settings switch.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, `Contacts.ReadWrite People.Read` for Contacts, and `Tasks.ReadWrite` for Tasks.
 4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
 
-## Part 5: Connect Claude
+## Part 5: Zoho mailboxes (optional)
+
+Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same connector. You register one client in the Zoho API Console, once.
+
+1. In the [Zoho API Console](https://api-console.zoho.com/), choose Add Client, then Server-based Applications. Use any plain name and set:
+   - Homepage URL: `<your address>`
+   - Authorized Redirect URIs: `<your address>/zoho/callback`
+2. Copy the Client ID and Client Secret from the client's Client Secret tab.
+3. If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers".
+4. On your accounts page, paste the client ID and secret under **Add a Zoho account**, then add each mailbox and approve the permissions.
+
+Postie asks for `ZohoMail.accounts.READ`, `ZohoMail.folders.READ`, `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE. A mailbox in another data centre is refused with a message.
+
+To add a read permission, open the linked account, choose the area and select **Allow**. Postie requests the extra permissions alongside those the account already holds. You can leave every optional service off and use Mail on its own.
+
+| Optional area | Access | Additional scopes |
+| --- | --- | --- |
+| Calendar | List calendars and events, or read an event. US and Australia only. | `ZohoCalendar.calendar.READ`, `ZohoCalendar.event.READ` |
+| Contacts | Search saved contacts by name or email, read one contact and list categories. US and Australia only. | `zohocontacts.contactapi.READ` |
+| Tasks | List and read personal tasks. Use the project ID returned in `list_id` to read a task. Group tasks and project filtering are unavailable. | `ZohoMail.tasks.READ` |
+| Files | List folders and read WorkDrive file metadata. Sharing details may be incomplete. | `WorkDrive.files.READ`, `WorkDrive.users.READ`, `WorkDrive.team.READ` |
+
+WorkDrive lists **My Folders** when one team is available. For multiple teams, supply a folder ID. Sharing results cover recognised direct users only. They can omit inherited, team and link access. For calendar reads, supply a time range with offsets. When an all-day event lacks time zone information, omit the calendar ID to let Postie look up the calendar's time zone.
+
+### Zoho Mail behaviour
+
+- Threads are Zoho conversations. A message that is not in a conversation is its own thread.
+- Labels are Zoho tags. Archive moves mail to the Archive folder, star is the important flag, and trash moves mail to Trash.
+- `list_filters`, `create_filter` and `list_send_as` are not available for Zoho accounts.
+- Search uses Zoho's search. Free text is searched anywhere in the message, and an `OR` query is refused.
+- `update_draft` makes a new draft with your changes and deletes the old one, so the draft has a new id afterwards. Zoho can't edit a draft in place.
+- `send_draft` sends a copy of the draft and then deletes the draft, as Zoho can't send an existing draft. If the send fails, the draft stays. If it is sent but the delete fails, the result says so, and the draft is still there. It never sends twice.
+- `forward_draft` makes a new draft that quotes the original and carries its attachments.
+- Zoho adds `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account. Postie can't remove them.
+
+`npx postie-mcp zoho-steps --url <your address>` prints these steps with your values filled in.
+
+## Part 6: Connect Claude
 
 The connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button.
 
@@ -117,7 +199,7 @@ Then run `/mcp` in Claude Code and authenticate.
 
 `npx postie-mcp connect --url <your address>` lists each AI tool it finds on this computer, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them, so nothing is run or changed until you do it.
 
-## Part 6: Check it
+## Part 7: Check it
 
 Start a new chat and ask:
 
@@ -138,7 +220,9 @@ Results say which account each message came from. To add another mailbox later, 
 | A mailbox shows "Sign in again" after about a week | The Google app is still in Testing. Publish it, then add the mailbox again. |
 | A mailbox shows "Needs permissions" | A box was left unticked on the consent screen. Add it again and tick them all. |
 | A work account is refused | The organisation's administrator has to allow your Google or Entra app. |
-| Claude does not offer a tool, such as sending | Switch it on for at least one mailbox, then start a new chat. |
+| Zoho says the redirect URI is invalid | The client must be a Server-based Application, and its redirect URI must be exactly `<your address>/zoho/callback`. |
+| A Zoho mailbox is refused as unsupported | Its data centre isn't one of the eight listed in Part 5. |
+| A tool is missing or refused | Check the connector area, then the group, tool and provider permissions. Switch changes apply on the next call. |
 
 More in the [README](../README.md#help). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.
 
