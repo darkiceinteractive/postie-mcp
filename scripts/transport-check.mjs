@@ -1,4 +1,5 @@
 import http from "node:http";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
 
@@ -95,7 +96,14 @@ try {
   assert.deepEqual(sorted(state.areas.map(a => a.id)), sorted(areas), "unexpected area catalog");
   const catalog = Object.fromEntries(state.areas.map(a => [a.id, sorted(new Set([...a.tools, "list_accounts"]))]));
   catalog.all = sorted(new Set(state.areas.flatMap(a => [...a.tools, "list_accounts"])));
-  emit({ event: "preflight", demo: true, aliases: ["google", "microsoft"], routes: 11, samples, concurrency });
+  const expectedVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  const init = await request("/mcp", { jsonrpc: "2.0", id: 0, method: "initialize", params: {
+    protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "transport-check", version: "1" },
+  } });
+  const { serverInfo } = rpc(init, 0, false, false);
+  assert.equal(serverInfo.name, "postie");
+  assert.equal(serverInfo.version, expectedVersion);
+  emit({ event: "preflight", demo: true, version: serverInfo.version, aliases: ["google", "microsoft"], routes: 11, samples, concurrency });
   let id = 0;
   for (const modern of [false, true]) {
     for (const area of ["", "all", ...areas]) {

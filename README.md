@@ -6,6 +6,8 @@
 
 Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. Start with Mail, or choose an area like Calendar or Files. Each account has its own switches.
 
+**Testing the 0.3 alpha** Use a separate test installation and disposable accounts. The standard npm command follows the stable release. See the [alpha checklist](docs/release.md#alpha-acceptance) for what to verify before upgrading an existing installation.
+
 The launch write-up, with screenshots of every step: [Postie: one connector for all of your Google and Microsoft accounts](https://medium.com/@mattcrombie/postie-one-connector-for-all-of-your-google-and-microsoft-accounts-730650c6789d) (also on [articles.darkice.au](https://articles.darkice.au/2026/12/12/postie-open-source-mcp-connector-gmail-outlook-ai/)).
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)

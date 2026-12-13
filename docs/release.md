@@ -10,7 +10,7 @@ Use a clean checkout with Chrome or Chromium and no real provider configuration.
 | `npm run test:e2e` | All connector journeys pass. Each prints its numbered calls and expected refusals. |
 | `npm run test:package` | The npm tarball has the expected contents and SHA-512 digest. It installs in a fresh directory, reports the correct CLI version, loads the project and bundles the installed Worker. |
 | `npm run test:transport` | An isolated demo passes health and HTTP checks on loopback ports 8791 and 8792. Stop any existing demo on those ports first. |
-| `npm run check:release` | The full check, self-hosted build, package and transport checks all pass. |
+| `npm run check:release` | Full check, self-hosted build, then the package test with `--transport`. The HTTP tests start the Worker from the fresh npm installation and verify the MCP server version. |
 
 The package installation uses the local npm cache by default. On an empty cache, allow public dependency downloads with `POSTIE_FETCH_DEPENDENCIES=1 npm run check:release`. This is how CI runs the checks. The provider fixtures remain local. Set `CHROME_PATH` if the browser is installed outside the usual locations.
 
@@ -37,6 +37,19 @@ The stability scenario checks concurrent calls, isolation, a provider outage, a 
 
 A local pass cannot establish third-party consent, token lifetime, service quotas, regional behaviour or buffering by a deployed proxy. Use separate synthetic tenants for any later provider acceptance. Keep real credentials and provider data out of the suite.
 
+## Alpha acceptance
+
+Start with the local package in a separate test installation. For the installed Worker check, run `npm run test:package -- --transport`. It installs the tarball, starts a loopback Worker with synthetic providers and removes the temporary installation afterwards. No registry release is required.
+
+Before proposing a stable release, use an isolated Worker and dedicated accounts with synthetic data. Record the tested version, provider, region, client, result and time for each step. Keep credentials, message content and real account identifiers out of the report.
+
+1. Install the alpha on the test Worker. Connect a real MCP client, link each supported provider through its consent screen, check requested permissions and compare discovery with the table above.
+2. For each area, read known items and verify content against the native service. For mail, check an attachment, new-mail deduplication and a draft reopened after editing. Keep Send off. Exercise changes only on disposable items within the agreed test scope.
+3. Disable a tool for one account, confirm it is refused without reconnecting and verify a second account still works. Restore the switch and repeat. Check revoked and restored access with a test account.
+4. Reconnect the client and restart the test host. Repeat reads after real provider token expiry and the next day. Check that scopes, account selection and switches persist.
+5. Check a slow read through the deployed proxy for an early progress event and one final result. Check finite discovery with and without gzip. Record failures, partial results and any need to relink.
+6. Rehearse an upgrade from the prior stable version on the test installation. Verify the same linked accounts and permissions afterwards. Keep the candidate in alpha until the checks pass and the owner approves promotion.
+
 ## Owner release
 
 Set up the following controls before the first release with this workflow.
@@ -45,7 +58,14 @@ Set up the following controls before the first release with this workflow.
 2. Limit the GitHub environment `npm` to `v*` tags. Set the owner as the only required reviewer. Allow the owner to review their own release and disable administrator bypass. See [environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
 3. Keep one npm maintainer with two-factor authentication. Limit the [trusted publisher](https://docs.npmjs.com/trusted-publishers/) to this repository, `release.yml` and environment `npm`. Allow staging alone. Disable direct publication, dist-tag changes and token publishing, and check for other publishers or maintainers.
 
-For each release, update the package and lockfile together. The Worker and installer use the package version. Review any corresponding plugin changes. Run the full checks and merge the reviewed commit to main. Publish the GitHub release with a matching stable tag such as `v0.3.0` when ready for the release to become visible on GitHub.
+For each release, update the package and lockfile together. The Worker and installer use the package version. Review any corresponding plugin changes. Run the full checks and merge the reviewed commit to main. Only publish a GitHub release when ready for it to become public there.
+
+| Intent | Package version | GitHub release | npm after approval |
+| --- | --- | --- | --- |
+| Opt-in testing | `0.3.0-alpha.1` | `v0.3.0-alpha.1` with **Set as a pre-release** enabled | `alpha` only. The stable `latest` tag stays put. |
+| Stable after acceptance | `0.3.0` | `v0.3.0` with pre-release disabled | Standard stable channel |
+
+The tag must match the package version and release type. A mismatch or unsupported suffix fails before staging. After npm approval, testers can check the exact build with `npx postie-mcp@0.3.0-alpha.1 --version` or follow the testing channel with `npx postie-mcp@alpha --version`. Check both registry tags after approval. To promote, build and test a new stable version, then follow the owner review again. Never point `latest` at an alpha.
 
 The [workflow](../.github/workflows/release.yml) checks the actor, re-run initiator, tag, main history and package identity. The validation job has no publishing credentials. Review its result and approve the protected environment. A separate job repacks the same commit with lifecycle scripts disabled and compares its SHA-512 digest with the tested package before staging. No npm token is stored in the repository.
 

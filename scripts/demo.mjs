@@ -121,7 +121,10 @@ try {
   await writeFile(envPath, Object.entries(vars).map(([key, value]) => `${key}=${value}`).join("\n") + "\n", { mode: 0o600 });
   start(process.execPath, [fakePath], { ...childEnv, POSTIE_FAKE_PORT: "8792" }, true);
   await waitReady("http://127.0.0.1:8792/__ready");
-  start(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", "--local", "--ip", "127.0.0.1", "--port", "8791", "--persist-to", scratch, "--env-file", envPath], childEnv, true);
+  const config = check && process.env.POSTIE_TEST_PACKAGE
+    ? ["--config", join(process.env.POSTIE_TEST_PACKAGE, "wrangler.jsonc")] : [];
+  if (config.length) console.log("Checking the Worker from the installed npm tarball");
+  start(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", ...config, "--local", "--ip", "127.0.0.1", "--port", "8791", "--persist-to", resolve(scratch), "--env-file", resolve(envPath)], childEnv, true);
   await waitReady("http://127.0.0.1:8791/__demo/setup", { method: "POST" });
   console.log("Demo ready at http://127.0.0.1:8791/");
   if (check) {

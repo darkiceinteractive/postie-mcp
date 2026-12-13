@@ -66,6 +66,13 @@ try {
     external: ["cloudflare:*", "node:*"], target: "es2022",
   });
   console.log(`Package smoke passed: ${manifest.name}@${manifest.version}, ${paths.length} files, installed CLI, project configuration and Worker bundle verified. ${info.integrity}`);
+  if (process.argv.includes("--transport")) {
+    const demo = spawnSync(process.execPath, ["scripts/demo.mjs", "--check"], {
+      cwd: root, env: { ...env, POSTIE_TEST_PACKAGE: installed }, stdio: "inherit",
+    });
+    if (demo.error) throw demo.error;
+    assert.equal(demo.status, 0, "Installed Worker failed its HTTP checks");
+  }
   if (process.env.GITHUB_ACTIONS === "true" && process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, `integrity=${info.integrity}\n`);
   }

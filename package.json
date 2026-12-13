@@ -1,6 +1,6 @@
 {
   "name": "postie-mcp",
-  "version": "0.3.0",
+  "version": "0.3.0-alpha.1",
   "description": "One self-hosted MCP server for Google and Microsoft mail, calendars, files, contacts, tasks, documents, spreadsheets, presentations and chat, plus Zoho Mail and selected Zoho reads.",
   "keywords": [
     "mcp",
