@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { getTask, listTasks } from "../src/zoho-tasks";
+import { getTask, listTasks, listTaskLists, createTask, updateTask, completeTask, deleteTask } from "../src/zoho-tasks";
 import type { ToolCtx } from "../src/tools";
 
 const row = { id: "123", title: "Example", description: "Notes", status: "In Progress", project: { id: "456", name: "General" }, dueDate: "28/03/2018", priority: "Medium" };
@@ -41,12 +41,14 @@ describe("Zoho personal tasks", () => {
     expect(request).toHaveBeenLastCalledWith("mail", "GET", "/tasks/me", { query: { from: 1, limit: 100 }, retryOnThrottle: false });
   });
 
-  it("rejects invalid offsets, unsupported list filters and missing project ids", async () => {
+  it("rejects invalid offsets and project ids and filters projects locally", async () => {
     const { ctx, request } = fixture({ tasks: [row], paging: { nextPage: "/api/tasks/me?from=0&limit=100" } });
     await expect(listTasks(ctx, args)).rejects.toThrow("nonprogressing or inconsistent");
     request.mockResolvedValue({ tasks: [row], paging: { nextPage: "/api/tasks/me?from=100&limit=100" } });
     await expect(listTasks(ctx, args)).rejects.toThrow("nonprogressing or inconsistent");
-    await expect(listTasks(ctx, { ...args, list: "456" })).rejects.toThrow("filtering is not available");
+    await expect(listTasks(ctx, { ...args, list: "../456" })).rejects.toThrow("valid Zoho project ID");
+    request.mockResolvedValue({ tasks: [row] });
+    expect((await listTasks(ctx, { ...args, list: "999" })).tasks).toEqual([]);
     request.mockResolvedValue({ tasks: [{ ...row, project: {} }] });
     await expect(listTasks(ctx, args)).rejects.toThrow("valid task and project ID");
   });
@@ -73,5 +75,31 @@ describe("Zoho personal tasks", () => {
     expect(result.more).toBe(true);
     expect(request.mock.calls[1][2]).toBe("/tasks/me");
     expect(request.mock.calls[1][3].query.from).toBe(1);
+  });
+
+  it("creates a personal task with mapped priority and date", async () => {
+    const { ctx, request } = fixture(row);
+    const result = await createTask(ctx, { account: "example", title: "Example", due: "2018-03-28", importance: "normal" });
+    expect(result.task.id).toBe("123");
+    expect(request).toHaveBeenCalledWith("mail", "POST", "/tasks/me", { body: { title: "Example", dueDate: "28/03/2018", priority: "medium" }, once: true });
+    await expect(createTask(ctx, { account: "example", title: "Example", list: "456" })).rejects.toThrow("group tasks only");
+  });
+
+  it("reports only projects observed on personal tasks, without guessing the default", async () => {
+    const { ctx } = fixture({ tasks: [row, { ...row, id: "124" }] });
+    expect(await listTaskLists(ctx)).toMatchObject({ partial: true, lists: [{ id: "456", default: null }] });
+  });
+
+  it("checks project identity and submits one multi-field update", async () => {
+    const { ctx, request } = fixture({ tasks: [row] });
+    await expect(completeTask(ctx, { account: "example", list_id: "999", task_id: "123", done: true })).rejects.toThrow("different Zoho project");
+    expect(request).toHaveBeenCalledTimes(1);
+    request.mockClear();
+    request.mockResolvedValueOnce({ tasks: [row] }).mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("refused"));
+    await expect(updateTask(ctx, { account: "example", list_id: "456", task_id: "123", title: "New", notes: "New notes" })).rejects.toThrow("could not be read");
+    expect(request.mock.calls[1][3]).toEqual({ body: { title: "New", description: "New notes" }, once: true });
+    request.mockReset().mockResolvedValueOnce({ tasks: [row] }).mockResolvedValueOnce({ id: "wrong" });
+    await expect(deleteTask(ctx, { account: "example", list_id: "456", task_id: "123" })).rejects.toThrow("did not confirm");
+    await expect(updateTask(ctx, { account: "example", list_id: "456", task_id: "123", due: "" })).rejects.toThrow("does not document");
   });
 });

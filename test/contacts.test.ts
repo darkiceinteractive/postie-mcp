@@ -122,7 +122,7 @@ describe("contact scopes and switches", () => {
     expect(msFake.contacts["pat@contoso.test"]).toHaveLength(0);
   });
 
-  it("offers save_suggested_contact for Google only, and refuses account all for changes", async () => {
+  it("saves suggested contacts for Google and Microsoft, and refuses account all for changes", async () => {
     await seed("a@example.test", { scopes: G_CONTACTS });
     await seedMs("pat@contoso.test");
     fake.otherContacts["a@example.test"] = [personFixture({ id: "o1", name: "Grace Hopper", emails: ["grace@example.test"], kind: "other" })];
@@ -131,9 +131,10 @@ describe("contact scopes and switches", () => {
     expect(saved.ok).toBe(true);
     expect(saved.json.contact).toMatchObject({ account: "a", source: "saved", name: "Grace Hopper", emails: ["grace@example.test"], writable: true });
 
+    msFake.people["pat@contoso.test"] = [{ id: "abc", displayName: "Grace Hopper", scoredEmailAddresses: [{ address: "grace@example.test", relevanceScore: 1 }], phones: [{ type: "Business", number: "0123456789" }], subclass: "ImplicitContact" }];
     const ms = await call("save_suggested_contact", { account: "pat", contact_id: "abc" });
-    expect(ms.ok).toBe(false);
-    expect(ms.text).toMatch(/not available for Microsoft accounts/);
+    expect(ms.ok).toBe(true);
+    expect(ms.json.contact).toMatchObject({ account: "pat", source: "saved", name: "Grace Hopper", emails: ["grace@example.test"], phones: [{ type: "work", number: "0123456789" }] });
 
     const all = await call("create_contact", { account: "all", name: "Someone" });
     expect(all.ok).toBe(false);

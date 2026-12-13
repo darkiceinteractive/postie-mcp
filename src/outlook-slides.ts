@@ -1,8 +1,16 @@
 import type { ToolCtx } from "./tools";
 import { ToolError, untrusted } from "./tool-common";
+import { createOfficeFile } from "./office-create";
+import { downloadedZip } from "./office-zip";
+import { slideText } from "./office-read";
 
 const client = (ctx: ToolCtx) => { if (!ctx.graph) throw new ToolError("Microsoft account required"); return ctx.graph; };
 const item = (id: string) => `drive/items/${encodeURIComponent(id)}`;
+
+export async function createPresentation(ctx: ToolCtx, title: string) {
+  const created = await createOfficeFile(ctx, title, "presentation");
+  return { presentation_id: created.id, title: created.title, ...(created.revision ? { revision: created.revision } : {}), count: 1 };
+}
 const presentationTypes = new Set([
   "application/vnd.ms-powerpoint",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -25,6 +33,15 @@ export async function getPresentation(ctx: ToolCtx, id: string) {
   const data = await client(ctx).request<{ id: string; name?: string; webUrl?: string; eTag?: string; file?: { mimeType?: string } }>("GET", item(id), { query: { $select: "id,name,webUrl,eTag,file" } });
   requirePresentation(data);
   return { presentation_id: data.id, ...(data.name !== undefined && { title: untrusted(ctx.alias, id, data.name.slice(0, 2000)), ...(data.name.length > 2000 && { truncated: true }) }), ...(data.webUrl && { web_link: data.webUrl }), ...(data.eTag && { revision: data.eTag }) };
+}
+
+export async function readPresentation(ctx: ToolCtx, id: string, start: number, count: number) {
+  if ((ctx.callBudget ?? 0) < 3) throw new ToolError("Request budget exceeded");
+  const meta = await client(ctx).downloadMetadata(item(id), ctx.callBudget ?? 0);
+  requirePresentation(meta);
+  if (!/\.(pptx|pptm|ppsx|ppsm|potx|potm)$/i.test(meta.name ?? "")) throw new ToolError("Text extraction requires an OOXML PowerPoint file.");
+  const parsed = await slideText(await downloadedZip(ctx, id), ctx.alias, start, count);
+  return { presentation_id: id, ...parsed };
 }
 
 export async function exportPresentation(ctx: ToolCtx, id: string, format: "pdf" | "original") {

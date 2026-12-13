@@ -1,11 +1,11 @@
 import type { CalendarApi, CalendarEvent, CalendarInfo, ListEventsArgs, Skipped } from "./calendar-tools";
 import type { ToolCtx } from "./tools";
-import { ToolError } from "./tool-common";
+import { bareAddress, ToolError } from "./tool-common";
 import { ZohoError } from "./zoho-client";
 
 type ZCalendar = { uid: string; name?: string; isdefault?: boolean; privilege?: string; timezone?: string };
 type ZEvent = {
-  uid: string; title?: string; isallday?: boolean; dateandtime?: { start?: string; end?: string; timezone?: string };
+  uid: string; etag?: string | number; estatus?: string; title?: string; isallday?: boolean; dateandtime?: { start?: string; end?: string; timezone?: string };
   location?: string; description?: string; organizer?: string; rrule?: string;
   attendees?: { email?: string; status?: string }[];
 };
@@ -88,8 +88,13 @@ const eventSegment = (id: string) => {
 };
 const eventsPath = (id: string) => `/calendars/${calendarSegment(id)}/events`;
 const compact = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+const writeTime = (s: string) => {
+  if (!s.includes("T")) return s.replace(/-/g, "");
+  const ms = Date.parse(s);
+  if (ms % 1000 !== 0) throw new ToolError("Zoho Calendar only accepts times to the nearest second");
+  return compact(ms);
+};
 const budget = (ctx: ToolCtx) => Math.max(0, Math.min(50, ctx.callBudget ?? 50));
-const unsupported = async (): Promise<never> => { throw new ToolError("This operation is not available for Zoho Calendar"); };
 
 // Resolve the start of a local date, including a transition that skips midnight.
 function localMidnight(date: string, timezone: string, cache: Map<string, number>): number {
@@ -129,7 +134,7 @@ function overlaps(item: CalendarEvent, from: number, to: number, cache: Map<stri
 export const zohoCalendar: CalendarApi = {
   async listCalendars(ctx) {
     const items = await calendars(ctx);
-    return { calendars: items.map((c): CalendarInfo => ({ id: c.uid, name: c.name ?? c.uid, primary: !!c.isdefault, can_edit: false, timezone: c.timezone ?? null })) };
+    return { calendars: items.map((c): CalendarInfo => ({ id: c.uid, name: c.name ?? c.uid, primary: !!c.isdefault, can_edit: ["owner", "edit", "delegate"].includes(c.privilege?.toLowerCase() ?? ""), timezone: c.timezone ?? null })) };
   },
   async listEvents(ctx, a: ListEventsArgs) {
     let remaining = budget(ctx);
@@ -186,5 +191,108 @@ export const zohoCalendar: CalendarApi = {
     if (items[0].uid !== a.event_id) throw new ToolError("Zoho Calendar returned a different event");
     return event(items[0], id, timezone);
   },
-  findFreeTime: unsupported, createEvent: unsupported, updateEvent: unsupported, deleteEvent: unsupported, respondEvent: unsupported,
+  async createEvent(ctx, a) {
+    let id = a.calendar_id;
+    if (!id) {
+      const primary = (await calendars(ctx)).find((c) => c.isdefault);
+      if (!primary) throw new ToolError("Zoho Calendar did not identify a main calendar");
+      id = primary.uid;
+    }
+    if ((a.location?.length ?? 0) > 255) throw new ToolError("Zoho Calendar locations can be at most 255 characters");
+    const attendees = a.attendees?.map((item) => {
+      const email = bareAddress(item);
+      if (!/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(email)) throw new ToolError("Not a valid attendee address");
+      return { email };
+    });
+    const data = {
+      title: a.title,
+      dateandtime: { start: writeTime(a.start), end: writeTime(a.end), ...(a.timezone ? { timezone: a.timezone } : {}) },
+      isallday: !a.start.includes("T"),
+      ...(a.location !== undefined ? { location: a.location } : {}),
+      ...(a.description !== undefined ? { description: a.description } : {}),
+      ...(attendees !== undefined ? { attendees } : {}),
+    };
+    const body = await client(ctx).request<Record<string, unknown>>("calendar", "POST", eventsPath(id), { query: { eventdata: JSON.stringify(data) }, once: true });
+    try {
+      const items = list<ZEvent>(body, "events");
+      if (items.length !== 1) throw new Error();
+      return event(items[0], id, a.timezone);
+    } catch { throw new ToolError("Zoho Calendar did not confirm one event. Check the calendar before trying again."); }
+  },
+  async findFreeTime(ctx, a) {
+    if (a.calendar_ids) throw new ToolError("Zoho free/busy checks all calendars and cannot filter calendar ids");
+    const from = Date.parse(a.start), to = Date.parse(a.end);
+    // The documented request has no offset. Widen it so the requested instants remain covered in any civil time zone.
+    const body = await call(ctx, "/calendars/freebusy", { uemail: ctx.email, sdate: compact(from - 2 * 86400000).slice(0, -1), edate: compact(to + 2 * 86400000).slice(0, -1), ftype: "eventbased" });
+    const intervals = list<{ startTime?: unknown; endTime?: unknown; fbtype?: unknown }>(body, "freebusy").map((item) => {
+      if (typeof item.fbtype !== "string") throw new ToolError("Zoho returned an invalid free/busy interval");
+      const start = Date.parse(iso(item.startTime, false)), end = Date.parse(iso(item.endTime, false));
+      if (end <= start) throw new ToolError("Zoho returned an invalid free/busy interval");
+      return { start, end, type: item.fbtype.toLowerCase() };
+    }).filter((item) => item.type !== "free").sort((a, b) => a.start - b.start);
+    const free: { start: string; end: string }[] = [];
+    let cursor = from;
+    for (const item of intervals) {
+      const start = Math.max(from, item.start), end = Math.min(to, item.end);
+      if (end <= start) continue;
+      if (start - cursor >= a.duration_minutes * 60000) free.push({ start: new Date(cursor).toISOString(), end: new Date(start).toISOString() });
+      cursor = Math.max(cursor, end);
+    }
+    if (to - cursor >= a.duration_minutes * 60000) free.push({ start: new Date(cursor).toISOString(), end: new Date(to).toISOString() });
+    return free;
+  },
+  async updateEvent(ctx, a) {
+    if (a.attendees !== undefined) throw new ToolError("Zoho cannot safely replace attendees with this tool");
+    if (a.timezone && !a.start) throw new ToolError("For Zoho, give start and end when changing the time zone");
+    if ((a.location?.length ?? 0) > 255) throw new ToolError("Zoho Calendar locations can be at most 255 characters");
+    let id = a.calendar_id;
+    if (!id) {
+      const primary = (await calendars(ctx)).find((c) => c.isdefault);
+      if (!primary) throw new ToolError("Zoho Calendar did not identify a main calendar");
+      id = primary.uid;
+    }
+    const data = {
+      ...(a.title !== undefined ? { title: a.title } : {}),
+      ...(a.start && a.end ? { dateandtime: { start: writeTime(a.start), end: writeTime(a.end), ...(a.timezone ? { timezone: a.timezone } : {}) }, isallday: !a.start.includes("T") } : {}),
+      ...(a.location !== undefined ? { location: a.location } : {}),
+      ...(a.description !== undefined ? { description: a.description } : {}),
+    };
+    const body = await client(ctx).request<Record<string, unknown>>("calendar", "PATCH", `${eventsPath(id)}/${eventSegment(a.event_id)}`, { query: { eventdata: JSON.stringify(data) }, once: true });
+    try {
+      const items = list<ZEvent>(body, "events");
+      if (items.length !== 1 || items[0].uid !== a.event_id) throw new Error();
+      return event(items[0], id, a.timezone);
+    } catch { throw new ToolError("Zoho Calendar did not confirm the change. Check the event before trying again."); }
+  },
+  async deleteEvent(ctx, a) {
+    let id = a.calendar_id;
+    if (!id) {
+      const primary = (await calendars(ctx)).find((c) => c.isdefault);
+      if (!primary) throw new ToolError("Zoho Calendar did not identify a main calendar");
+      id = primary.uid;
+    }
+    const path = `${eventsPath(id)}/${eventSegment(a.event_id)}`;
+    const current = list<ZEvent>(await call(ctx, path), "events");
+    if (current.length !== 1 || current[0].uid !== a.event_id || !/^\d+$/.test(String(current[0].etag ?? ""))) throw new ToolError("Zoho Calendar did not return the current event version");
+    const response = await client(ctx).request<Record<string, unknown>>("calendar", "DELETE", path, { query: { eventdata: JSON.stringify({ uid: a.event_id, etag: String(current[0].etag) }) }, once: true });
+    const deleted = list<ZEvent>(response, "events");
+    if (deleted.length !== 1 || deleted[0].uid !== a.event_id || deleted[0].estatus !== "deleted") throw new ToolError("Zoho Calendar did not confirm deletion. Check the event before trying again.");
+  },
+  async respondEvent(ctx, a) {
+    if (a.comment !== undefined) throw new ToolError("Zoho Calendar does not support a note with this invitation response");
+    let id = a.calendar_id;
+    if (!id) {
+      const primary = (await calendars(ctx)).find((c) => c.isdefault);
+      if (!primary) throw new ToolError("Zoho Calendar did not identify a main calendar");
+      id = primary.uid;
+    }
+    const actions = { accept: "accept", decline: "decline", tentative: "tentativelyAccept" } as const;
+    const statuses = { accept: "ACCEPTED", decline: "DECLINED", tentative: "TENTATIVE" } as const;
+    const path = `${eventsPath(id)}/${eventSegment(a.event_id)}/${actions[a.response]}`;
+    const result = await client(ctx).request<{ uid?: unknown; status?: unknown; attendees?: unknown }>("calendar-v2", "POST", path, { once: true });
+    if (!result || result.status !== "success" || result.uid !== a.event_id || !Array.isArray(result.attendees) ||
+        !result.attendees.some((attendee) => typeof attendee?.email === "string" && attendee.email.toLowerCase() === ctx.email.toLowerCase() && attendee.status === statuses[a.response])) {
+      throw new ToolError("Zoho Calendar did not confirm the invitation response. Check the event before trying again.");
+    }
+  },
 };

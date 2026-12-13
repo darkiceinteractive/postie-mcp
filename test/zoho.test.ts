@@ -95,7 +95,15 @@ describe("Zoho app setup on the accounts page", () => {
     const before = (await (await go(jar, "/api/state")).json()) as any;
     expect(before.zoho).toMatchObject({ configured: false, fromEnv: false, clientId: "", redirectUri: REDIRECT });
     expect(before.zoho.scopes.required).toEqual(ZOHO_BASE_SCOPES);
-    expect(before.zoho.scopes.optional.sort()).toEqual([...optionalReads, ...workDriveReads].sort());
+    expect(before.zoho.scopes.optional.sort()).toEqual([...optionalReads, ...workDriveReads,
+      "WorkDrive.files.ALL", "WorkDrive.files.CREATE", "WorkDrive.files.UPDATE", "WorkDrive.files.sharing.CREATE",
+      "WorkDrive.organization.ALL", "WorkDrive.workspace.ALL", "ZohoCalendar.event.CREATE", "ZohoCalendar.event.DELETE",
+      "ZohoCalendar.event.UPDATE", "ZohoCalendar.freebusy.READ", "ZohoCliq.Chats.READ", "ZohoCliq.Messages.READ",
+      "ZohoCliq.Webhooks.CREATE", "ZohoFiles.files.READ", "ZohoMail.tasks.CREATE", "ZohoMail.tasks.DELETE",
+      "ZohoMail.tasks.UPDATE", "ZohoSearch.securesearch.READ", "ZohoSheet.dataAPI.READ", "ZohoSheet.dataAPI.UPDATE",
+      "ZohoShow.showdocslist.CREATE", "ZohoShow.showdocslist.READ", "ZohoWriter.documentEditor.ALL",
+      "zohocontacts.contactapi.CREATE", "zohocontacts.contactapi.DELETE",
+    ].sort());
 
     const post = (body: unknown) => go(jar, "/api/zoho", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const bad = await post({ clientId: "nope", clientSecret: ZOHO_CLIENT_SECRET });
@@ -265,7 +273,7 @@ describe("Optional Zoho reads", () => {
       { id: "contacts", state: "on" }, { id: "calendar", state: "needs_permission" }, { id: "files", state: "needs_permission" },
     ]));
     expect(state.tools.find((t: any) => t.name === "get_contact").providers).toContain("zoho");
-    expect(state.tools.find((t: any) => t.name === "create_contact").providers).not.toContain("zoho");
+    expect(state.tools.find((t: any) => t.name === "create_contact").providers).toContain("zoho");
   });
 
   it.each([["us", ".com"], ["au", ".com.au"]])("uses pinned %s hosts, scoped read handlers and live switches", async (dc, suffix) => {
@@ -289,7 +297,7 @@ describe("Optional Zoho reads", () => {
       await stub().setSwitch(a.sub, { tool }, false);
       expect((await call(tool, { account })).text).toContain("switched off");
     }
-    expect((await call("delete_contact", { account, contact_id: "123" })).text).toContain("not available for Zoho");
+    expect((await call("delete_contact", { account, contact_id: "123" })).text).toContain("switched off");
     expect(zohoFake.serviceCalls.length + zohoFake.calls.length).toBe(count);
   });
 
@@ -527,11 +535,22 @@ describe("Zoho tools through the Hub", () => {
     expect(box().messages.some((m) => m.folderId === ZOHO_FOLDER_IDS.drafts && m.subject === "Hi")).toBe(true);
   });
 
+  it("lists only public sender fields behind the settings switch", async () => {
+    expect((await call("list_send_as", { account: "pat" })).text).toContain("switched off");
+    const a = (await stub().listAccounts())[0];
+    await stub().setSwitch(a.sub, { group: "settings" }, true);
+    const result = await call("list_send_as", { account: "pat" });
+    expect(result.json.sendAs).toEqual([
+      { sendAsEmail: a.email, displayName: "Owner", enabled: true, verificationStatus: "accepted" },
+      { sendAsEmail: `alias-${a.email}`, displayName: "", enabled: false, verificationStatus: "pending" },
+    ]);
+  });
+
   it("refuses the tools Zoho has no version of", async () => {
     const sub = (await stub().listAccounts())[0].sub;
     await stub().setSwitch(sub, { group: "settings" }, true);
     zohoFake.calls = [];
-    for (const name of ["list_filters", "create_filter", "list_send_as"]) {
+    for (const name of ["list_filters", "create_filter"]) {
       const r = await call(name, { account: "pat", from: "x@example.test" });
       expect(r.ok, name).toBe(false);
       expect(r.text).toBe(`Refused for pat: ${name} is not available for Zoho accounts`);
@@ -550,7 +569,7 @@ describe("Zoho tools through the Hub", () => {
     for (const [name, args] of attempts) {
       const result = await call(name, args);
       expect(result.ok, name).toBe(false);
-      expect(result.text, name).toContain(name === "search_files" ? "not available for Zoho accounts" : "needs_scopes");
+      expect(result.text, name).toContain("needs_scopes");
     }
     expect(zohoFake.calls).toHaveLength(0);
     expect(zohoFake.serviceCalls).toHaveLength(0);

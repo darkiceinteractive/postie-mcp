@@ -95,7 +95,7 @@ import {
   type ZohoClientCredentials,
   type ZohoMeta,
 } from "./zoho";
-import { ZohoClient, ZohoError } from "./zoho-client";
+import { ZohoClient, ZohoError, zohoServiceAvailable } from "./zoho-client";
 import { WORKDRIVE_ROOT_READS } from "./zoho-workdrive";
 import { recentMail } from "./zoho-tools";
 import { CONTACT_SCOPES } from "./contacts-tools";
@@ -350,7 +350,7 @@ export class Hub extends DurableObject<Env> {
     const p = PROVIDERS[a.provider];
     const area = AREA_BY_TOOL_NAME.get(def.name);
     if (!area?.scopes[a.provider]?.length || !p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
-    if (def.chat && !a.chatEligible) return "Chat is unavailable until a supported work or school account is linked again";
+    if (def.chat && a.provider !== "zoho" && !a.chatEligible) return "Chat is unavailable until a supported work or school account is linked again";
     if (area.eligible && !area.eligible(a)) return `${area.label} is unavailable for this account's data centre`;
     if (!this.toolOn(a, def)) {
       const reason = a.groups[def.group] ? `its ${def.name} checkbox is unticked` : `the ${GROUPS[def.group].label} switch is off`;
@@ -483,6 +483,7 @@ export class Hub extends DurableObject<Env> {
         refreshToken: tokens.refresh_token,
         scopes: tokens.scope ? normaliseZohoScopes(tokens.scope) : scopes,
         provider: "zoho",
+        chatEligible: zohoServiceAvailable(dc, "cliq"),
         meta: { dc, accountId: identity.accountId, folders },
       });
       // The token from the exchange is kept, so the first tool call does not spend one of Zoho's token mints.
@@ -810,11 +811,11 @@ export class Hub extends DurableObject<Env> {
       // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
       // (it may read the stored event to find out); the decision is made here. The read is skipped when Invites is on.
       if (def.withAttendees && !view.groups.invite && (await def.withAttendees(ctx, args)))
-        throw new ToolError(`Refused for ${r.alias}: this event has attendees, so ${def.name} needs the ${GROUPS.invite.label} switch, which is off for this account`);
+        throw new ToolError(`Refused for ${r.alias}: ${def.name} needs the ${GROUPS.invite.label} switch, which is off for this account`);
       // Optional reads can be refused independently of the main operation. Never change shared fan-out input.
       let note: string | undefined;
       const input = args as Record<string, unknown>;
-      if (def.name === "create_task" && r.provider === "microsoft" && input.link_message_id &&
+      if (def.name === "create_task" && (r.provider === "microsoft" || r.provider === "zoho") && input.link_message_id &&
           this.gate(view, TOOL_BY_NAME.get("get_thread")!) !== null) {
         args = { ...input, link_message_id: undefined };
         note = "The link was not added because reading mail is off for this account.";

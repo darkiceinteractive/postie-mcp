@@ -46,7 +46,7 @@ export async function readRange(ctx: ToolCtx, a: any) {
 }
 
 export async function createWorkbook(ctx: ToolCtx, a: any) {
-  const b = new SheetBudget(); await work(ctx, b);
+  const b = new SheetBudget();
   if (/[\\/"*:<>?|]/.test(a.title) || a.title.endsWith(".")) throw new ToolError("Workbook title contains characters not supported by OneDrive.");
   const filename = a.title.toLowerCase().endsWith(".xlsx") ? a.title : `${a.title}.xlsx`;
   const session = await json(await request(ctx, b, `drive/root:/${encodeURIComponent(filename)}:/createUploadSession`, "POST", { item: { "@microsoft.graph.conflictBehavior": "fail" } }), "Microsoft");

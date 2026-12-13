@@ -130,7 +130,7 @@ Optional. Outlook.com, Hotmail and Microsoft 365 work or school mailboxes go in 
 
 The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp microsoft-steps --url https://<your-address>` prints them. To keep the app as server secrets instead, set `MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`.
 
-On Microsoft accounts, threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. `list_send_as` is Gmail only.
+On Microsoft accounts, threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. Microsoft accounts cannot list send-as permissions.
 
 ## Add Zoho mailboxes
 
@@ -144,7 +144,7 @@ Postie requests these scopes: `ZohoMail.accounts.READ ZohoMail.folders.READ Zoho
 
 The account page shows these steps with your exact values and Copy buttons, and `npx postie-mcp zoho-steps --url https://<your-address>` prints them. To keep the client as server secrets instead, set `ZOHO_CLIENT_ID` and `ZOHO_CLIENT_SECRET`.
 
-On Zoho accounts, threads are Zoho conversations, labels are Zoho tags, archive moves mail to the Archive folder, and star is the important flag. `list_filters`, `create_filter` and `list_send_as` are not available for Zoho accounts and say so when asked.
+On Zoho accounts, threads are Zoho conversations, labels are Zoho tags, archive moves mail to the Archive folder, and star is the important flag. The Settings switch allows `list_send_as` to show configured sender addresses and their verification status. Zoho accounts cannot use `list_filters` or `create_filter`.
 
 Zoho has no call that edits a draft in place or sends an existing draft, so Postie works around it. `update_draft` makes a new draft with the changes, deletes the old one and returns the new `draft_id`, so use the new id afterwards. `send_draft` reads the draft, sends the same message and then deletes the draft. If the send fails the draft stays. If the send works but the delete fails, the result says the mail was sent and the draft is still there. It never sends twice. Zoho adds its own `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account, and Postie cannot remove them.
 
@@ -169,7 +169,9 @@ An area limits which tools the client sees. Postie checks permissions and switch
 
 Then open the account page at your server address and add each mailbox.
 
-## What Claude can do
+## Available tools
+
+See [provider coverage](docs/provider-coverage.md) for each connection’s permissions and limits.
 
 | Group | Tools | Default |
 |---|---|---|
@@ -185,12 +187,18 @@ Then open the account page at your server address and add each mailbox.
 | File changes | `create_folder`, `upload_file`, `rename_file`, `move_file`, `trash_file` | on |
 | Share | `share_file` | off |
 | Contacts | `search_contacts`, `get_contact`, `list_contact_groups` | on |
-| Contact changes | `create_contact`, `update_contact`, `save_suggested_contact` (Google only) | on |
+| Contact changes | `create_contact`, `update_contact`, `save_suggested_contact` (Google and Microsoft) | on |
 | Delete contacts | `delete_contact` | off |
 | Tasks | `list_task_lists`, `list_tasks`, `get_task` | on |
 | Task changes | `create_task`, `update_task`, `complete_task`, `create_task_list`, `rename_task_list` | on |
 | Delete tasks | `delete_task`, `delete_task_list` | off |
 | Accounts | `add_account` (returns the link to the account page) | on |
+| Docs | `get_document`, `read_document`, `export_document` | on |
+| Docs edit | `create_document`, `append_document_text` | on |
+| Docs replace | `replace_document_text` | off |
+| Sheets | `get_workbook`, `read_range`, `export_workbook` | on |
+| Sheet changes | `create_workbook`, `append_rows` | on |
+| Replace cells | `write_range` | off |
 | Slides | `get_presentation`, `read_slides`, `export_presentation` | on |
 | Slide changes | `create_presentation`, `append_slide` | on |
 | Replace slide text | `replace_slide_text` | off |
@@ -199,11 +207,9 @@ Then open the account page at your server address and add each mailbox.
 
 Choose an account by short name or email address. Some reads support `all` to check multiple accounts. Chat sends have their own switch. Mail goes out only through `send_draft` after you enable Send. Each connector keeps a stable tool list. Postie checks the account's switches and permissions on every call, so changes take effect without reconnecting.
 
-Calendar is an optional service. Tick it when you add a Google or Microsoft account, or press Allow on an existing account's Permissions panel, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, event descriptions are passed to Claude as untrusted text, and an event with guests or an answer to an invitation needs the Invites switch.
+Calendar is an optional service. Tick it when you add an account, or press Allow on an existing account's Permissions panel, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, Postie marks event descriptions as untrusted text, and events with guests and invitation replies need the Invites switch. Zoho also requires Invites for event updates and deletion.
 
-
-
-The file tools work on Google Drive and OneDrive for accounts given the Files service (see the [setup guide](docs/setup.md)); for Google, turn on the Drive API in your Google project first. File text is returned marked as untrusted, anything over the attachment size limit is refused before it is downloaded, and files can only be trashed, never deleted for good.
+The file tools work on Google Drive, OneDrive and Zoho WorkDrive for accounts given the Files service (see the [setup guide](docs/setup.md)); for Google, turn on the Drive API in your Google project first. File text is returned marked as untrusted, anything over the attachment size limit is refused before it is downloaded, and files can only be trashed, never deleted for good.
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 

@@ -48,25 +48,21 @@ describe("areas", () => {
     expect(areaState(extra, "microsoft", [], PROVIDERS.microsoft.hasScope)).toBe("unavailable");
   });
 
-  it("registers Zoho mail and only the supported optional reads", () => {
+  it("exposes Zoho operations only with grantable permissions and keeps optional writes separate", () => {
     expect(areaState(mail, "zoho", mail.scopes.zoho, PROVIDERS.zoho.hasScope)).toBe("on");
+    const denied = new Set(["update_contact", "save_suggested_contact", "append_document_text", "replace_document_text", "replace_slide_text", "export_presentation", "create_task_list", "rename_task_list", "delete_task_list"]);
     for (const area of AREAS.filter((entry) => entry.id !== "mail")) {
-      if (["calendar", "files", "contacts", "tasks"].includes(area.id)) {
-        expect(areaState(area, "zoho", [], PROVIDERS.zoho.hasScope)).toBe("needs_permission");
-        expect(areaState(area, "zoho", area.scopes.zoho, PROVIDERS.zoho.hasScope)).toBe("on");
-        const reads = area.tools.filter(t => t.zoho);
-        const supported = new Map([
-          ["calendar", ["get_event", "list_calendars", "list_events"]],
-          ["files", ["get_file", "list_folder"]],
-          ["contacts", ["get_contact", "list_contact_groups", "search_contacts"]],
-          ["tasks", ["get_task", "list_tasks"]],
-        ]);
-        expect(reads.map(t => t.name).sort()).toEqual(supported.get(area.id));
-        for (const tool of reads) expect(area.scopes.zoho).toContain(PROVIDERS.zoho.scopeFor(tool));
-        continue;
+      expect(areaState(area, "zoho", [], PROVIDERS.zoho.hasScope)).toBe("needs_permission");
+      expect(areaState(area, "zoho", area.scopes.zoho, PROVIDERS.zoho.hasScope)).toBe("on");
+      const offered = [...area.scopes.zoho, ...Object.values(area.services ?? {}).flatMap(s => s.scopes.zoho)];
+      for (const tool of area.tools) {
+        if (denied.has(tool.name)) expect(tool.zoho, tool.name).toBeUndefined();
+        if (!tool.zoho) continue;
+        const needs = [PROVIDERS.zoho.scopeFor(tool), ...tool.requiredScopes?.("zoho", {}) ?? []].filter(Boolean);
+        expect(needs.length, tool.name).toBeGreaterThan(0);
+        for (const need of needs) expect(offered, tool.name).toContain(need);
+        if (!tool.readOnly && area.id !== "docs") expect(needs.some(n => !area.scopes.zoho.includes(n!)), tool.name).toBe(true);
       }
-      expect(areaState(area, "zoho", [], PROVIDERS.zoho.hasScope), area.id).toBe("unavailable");
-      for (const tool of area.tools) expect(PROVIDERS.zoho.handlerFor(tool), tool.name).toBeUndefined();
     }
     expect(PROVIDERS.zoho.handlerFor(TOOL_BY_NAME.get("search")!)).toBeDefined();
   });

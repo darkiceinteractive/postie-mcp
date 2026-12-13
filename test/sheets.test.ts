@@ -68,16 +68,17 @@ describe("Sheets tools", () => {
   });
 
   it("creates a workbook through a conflict-fail upload session", async () => {
-    const f = fake([work(), reply({ uploadUrl: "https://upload.test/session" })]);
+    const f = fake([reply({ uploadUrl: "https://upload.test/session" })]);
     const upload = vi.fn(async () => reply({ id: "new", name: "Book.xlsx" })); vi.stubGlobal("fetch", upload);
     expect(await microsoft.createWorkbook(f.ctx, { title: "Book" })).toMatchObject({ workbook_id: "new" });
-    expect(JSON.parse(String(f.calls[1].init.body)).item["@microsoft.graph.conflictBehavior"]).toBe("fail");
+    expect(JSON.parse(String(f.calls[0].init.body)).item["@microsoft.graph.conflictBehavior"]).toBe("fail");
+    expect(f.calls).toHaveLength(1);
     expect(blankWorkbook().slice(0, 4)).toEqual(new Uint8Array([80, 75, 3, 4]));
     expect(upload).toHaveBeenCalledOnce();
   });
 
   it("does not claim creation when an upload response lacks an id", async () => {
-    const f = fake([work(), reply({ uploadUrl: "https://upload.test/session" })]);
+    const f = fake([reply({ uploadUrl: "https://upload.test/session" })]);
     vi.stubGlobal("fetch", vi.fn(async () => reply({ name: "Book.xlsx" }, 201)));
     await expect(microsoft.createWorkbook(f.ctx, { title: "Book" })).rejects.toThrow("Check the destination before retrying");
   });

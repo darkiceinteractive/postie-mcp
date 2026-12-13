@@ -71,6 +71,57 @@ describe("Zoho WorkDrive", () => {
     expect(rows.get_file.zohoScope).toBe(FILE_SCOPES.zoho.read);
     expect(rows.list_folder.requiredScopes?.("zoho", {})).toEqual([FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team]);
     expect(rows.list_folder.requiredScopes?.("zoho", { folder_id: "folder" })).toEqual([]);
-    expect(rows.read_file.zoho).toBeUndefined();
+    expect(rows.read_file.requiredScopes?.("zoho", {})).toEqual([FILE_SCOPES.zoho.download]);
+    expect(rows.trash_file.zohoScope).toBe(FILE_SCOPES.zoho.update);
+  });
+
+  it("downloads a checked file and refuses oversize or mismatched metadata", async () => {
+    const f = fake(path => path === "/files/doc" ? { data: file("doc") } : { bytes: new TextEncoder().encode("hello").buffer });
+    const result = await zohoWorkdrive.read_file(f.ctx, { account: "test", file_id: "doc", as_text: true });
+    expect(result).toMatchObject({ file_id: "doc", size: 5 });
+    expect("text" in result && result.text).toContain("hello");
+    expect(f.request.mock.calls[1][0]).toBe("workdrive-download");
+    const large = fake(() => ({ data: resource("doc", "files", { name: "doc", type: "file", storage_info: { size_in_bytes: 9_000_000 } }) }));
+    await expect(zohoWorkdrive.read_file(large.ctx, { account: "test", file_id: "doc", as_text: false })).rejects.toThrow("over");
+    expect(large.request).toHaveBeenCalledTimes(1);
+    const other = fake(() => ({ data: file("other") }));
+    await expect(zohoWorkdrive.read_file(other.ctx, { account: "test", file_id: "doc", as_text: false })).rejects.toThrow("requested file");
+  });
+
+  it("uses the documented trash action and verifies its response", async () => {
+    const f = fake(() => ({ data: resource("doc", "files", { status: 51 }) }));
+    expect(await zohoWorkdrive.trash_file(f.ctx, { account: "test", file_id: "doc" })).toMatchObject({ trashed: true });
+    expect(f.request).toHaveBeenCalledWith("workdrive", "PATCH", "/files/doc", { body: { data: { attributes: { status: "51" }, type: "files" } }, once: true });
+    const wrong = fake(() => ({ data: resource("doc", "files", { status: 1 }) }));
+    await expect(zohoWorkdrive.trash_file(wrong.ctx, { account: "test", file_id: "doc" })).rejects.toThrow("did not confirm");
+  });
+
+  it("searches the account's discovered teams with a separate search scope", async () => {
+    const f = fake(path => path === "/users/123/teams" ? { data: [resource("team", "teams")] } : { data: [file("doc")] });
+    const result = await zohoWorkdrive.search_files(f.ctx, { account: "test", query: "hello", max_results: 20 });
+    expect(result.files[0].id).toBe("doc");
+    expect(f.request).toHaveBeenLastCalledWith("workdrive", "GET", "/teams/team/records", { query: { "search[all]": "hello", "page[limit]": 50, "page[offset]": 0 }, retryOnThrottle: false });
+    const invalid = fake(path => path === "/users/123/teams" ? { data: [resource("team", "teams")] } : { data: [resource("doc", "files", {})] });
+    await expect(zohoWorkdrive.search_files(invalid.ctx, { account: "test", query: "x", max_results: 20 })).rejects.toThrow("invalid file details");
+  });
+
+  it("uploads without replacing an existing name, then reads the returned file", async () => {
+    const f = fake(path => path === "/upload" ? { data: [{ attributes: { resource_id: "doc" } }] } : { data: file("doc") });
+    expect((await zohoWorkdrive.upload_file(f.ctx, { account: "test", parent_id: "folder", name: "doc.txt", content: "hello", encoding: "text" })).file.id).toBe("doc");
+    const options = f.request.mock.calls[0][3] as unknown as { multipart: FormData; once: boolean };
+    expect(options.multipart.get("override-name-exist")).toBe("false");
+    expect(options.multipart.get("parent_id")).toBe("folder");
+    expect(options.once).toBe(true);
+    const bad = fake(() => ({ data: [] }));
+    await expect(zohoWorkdrive.upload_file(bad.ctx, { account: "test", parent_id: "folder", name: "doc.txt", content: "hello", encoding: "text" })).rejects.toThrow("did not confirm");
+  });
+
+  it("shares with individually specified members and checks the returned permission", async () => {
+    const f = fake(path => path === "/files/doc" ? { data: file("doc") } : { data: [resource("perm-1", "permissions", { email_id: "a@example.test", role_id: 34, resource_id: "doc" })] });
+    const result = await zohoWorkdrive.share_file(f.ctx, { account: "test", file_id: "doc", with: ["a@example.test"], role: "reader", notify: false });
+    expect(result.shared_with).toEqual(["a@example.test"]);
+    expect(f.request).toHaveBeenLastCalledWith("workdrive", "POST", "/permissions", { body: { data: { type: "permissions", attributes: { resource_id: "doc", email_id: "a@example.test", shared_type: "personal", role_id: "34", send_notification_mail: false } } }, once: true });
+    const bad = fake(path => path === "/files/doc" ? { data: file("doc") } : { data: [] });
+    await expect(zohoWorkdrive.share_file(bad.ctx, { account: "test", file_id: "doc", with: ["a@example.test"], role: "reader", notify: false })).rejects.toThrow();
   });
 });

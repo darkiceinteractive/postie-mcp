@@ -23,13 +23,13 @@ The package installation uses the local npm cache by default. On an empty cache,
 3. Disable a provider read and account lookup. Confirm both fail with the same access token. Restart the Durable Object, confirm both remain disabled, restore them and compare the responses.
 4. Refresh the MCP token. Repeat a provider read, discovery and account lookup without relinking.
 
-The expected number of successful tools includes account lookup on each supported connection. Zero means that the provider has no journey for that area.
+The expected number of successful tools includes account lookup on each supported connection. Each row counts registered tools under the full set of grants. Some operations have narrower inputs or outputs on individual providers. See [provider coverage](provider-coverage.md).
 
 | Provider | Mail | Calendar | Files | Contacts | Tasks | Docs | Sheets | Slides | Chat |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Google | 23 | 9 | 11 | 8 | 11 | 7 | 7 | 7 | 7 |
-| Microsoft | 22 | 9 | 11 | 7 | 11 | 3 | 7 | 3 | 7 |
-| Zoho | 20 | 4 | 3 | 4 | 3 | 0 | 0 | 0 | 0 |
+| Microsoft | 22 | 9 | 11 | 8 | 11 | 5 | 7 | 5 | 7 |
+| Zoho | 21 | 9 | 11 | 6 | 8 | 5 | 7 | 5 | 7 |
 
 When adding support, extend the matching provider fixture, add a journey in [test/e2e](../test/e2e) using the shared helper, and update the matrix test and this table. Include a repeatable read. The helper compares the names of successful calls with the provider registry. A discovery test compares the full schemas and annotations with the SDK.
 

@@ -8,6 +8,9 @@ export const contacts: Area = {
   label: "Contacts",
   description: "Search, read, add and change contacts, including people mailed but not saved. Needed for the Contacts switches.",
   scopes: { google: [CONTACT_SCOPES.google.write, CONTACT_SCOPES.google.other], microsoft: [CONTACT_SCOPES.microsoft.write, CONTACT_SCOPES.microsoft.people], zoho: [CONTACT_SCOPES.zoho.read] },
+  services: {
+    contacts_zoho_changes: { label: "Zoho contact changes", description: "Add and delete Zoho contacts.", scopes: { google: [], microsoft: [], zoho: [CONTACT_SCOPES.zoho.create, CONTACT_SCOPES.zoho.delete] } },
+  },
   groups: [
     { id: "contacts", label: "Contacts", description: "Search and read contacts", defaultOn: true },
     { id: "contacts_edit", label: "Contact changes", description: "Create and change contacts", defaultOn: true },

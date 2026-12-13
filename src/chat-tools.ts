@@ -3,6 +3,8 @@ import type { Area } from "./areas";
 import type { Provider, ToolCtx, ToolDef } from "./mail-tools";
 import { ToolError, untrusted } from "./tool-common";
 import { graphChatRequest } from "./outlook-chat";
+import { zohoChat, ZOHO_CHAT_SCOPES } from "./zoho-chat";
+import { availableInRegion } from "./zoho-client";
 
 export const CHAT_SCOPES = {
   spaces: "https://www.googleapis.com/auth/chat.spaces.readonly",
@@ -16,7 +18,7 @@ export const MS_CHAT_SCOPES = {
 
 const account = z.string().min(1).max(320).refine((v) => v.toLowerCase() !== "all", "Use one account");
 const writeAccount = account.refine((v) => v.toLowerCase() !== "default", "Name the sending account");
-const id = z.string().min(1).max(1500).regex(/^[A-Za-z0-9_+\/=:@%.-]+$/).refine((v) => !/(^|\/)\.{1,2}(\/|$)/.test(v), "Invalid id");
+const id = z.string().min(1).max(1500).regex(/^[A-Za-z0-9_+\/=:@%.~$ -]+$/).refine((v) => !/(^|\/)\.{1,2}(\/|$)/.test(v), "Invalid id");
 const kind = z.enum(["chat", "channel"]).default("chat");
 const spaceArgs = { account, space_id: id };
 const listSpaces = z.object({ account, kind, max_results: z.number().int().min(1).max(100).default(50) });
@@ -67,6 +69,7 @@ const message = (alias: string, space: string, m: any, provider: Provider) => {
 
 function required(provider: Provider, op: Op, a: Args): string[] {
   if (provider === "google") return op === "spaces" || op === "space" ? [CHAT_SCOPES.spaces] : op === "send" || op === "reply" ? [CHAT_SCOPES.spaces, CHAT_SCOPES.send] : [CHAT_SCOPES.messages];
+  if (provider === "zoho") return op === "spaces" || op === "space" ? [ZOHO_CHAT_SCOPES.chats] : op === "send" ? [ZOHO_CHAT_SCOPES.chats, ZOHO_CHAT_SCOPES.send] : op === "reply" ? [ZOHO_CHAT_SCOPES.chats, ZOHO_CHAT_SCOPES.messages, ZOHO_CHAT_SCOPES.send] : [ZOHO_CHAT_SCOPES.messages];
   const channel = op === "spaces" ? a.kind === "channel" : a.space_id?.startsWith("channel:");
   if (op === "spaces") return channel ? [MS_CHAT_SCOPES.teams, MS_CHAT_SCOPES.channels] : [MS_CHAT_SCOPES.chat];
   if (op === "space") return channel ? [MS_CHAT_SCOPES.channels] : [MS_CHAT_SCOPES.chat];
@@ -162,7 +165,7 @@ async function microsoft(ctx: ToolCtx, a: Args, op: Op) {
 function row(name: string, title: string, input: z.ZodObject<any>, op: Op): ToolDef {
   const write = op === "send" || op === "reply";
   return { name, title, description: `${title}.`, input, group: write ? "chat_send" : "chat", scope: null, chat: true, budgeted: true, readOnly: !write,
-    requiredScopes: (provider, args) => required(provider, op, args), handler: (ctx, args) => google(ctx, args, op), outlook: (ctx, args) => microsoft(ctx, args, op) };
+    requiredScopes: (provider, args) => required(provider, op, args), handler: (ctx, args) => google(ctx, args, op), outlook: (ctx, args) => microsoft(ctx, args, op), zoho: (ctx, args) => zohoChat(ctx, args, op) };
 }
 export const CHAT_TOOLS = [
   row("list_chat_spaces", "List chat spaces", listSpaces, "spaces"), row("get_chat_space", "Get a chat space", getSpace, "space"),
@@ -171,10 +174,10 @@ export const CHAT_TOOLS = [
 ];
 export const chat: Area = {
   id: "chat", label: "Chat", description: "Read and send chat messages",
-  eligible: (account) => account.chatEligible,
-  scopes: { google: [CHAT_SCOPES.spaces, CHAT_SCOPES.messages], microsoft: [MS_CHAT_SCOPES.chat], zoho: [] },
+  eligible: (account) => account.provider === "zoho" ? availableInRegion("cliq")(account) : account.chatEligible,
+  scopes: { google: [CHAT_SCOPES.spaces, CHAT_SCOPES.messages], microsoft: [MS_CHAT_SCOPES.chat], zoho: [ZOHO_CHAT_SCOPES.chats, ZOHO_CHAT_SCOPES.messages] },
   services: {
-    chat_send: { label: "Send chat messages", description: "Permission to send chat messages", scopes: { google: [CHAT_SCOPES.send], microsoft: [MS_CHAT_SCOPES.send], zoho: [] } },
+    chat_send: { label: "Send chat messages", description: "Permission to send chat messages", scopes: { google: [CHAT_SCOPES.send], microsoft: [MS_CHAT_SCOPES.send], zoho: [ZOHO_CHAT_SCOPES.send] } },
     chat_channels: { label: "Teams channels", description: "Read joined teams and channels", scopes: { google: [], microsoft: [MS_CHAT_SCOPES.teams, MS_CHAT_SCOPES.channels, MS_CHAT_SCOPES.messages], zoho: [] } },
     chat_channel_send: { label: "Send to Teams channels", description: "Permission to post in channels", scopes: { google: [], microsoft: [MS_CHAT_SCOPES.channelSend], zoho: [] } },
   },

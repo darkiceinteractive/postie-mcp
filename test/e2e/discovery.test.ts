@@ -22,8 +22,8 @@ it("requires a journey decision for every new provider, area or change to suppor
   ]));
   expect(matrix).toEqual({
     google: { mail: 23, calendar: 9, files: 11, contacts: 8, tasks: 11, docs: 7, sheets: 7, slides: 7, chat: 7 },
-    microsoft: { mail: 22, calendar: 9, files: 11, contacts: 7, tasks: 11, docs: 3, sheets: 7, slides: 3, chat: 7 },
-    zoho: { mail: 20, calendar: 4, files: 3, contacts: 4, tasks: 3, docs: 0, sheets: 0, slides: 0, chat: 0 },
+    microsoft: { mail: 22, calendar: 9, files: 11, contacts: 8, tasks: 11, docs: 5, sheets: 7, slides: 5, chat: 7 },
+    zoho: { mail: 21, calendar: 9, files: 11, contacts: 6, tasks: 8, docs: 5, sheets: 7, slides: 5, chat: 7 },
   });
 });
 

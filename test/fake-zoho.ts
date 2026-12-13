@@ -168,6 +168,10 @@ export const zohoFake = {
   calls: [] as Call[],
   serviceCalls: [] as { host: string; path: string; mailbox: string }[],
   serviceError: false,
+  taskRows: {} as Record<string, any[]>,
+  contactRows: {} as Record<string, any[]>,
+  calendarEvents: {} as Record<string, any[]>,
+  workdriveFiles: {} as Record<string, any[]>,
   rejectServiceTokenOnce: false,
   tokenForms: [] as Record<string, string>[],
   seq: 0,
@@ -189,6 +193,10 @@ export const zohoFake = {
     this.calls = [];
     this.serviceCalls = [];
     this.serviceError = false;
+    this.taskRows = {};
+    this.contactRows = {};
+    this.calendarEvents = {};
+    this.workdriveFiles = {};
     this.rejectServiceTokenOnce = false;
     this.tokenForms = [];
     this.seq = 0;
@@ -371,8 +379,18 @@ async function mailApi(request: Request): Promise<Response> {
     if (throttle === "429") return HttpResponse.json({ status: { code: 429, description: "Too Many Requests" } }, { status: 429, headers: { "retry-after": "0" } });
     return fail(400, { moreInfo: "Request limit reached for this API" });
   }
-  if ((rel === "/tasks/me" || rel === "/tasks/me/123") && request.method === "GET") {
-    return ok({ tasks: [{ id: "123", title: "Example", status: "In Progress", project: { id: "456", name: "General" }, dueDate: "28/03/2018" }], paging: {} });
+  if (rel === "/tasks/me" || /^\/tasks\/me\/\d+$/.test(rel)) {
+    const rows = zohoFake.taskRows[email] ??= [{ id: "123", title: "Example", status: "In Progress", project: { id: "456", name: "General" }, dueDate: "28/03/2018" }];
+    const id = rel.split("/")[3];
+    const row = rows.find((x) => x.id === id);
+    if (request.method === "GET") return ok({ tasks: id ? row ? [row] : [] : rows, paging: {} });
+    if (request.method === "POST" && !id) {
+      const created = { id: nextId(), title: body.title, description: body.description, status: "In Progress", project: { id: "456", name: "General" } };
+      rows.push(created); return ok(created);
+    }
+    if (!row) return fail(404, { errorCode: "NOT_FOUND" });
+    if (request.method === "PUT") { Object.assign(row, body, body.status ? { status: body.status === "completed" ? "Completed" : "In Progress" } : {}); return ok(row); }
+    if (request.method === "DELETE") { rows.splice(rows.indexOf(row), 1); return ok({ id }); }
   }
   if (rel === "/accounts" && request.method === "GET") {
     return ok([
@@ -392,6 +410,12 @@ async function mailApi(request: Request): Promise<Response> {
         status: true,
       },
     ]);
+  }
+  if (accountPath === "" && request.method === "GET") {
+    return ok({ sendMailDetails: [
+      { fromAddress: box.email, displayName: "Owner", status: true, validated: true, server: "private.test" },
+      { fromAddress: `alias-${box.email}`, status: false, validated: false, validationRequired: true },
+    ] });
   }
   if (accountPath === rel) return fail(404, { errorCode: "INVALID_ACCOUNT" });
   const p = accountPath;
@@ -508,7 +532,19 @@ async function revoke(request: Request, at: "token/revoke" | "revoke/token") {
 }
 
 const handlers = [
-  http.get(/^https:\/\/www\.zohoapis\.(com|com\.au|eu|in|ca|sa|ae|jp)\/workdrive\/api\/v1\/.+$/, ({ request }) => {
+  http.post(/^https:\/\/calendar\.zoho\.com(?:\.au)?\/api\/v2\/calendars\/[^/]+\/events\/[^/]+\/(?:accept|decline|tentativelyAccept)$/, ({ request }) => {
+    const url = new URL(request.url), mailbox = mailboxOf(request as unknown as Request);
+    const path = url.pathname.slice("/api/v2".length);
+    zohoFake.serviceCalls.push({ host: url.host, path, mailbox });
+    if (!zohoFake.mailboxes[mailbox]) return fail(401, { errorCode: "INVALID_OAUTHTOKEN" });
+    const parts = path.split("/"), eventId = decodeURIComponent(parts[4]);
+    const found = zohoFake.calendarEvents[mailbox]?.find((item) => item.uid === eventId);
+    if (!found) return fail(404, { errorCode: "NOT_FOUND" });
+    const response = parts[5] === "accept" ? "ACCEPTED" : parts[5] === "decline" ? "DECLINED" : "TENTATIVE";
+    found.rsvp = response;
+    return HttpResponse.json({ uid: eventId, status: "success", attendees: [{ email: mailbox, status: response }] });
+  }),
+  http.all(/^https:\/\/www\.zohoapis\.(com|com\.au|eu|in|ca|sa|ae|jp)\/workdrive\/api\/v1\/.+$/, async ({ request }) => {
     const url = new URL(request.url);
     const mailbox = mailboxOf(request as unknown as Request);
     const path = url.pathname.slice("/workdrive/api/v1".length);
@@ -516,15 +552,40 @@ const handlers = [
     const box = zohoFake.mailboxes[mailbox];
     if (!box || request.headers.get("accept") !== "application/vnd.api+json") return fail(401, { errorCode: "INVALID_REQUEST" });
     const file = { type: "files", id: "doc", attributes: { name: "Document", type: "file", owner: String(box.zuid) } };
-    if (path === "/files/doc") return HttpResponse.json({ data: file });
+    const files = zohoFake.workdriveFiles[mailbox] ??= [file];
+    const fileMatch = /^\/files\/([A-Za-z0-9_-]+)$/.exec(path);
+    if (fileMatch && request.method === "GET") return HttpResponse.json({ data: files.find(f => f.id === fileMatch[1]) });
+    if (fileMatch && request.method === "PATCH") {
+      const data = await request.json() as any;
+      const target = files.find(f => f.id === fileMatch[1]);
+      if (!target) return fail(404, { errorCode: "NOT_FOUND" });
+      Object.assign(target.attributes, data.data.attributes);
+      return HttpResponse.json({ data: [target] });
+    }
+    if (path === "/files" && request.method === "POST") {
+      const data = await request.json() as any;
+      const created = { type: "files", id: `folder${++zohoFake.seq}`, attributes: { ...data.data.attributes, type: "folder", owner: String(box.zuid) } };
+      files.push(created); return HttpResponse.json({ data: [created] });
+    }
+    if (path === "/upload" && request.method === "POST") {
+      const form = await request.formData();
+      const created = { type: "files", id: `upload${++zohoFake.seq}`, attributes: { name: decodeURIComponent(String(form.get("filename"))), type: "file", parent_id: String(form.get("parent_id")), owner: String(box.zuid) } };
+      files.push(created); return HttpResponse.json({ data: [{ attributes: { resource_id: created.id } }] });
+    }
+    if (path === "/permissions" && request.method === "POST") {
+      const data = await request.json() as any;
+      return HttpResponse.json({ data: [{ id: `permission${++zohoFake.seq}`, type: "permissions", attributes: data.data.attributes }] });
+    }
     if (path === "/files/doc/permissions") return HttpResponse.json({ data: [] });
     if (path === `/users/${box.zuid}/teams`) return HttpResponse.json({ data: [{ id: "work", type: "teams", attributes: {} }] });
     if (path === "/teams/work/currentuser") return HttpResponse.json({ data: { id: "member", type: "users", attributes: {} } });
     if (path === "/users/member/privatespace") return HttpResponse.json({ data: { id: "space", type: "privatespace", attributes: {} } });
-    if (path === "/privatespace/space/files" || path === "/files/folder/files") return HttpResponse.json({ data: [file] });
+    if (path === "/teams/work/records") return HttpResponse.json({ data: files.filter(f => Number((f.attributes as any).status) !== 51) });
+    if (path === "/privatespace/space/files" || path === "/files/folder/files") return HttpResponse.json({ data: files.filter(f => Number((f.attributes as any).status) !== 51) });
     return fail(404, { errorCode: "NOT_FOUND" });
   }),
-  http.get(/^https:\/\/(calendar|contacts)\.zoho\.com(\.au)?\/api\/v1\/.+$/, ({ request }) => {
+  http.get(/^https:\/\/download\.zoho\.(com|com\.au|eu|in|jp)\/v1\/workdrive\/download\/.+$/, () => new HttpResponse("hello", { headers: { "content-type": "text/plain" } })),
+  http.all(/^https:\/\/(calendar|contacts)\.zoho\.com(\.au)?\/api\/v1\/.+$/, async ({ request }) => {
     const url = new URL(request.url);
     const mailbox = mailboxOf(request as unknown as Request);
     const path = url.pathname.slice("/api/v1".length);
@@ -537,13 +598,37 @@ const handlers = [
     if (zohoFake.serviceError) return HttpResponse.json({ errors: [{ code: "FAIL", params: "private-value" }], contacts: [] });
     if (url.host.startsWith("calendar.")) {
       if (path === "/calendars") return HttpResponse.json({ calendars: [{ uid: "main", name: "Main", timezone: "Australia/Brisbane", isdefault: true }] });
-      if (path === "/calendars/main/events" || path === "/calendars/main/events/event1") {
-        return HttpResponse.json({ events: [{ uid: "event1", title: "Example", isallday: false, dateandtime: { start: "20261213T100000+1000", end: "20261213T110000+1000", timezone: "Australia/Brisbane" } }] });
+      if (path === "/calendars/freebusy") return HttpResponse.json({ freebusy: [] });
+      const events = zohoFake.calendarEvents[mailbox] ??= [{ uid: "event1", etag: "1", title: "Example", isallday: false, dateandtime: { start: "20261213T100000+1000", end: "20261213T110000+1000", timezone: "Australia/Brisbane" } }];
+      if (path === "/calendars/main/events" && request.method === "POST") {
+        const data = JSON.parse(url.searchParams.get("eventdata") ?? "{}");
+        const created = { ...data, uid: `newevent${++zohoFake.seq}`, etag: "1" }; events.push(created);
+        return HttpResponse.json({ events: [created] });
+      }
+      if (path === "/calendars/main/events" && request.method === "GET") return HttpResponse.json({ events });
+      const match = /^\/calendars\/main\/events\/([^/]+)$/.exec(path);
+      if (match) {
+        const found = events.find(e => e.uid === match[1]);
+        if (!found) return fail(404, { errorCode: "NOT_FOUND" });
+        if (request.method === "PATCH") { Object.assign(found, JSON.parse(url.searchParams.get("eventdata") ?? "{}")); return HttpResponse.json({ events: [found] }); }
+        if (request.method === "DELETE") { events.splice(events.indexOf(found), 1); return HttpResponse.json({ events: [{ ...found, estatus: "deleted" }] }); }
+        return HttpResponse.json({ events: [found] });
       }
     } else {
-      const contact = { contact_id: "123", first_name: "Sam" };
-      if (path === "/accounts/self/contacts") return HttpResponse.json({ contacts: [contact] });
-      if (path === "/accounts/self/contacts/123") return HttpResponse.json({ contacts: contact });
+      const contacts = zohoFake.contactRows[mailbox] ??= [{ contact_id: "123", first_name: "Sam" }];
+      if (path === "/accounts/self/contacts" && request.method === "POST") {
+        const body = await request.json() as any;
+        const created = { ...body.contacts[0], contact_id: nextId() }; contacts.push(created);
+        return HttpResponse.json({ contacts: { contact_id: created.contact_id } });
+      }
+      if (path === "/accounts/self/contacts") return HttpResponse.json({ contacts });
+      const match = /^\/accounts\/self\/contacts\/(\d+)$/.exec(path);
+      if (match) {
+        const found = contacts.find(c => c.contact_id === match[1]);
+        if (!found) return fail(404, { errorCode: "NOT_FOUND" });
+        if (request.method === "DELETE") { contacts.splice(contacts.indexOf(found), 1); return HttpResponse.json({ status_code: 204 }); }
+        return HttpResponse.json({ contacts: found });
+      }
       if (path === "/accounts/self/categories") return HttpResponse.json({ categories: [{ category_id: "1", category_name: "Work" }] });
     }
     return fail(404, { errorCode: "NOT_FOUND" });

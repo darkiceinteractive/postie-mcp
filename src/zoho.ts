@@ -54,6 +54,8 @@ export function hasZohoScope(granted: string[], required: string): boolean {
   const have = new Set(granted.map((s) => s.toLowerCase()));
   const need = required.toLowerCase();
   if (have.has(need)) return true;
+  // Writer requires files.ALL even for a read. Don't treat that bundled grant as a choice to enable Files.
+  if (need.startsWith("workdrive.files.") && have.has("zohowriter.documenteditor.all")) return false;
   const dot = need.lastIndexOf(".");
   return dot > 0 && have.has(`${need.slice(0, dot)}.all`);
 }

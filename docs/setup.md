@@ -95,7 +95,7 @@ Files, File changes and Share need the Files service below. Without it an accoun
 
 The three contact switches work only once the account has been given the Contacts service, and the three task switches only once it has been given the Tasks service (see below). Without it, contact tools are refused with a message that says which permission is missing.
 
-Zoho accounts can't use the Settings tools: `list_filters`, `create_filter` and `list_send_as` are refused with "not available for Zoho accounts".
+On Zoho accounts, Settings allows sender address lookup. Filters are unavailable.
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
@@ -112,6 +112,8 @@ A service is a named bundle of extra permissions at the provider:
 | Files | `drive` (Drive API must be enabled in your project) | `Files.ReadWrite` | Files, File changes and Share tools |
 | Contacts | `contacts`, `contacts.other.readonly` | `Contacts.ReadWrite`, `People.Read` | Contact tools, including suggested contacts |
 | Tasks | `tasks` | `Tasks.ReadWrite` | Task tools |
+
+Word and PowerPoint use `Files.Read` for reading. Creating blank files needs `Files.ReadWrite`, which other OneDrive features may already have requested. Use the Docs edit and Slide changes switches to restrict creation.
 
 Calendar is never asked for unless you tick it. A mailbox linked without it stays fully working for mail, and the calendar tools are refused for it with a message saying the permission is missing.
 
@@ -152,14 +154,20 @@ Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same conn
 
 Postie asks for `ZohoMail.accounts.READ`, `ZohoMail.folders.READ`, `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE. A mailbox in another data centre is refused with a message.
 
-To add a read permission, open the linked account, choose the area and select **Allow**. Postie requests the extra permissions alongside those the account already holds. You can leave every optional service off and use Mail on its own.
+To add permissions, open the linked account, choose the area and select **Allow**. Each request includes the permissions the account already holds. Leave every optional service off to use Mail on its own. [Provider coverage](provider-coverage.md) lists limits by area.
 
-| Optional area | Access | Additional scopes |
+| Optional area | Reading | Additional permissions for changes |
 | --- | --- | --- |
-| Calendar | List calendars and events, or read an event. US and Australia only. | `ZohoCalendar.calendar.READ`, `ZohoCalendar.event.READ` |
-| Contacts | Search saved contacts by name or email, read one contact and list categories. US and Australia only. | `zohocontacts.contactapi.READ` |
-| Tasks | List and read personal tasks. Use the project ID returned in `list_id` to read a task. Group tasks and project filtering are unavailable. | `ZohoMail.tasks.READ` |
-| Files | List folders and read WorkDrive file metadata. Sharing details may be incomplete. | `WorkDrive.files.READ`, `WorkDrive.users.READ`, `WorkDrive.team.READ` |
+| Calendar | `ZohoCalendar.calendar.READ`, `ZohoCalendar.event.READ`, optional `ZohoCalendar.freebusy.READ` | `ZohoCalendar.event.CREATE`, `.UPDATE` and `.DELETE`. Updates, deletion and responses also require the Invites switch. |
+| Contacts | `zohocontacts.contactapi.READ` | `zohocontacts.contactapi.CREATE` and `.DELETE` |
+| Tasks | `ZohoMail.tasks.READ` | `ZohoMail.tasks.CREATE`, `.UPDATE` and `.DELETE` |
+| WorkDrive | `WorkDrive.files.READ`, `WorkDrive.users.READ`, `WorkDrive.team.READ`. Search adds `ZohoSearch.securesearch.READ` and download adds `ZohoFiles.files.READ`. | `WorkDrive.files.CREATE`, `.UPDATE` and separate `WorkDrive.files.sharing.CREATE` |
+| Writer | `ZohoWriter.documentEditor.ALL`, `WorkDrive.files.ALL`, `WorkDrive.organization.ALL`, `WorkDrive.workspace.ALL` | The same broad permissions cover creation. Turn off Docs edit to prevent creation in Postie. |
+| Sheet | `ZohoSheet.dataAPI.READ` | `ZohoSheet.dataAPI.UPDATE` |
+| Show | `ZohoShow.showdocslist.READ` | `ZohoShow.showdocslist.CREATE` |
+| Cliq | `ZohoCliq.Chats.READ`, `ZohoCliq.Messages.READ` | `ZohoCliq.Webhooks.CREATE` plus the Send chat messages switch |
+
+Calendar and Contacts are limited to US and Australian accounts. Cliq excludes UAE accounts. Writer consent alone does not enable WorkDrive file operations in Postie.
 
 WorkDrive lists **My Folders** when one team is available. For multiple teams, supply a folder ID. Sharing results cover recognised direct users only. They can omit inherited, team and link access. For calendar reads, supply a time range with offsets. When an all-day event lacks time zone information, omit the calendar ID to let Postie look up the calendar's time zone.
 
@@ -167,7 +175,7 @@ WorkDrive lists **My Folders** when one team is available. For multiple teams, s
 
 - Threads are Zoho conversations. A message that is not in a conversation is its own thread.
 - Labels are Zoho tags. Archive moves mail to the Archive folder, star is the important flag, and trash moves mail to Trash.
-- `list_filters`, `create_filter` and `list_send_as` are not available for Zoho accounts.
+- `list_send_as` returns configured addresses with their enabled and verification states. `list_filters` and `create_filter` are unavailable.
 - Search uses Zoho's search. Free text is searched anywhere in the message, and an `OR` query is refused.
 - `update_draft` makes a new draft with your changes and deletes the old one, so the draft has a new id afterwards. Zoho can't edit a draft in place.
 - `send_draft` sends a copy of the draft and then deletes the draft, as Zoho can't send an existing draft. If the send fails, the draft stays. If it is sent but the delete fails, the result says so, and the draft is still there. It never sends twice.

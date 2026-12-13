@@ -1,3 +1,4 @@
+import { bytes as readBytes } from "./docs-transport";
 import { providerFetch } from "./provider-fetch";
 // Thin Zoho client for the Zoho tools. request() handles the token, one refresh on a refused token, one wait on throttling,
 // the `{ status, data }` envelope and errors. It is the counterpart of GraphClient in graph.ts and shares gmail.ts's TokenCache.
@@ -17,19 +18,22 @@ export class ZohoError extends Error {
   }
 }
 
-export type ZohoService = "mail" | "calendar" | "contacts" | "workdrive";
+export type ZohoService = "mail" | "calendar" | "calendar-v2" | "contacts" | "workdrive" | "workdrive-download" | "writer" | "sheet" | "show" | "cliq";
 
 type Query = Record<string, string | number | boolean | undefined>;
 
 export interface ZohoRequestOptions {
   query?: Query;
+  form?: Record<string, string>;
+  multipart?: FormData;
   // Sent as JSON.
   body?: unknown;
   // Sent as application/octet-stream, for an attachment upload.
   raw?: Uint8Array;
   // Returns `{ type, bytes }` instead of unwrapping JSON, for an attachment download.
   binary?: boolean;
-  // Never repeated, not even after a refused token or a throttle answer: for a send, where a repeat could send twice.
+  maxBytes?: number;
+  // A write with an uncertain outcome must never be repeated automatically.
   once?: boolean;
   retryOnThrottle?: boolean;
 }
@@ -47,13 +51,32 @@ const THROTTLE_TEXT = /\b(?:rate[ -]?limit(?:ed|ing)?|requests?\s+(?:rate\s+)?li
 const NON_REQUEST_LIMIT = /\b(?:attachment|file|message|size|storage|recipient|quota)\b/i;
 const THROTTLE_MESSAGE = "Zoho's limit of 30 requests a minute was reached. Try again in a minute.";
 
-const SERVICE_HOSTS: Record<Exclude<ZohoService, "mail">, Partial<Record<ZohoDc, string>>> = {
+const apiHosts = {
+  us: "www.zohoapis.com", eu: "www.zohoapis.eu", in: "www.zohoapis.in", au: "www.zohoapis.com.au",
+  jp: "www.zohoapis.jp", ca: "www.zohoapis.ca", sa: "www.zohoapis.sa", ae: "www.zohoapis.ae",
+};
+const regionalHosts = (app: "sheet" | "show" | "cliq") => ({
+  us: `${app}.zoho.com`, eu: `${app}.zoho.eu`, in: `${app}.zoho.in`, au: `${app}.zoho.com.au`,
+  jp: `${app}.zoho.jp`, ca: `${app}.zohocloud.ca`, sa: `${app}.zoho.sa`,
+});
+type App = Exclude<ZohoService, "mail">;
+const SERVICE_HOSTS: Record<App, Partial<Record<ZohoDc, string>>> = {
   calendar: { us: "calendar.zoho.com", au: "calendar.zoho.com.au" },
+  "calendar-v2": { us: "calendar.zoho.com", au: "calendar.zoho.com.au" },
   contacts: { us: "contacts.zoho.com", au: "contacts.zoho.com.au" },
-  workdrive: {
-    us: "www.zohoapis.com", eu: "www.zohoapis.eu", in: "www.zohoapis.in", au: "www.zohoapis.com.au",
-    jp: "www.zohoapis.jp", ca: "www.zohoapis.ca", sa: "www.zohoapis.sa", ae: "www.zohoapis.ae",
+  workdrive: apiHosts,
+  "workdrive-download": {
+    us: "download.zoho.com", eu: "download.zoho.eu", in: "download.zoho.in", au: "download.zoho.com.au",
+    jp: "download.zoho.jp", ca: "download.zohocloud.ca", sa: "files.zoho.sa", ae: "files.zoho.ae",
   },
+  writer: apiHosts,
+  sheet: { ...regionalHosts("sheet"), ae: "sheet.zoho.ae" },
+  show: { ...regionalHosts("show"), ae: "show.zoho.ae" },
+  cliq: regionalHosts("cliq"),
+};
+const PREFIX: Record<App, string> = {
+  calendar: "/api/v1", "calendar-v2": "/api/v2", contacts: "/api/v1", workdrive: "/workdrive/api/v1", "workdrive-download": "/v1/workdrive/download",
+  writer: "/writer/api/v1", sheet: "/api/v2", show: "/api/v1", cliq: "/api/v2",
 };
 
 export const zohoServiceAvailable = (dc: ZohoDc, service: ZohoService): boolean => service === "mail" || !!SERVICE_HOSTS[service][dc];
@@ -65,20 +88,15 @@ export const availableInRegion = (service: ZohoService) => (account: { sub: stri
 };
 
 const serviceBase = (env: Env, service: ZohoService, dc: ZohoDc): string => {
-  switch (service) {
-    case "mail":
-      return `${zohoMailBase(env, dc)}/api`;
-    case "calendar":
-    case "contacts":
-    case "workdrive":
-      if (!zohoServiceAvailable(dc, service)) throw new ZohoError(0, `Zoho ${service} is not available in this data centre`);
-      return `https://${SERVICE_HOSTS[service][dc]}${service === "workdrive" ? "/workdrive" : ""}/api/v1`;
-  }
+  if (service === "mail") return `${zohoMailBase(env, dc)}/api`;
+  if (!zohoServiceAvailable(dc, service)) throw new ZohoError(0, `Zoho ${service} is not available in this data centre`);
+  return `https://${SERVICE_HOSTS[service][dc]}${PREFIX[service]}`;
 };
 
-type Envelope = { status?: { code?: number; description?: string }; data?: unknown; errorCode?: unknown; errors?: unknown; error?: unknown };
-const SERVICE_LABEL = { mail: "Zoho Mail", contacts: "Zoho Contacts", calendar: "Zoho Calendar", workdrive: "Zoho WorkDrive" };
-const ACCEPT = { mail: "application/json", calendar: "application/json+large", contacts: "application/json", workdrive: "application/vnd.api+json" };
+type Envelope = { status?: { code?: number; description?: string }; data?: unknown; errorCode?: unknown; error_code?: unknown; status_code?: number; errors?: unknown; error?: unknown };
+const SERVICE_LABEL = { mail: "Zoho Mail", contacts: "Zoho Contacts", calendar: "Zoho Calendar", "calendar-v2": "Zoho Calendar", workdrive: "Zoho WorkDrive",
+  "workdrive-download": "Zoho WorkDrive", writer: "Zoho Writer", sheet: "Zoho Sheet", show: "Zoho Show", cliq: "Zoho Cliq" };
+const ACCEPT: Partial<Record<ZohoService, string>> = { calendar: "application/json+large", workdrive: "application/vnd.api+json" };
 
 /** Text for an error answer: Zoho's description, plus its moreInfo or errorCode when given. Never the request. */
 function errorText(status: number, json: Envelope | null): string {
@@ -124,6 +142,8 @@ export class ZohoClient {
    * (then relative to /api). Ids in `path` must already be validated and encoded by the caller.
    */
   async request<T = any>(service: ZohoService, method: string, path: string, opts: ZohoRequestOptions = {}): Promise<T> {
+    const uncertain = service === "mail" && method === "POST" && path === "messages" ? SEND_UNCONFIRMED
+      : "Zoho did not confirm the change. Check the result before trying again.";
     const rel = path.startsWith("/") ? path : `/accounts/${encodeURIComponent(this.meta.accountId)}${path ? `/${path}` : ""}`;
     const url = new URL(`${serviceBase(this.env, service, this.meta.dc)}${rel}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
@@ -136,23 +156,41 @@ export class ZohoClient {
     for (;;) {
       const access = await this.tokens.get(rejected);
       rejected = access;
-      const headers: Record<string, string> = { authorization: `Zoho-oauthtoken ${access.token}`, accept: ACCEPT[service] };
+      const headers: Record<string, string> = { authorization: `${service === "cliq" ? "Bearer" : "Zoho-oauthtoken"} ${access.token}`, accept: opts.binary ? "*/*" : ACCEPT[service] ?? "application/json" };
       let body: BodyInit | undefined;
-      if (opts.raw !== undefined) {
+      if (opts.multipart) body = opts.multipart;
+      else if (opts.form) body = new URLSearchParams(opts.form);
+      else if (opts.raw !== undefined) {
         headers["content-type"] = "application/octet-stream";
         body = opts.raw;
       } else if (opts.body !== undefined) {
-        headers["content-type"] = "application/json";
+        headers["content-type"] = service === "workdrive" ? "application/vnd.api+json" : "application/json";
         body = JSON.stringify(opts.body);
       }
       let res: Response;
       let text: string;
       try {
         res = await providerFetch(this.env, url, { method, headers, body });
-        if (res.ok && opts.binary) return { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() } as T;
+        if (res.ok && opts.binary) {
+          const type = res.headers.get("content-type") ?? "";
+          if (opts.maxBytes && Number(res.headers.get("content-length")) > opts.maxBytes) {
+            await res.body?.cancel();
+            throw new ZohoError(res.status, `Download exceeds the ${opts.maxBytes} byte limit.`);
+          }
+          const data = opts.maxBytes ? await readBytes(res, opts.maxBytes) : undefined;
+          if (data?.truncated) throw new ZohoError(res.status, `Download exceeds the ${opts.maxBytes} byte limit.`);
+          const bytes = data ? data.data.buffer as ArrayBuffer : await res.arrayBuffer();
+          if (!res.headers.has("content-disposition") && service !== "mail" && /\bjson\b/i.test(type)) {
+            const value = JSON.parse(new TextDecoder().decode(bytes));
+            if (value?.error || value?.errors || value?.errorCode || value?.status?.code >= 400) {
+              throw new ZohoError(res.status, `${SERVICE_LABEL[service]} returned a download error`);
+            }
+          }
+          return { type, bytes } as T;
+        }
         text = await res.text();
       } catch (error) {
-        if (opts.once) throw new ZohoError(0, SEND_UNCONFIRMED);
+        if (opts.once) throw new ZohoError(0, uncertain);
         throw error;
       }
       let json: Envelope | null = null;
@@ -169,10 +207,10 @@ export class ZohoClient {
       }
       const status = tokenRejected ? 401 : res.status;
       const detail = service === "mail" ? errorText(status, json) : `${SERVICE_LABEL[service]} ${status}`;
-      if (opts.once && res.status >= 500) throw new ZohoError(res.status, `${detail}. ${SEND_UNCONFIRMED}`);
+      if (opts.once && res.status >= 500) throw new ZohoError(res.status, `${detail}. ${uncertain}`);
       const limited = res.status === 429 || ((res.status === 400 || res.status === 500) && THROTTLE_TEXT.test(detail) && !NON_REQUEST_LIMIT.test(detail));
       if (limited) {
-        if (throttled) throw new ZohoError(res.status, res.status === 429 ? THROTTLE_MESSAGE : detail);
+        if (throttled) throw new ZohoError(res.status, res.status === 429 && service === "mail" ? THROTTLE_MESSAGE : detail);
         throttled = true;
         const after = res.headers.get("retry-after");
         const wait = after !== null && after.trim() !== "" && Number.isFinite(Number(after)) ? Math.min(Math.max(Number(after), 0), 5) : 2;
@@ -182,14 +220,14 @@ export class ZohoClient {
       }
       // A refused token can also come back with HTTP 200 and an error code in the envelope.
       if (!res.ok || tokenRejected) throw new ZohoError(status, detail);
-      if (service !== "mail") {
-        const errors = json?.errors;
-        if (!json || typeof json !== "object" || Array.isArray(json) || json.error || json.errorCode ||
-            (errors !== undefined && (!Array.isArray(errors) || errors.length > 0)) || (json.status?.code ?? 0) >= 400) {
-          throw new ZohoError(res.status, `${SERVICE_LABEL[service]} returned an invalid or error response`);
-        }
-        return json as T;
+      if (res.status === 204 && opts.once) return { status_code: 204 } as T;
+      const errors = json?.errors;
+      if (!json || typeof json !== "object" || Array.isArray(json) || json.error || json.errorCode || json.error_code || (json.status_code ?? 0) >= 400 ||
+          (errors !== undefined && (!Array.isArray(errors) || errors.length > 0)) || (json.status?.code ?? 0) >= 400 ||
+          /^(error|failure|failed)$/i.test(String(json.status))) {
+        throw new ZohoError(res.status, opts.once ? uncertain : `${SERVICE_LABEL[service]} returned an invalid or error response`);
       }
+      if (service !== "mail") return json as T;
       // Actions such as updatemessage answer with a status and no data.
       return (json?.data ?? {}) as T;
     }

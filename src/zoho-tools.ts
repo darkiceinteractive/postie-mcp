@@ -752,3 +752,19 @@ export async function recentMail(z: ZohoClient, kind: "received" | "sent", since
   }
   return { items, complete: false };
 }
+
+export async function listSendAs(ctx: ToolCtx) {
+  const account = await zoho(ctx).request<{ sendMailDetails?: unknown }>("mail", "GET", "");
+  if (!Array.isArray(account.sendMailDetails)) throw new ToolError("Zoho did not return send-as details.");
+  // The rest of the account record can include private outgoing server configuration.
+  const sendAs = account.sendMailDetails.map((entry) => {
+    if (typeof entry?.fromAddress !== "string" || !entry.fromAddress.trim()) throw new ToolError("Zoho returned invalid send-as details.");
+    return {
+      sendAsEmail: entry.fromAddress,
+      displayName: typeof entry.displayName === "string" ? entry.displayName : "",
+      enabled: entry.status === true,
+      verificationStatus: entry.validated === true || entry.validationRequired === false ? "accepted" : "pending",
+    };
+  });
+  return { account: ctx.alias, sendAs };
+}

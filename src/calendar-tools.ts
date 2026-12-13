@@ -22,7 +22,7 @@ export const MS_CALENDAR_SCOPES = {
   read: "Calendars.Read",
   readWrite: "Calendars.ReadWrite",
 } as const;
-export const ZOHO_CALENDAR_SCOPES = { calendar: "ZohoCalendar.calendar.READ", events: "ZohoCalendar.event.READ" } as const;
+export const ZOHO_CALENDAR_SCOPES = { calendar: "ZohoCalendar.calendar.READ", events: "ZohoCalendar.event.READ", create: "ZohoCalendar.event.CREATE", update: "ZohoCalendar.event.UPDATE", delete: "ZohoCalendar.event.DELETE", freebusy: "ZohoCalendar.freebusy.READ" } as const;
 
 export interface Person {
   email: string;
@@ -219,18 +219,17 @@ const others = (ctx: ToolCtx, emails: string[]) => emails.filter((s) => bareAddr
 const storedHasOthers = async (api: CalendarApi, ctx: ToolCtx, a: { account: string; event_id: string; calendar_id?: string }) =>
   others(ctx, (await api.getEvent(ctx, { account: a.account, event_id: a.event_id, calendar_id: a.calendar_id })).attendees.map((p) => p.email)).length > 0;
 
-// Every row has a Google handler and an outlook handler built from the same wrapper, so the two can only differ inside CalendarApi.
+// Each provider uses the same row logic after the hub checks its grants and switches.
 type Row<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "outlook" | "input" | "withAttendees"> & {
   input: S;
-  zohoRead?: boolean;
   run: (api: CalendarApi, ctx: ToolCtx, a: z.infer<S>) => Promise<object>;
   withAttendees?: (api: CalendarApi, ctx: ToolCtx, a: z.infer<S>) => Promise<boolean>;
 };
-const row = <S extends z.ZodObject<z.ZodRawShape>>({ run, withAttendees, zohoRead, ...def }: Row<S>): ToolDef => ({
+const row = <S extends z.ZodObject<z.ZodRawShape>>({ run, withAttendees, ...def }: Row<S>): ToolDef => ({
   ...def,
   handler: async (ctx, a) => ({ account: ctx.alias, ...(await run(googleCalendar, ctx, a)) }),
   outlook: async (ctx, a) => ({ account: ctx.alias, ...(await run(outlookCalendar, ctx, a)) }),
-  ...(zohoRead ? { zoho: async (ctx: ToolCtx, a: z.infer<S>) => ({ account: ctx.alias, ...(await run(zohoCalendar, ctx, a)) }) } : {}),
+  zoho: async (ctx, a) => ({ account: ctx.alias, ...(await run(zohoCalendar, ctx, a)) }),
   ...(withAttendees ? { withAttendees: (ctx: ToolCtx, a: z.infer<S>) => {
     const api = APIS[ctx.provider];
     if (!api) throw new ToolError("Calendar is not available for this provider.");
@@ -241,7 +240,6 @@ const row = <S extends z.ZodObject<z.ZodRawShape>>({ run, withAttendees, zohoRea
 export const CALENDAR_TOOLS: ToolDef[] = [
   row({
     name: "list_calendars",
-    zohoRead: true,
     zohoScope: ZOHO_CALENDAR_SCOPES.calendar,
     title: "List calendars",
     group: "calendar",
@@ -258,7 +256,6 @@ export const CALENDAR_TOOLS: ToolDef[] = [
   }),
   row({
     name: "list_events",
-    zohoRead: true,
     zohoScope: ZOHO_CALENDAR_SCOPES.events,
     requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
     title: "List events",
@@ -282,7 +279,6 @@ export const CALENDAR_TOOLS: ToolDef[] = [
   }),
   row({
     name: "get_event",
-    zohoRead: true,
     zohoScope: ZOHO_CALENDAR_SCOPES.events,
     requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
     title: "Get event",
@@ -296,17 +292,20 @@ export const CALENDAR_TOOLS: ToolDef[] = [
   }),
   row({
     name: "find_free_time",
+    zohoScope: ZOHO_CALENDAR_SCOPES.freebusy,
     title: "Find free time",
     group: "calendar",
     scope: CALENDAR_SCOPES.read,
     msScope: MS_CALENDAR_SCOPES.read,
     readOnly: true,
-    description: "Find free time of at least duration_minutes between start and end, from the busy times of the account's main calendar or the calendars named.",
+    description: "Find free time of at least duration_minutes between start and end, from the busy times of the account's main calendar or the calendars named. Zoho checks all calendars and does not accept calendar_ids.",
     input: findFreeTimeInput,
     run: async (api, ctx, a) => ({ free: await api.findFreeTime(ctx, a) }),
   }),
   row({
     name: "create_event",
+    zohoScope: ZOHO_CALENDAR_SCOPES.create,
+    requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
     title: "Create event",
     group: "calendar_edit",
     scope: CALENDAR_SCOPES.events,
@@ -319,27 +318,31 @@ export const CALENDAR_TOOLS: ToolDef[] = [
   }),
   row({
     name: "update_event",
+    zohoScope: ZOHO_CALENDAR_SCOPES.update,
+    requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
     title: "Update event",
     group: "calendar_edit",
     scope: CALENDAR_SCOPES.events,
     msScope: MS_CALENDAR_SCOPES.readWrite,
     description:
-      "Change an event. Only the fields given change; start and end go together. Changing an event that has attendees sends them updates and needs the Invites switch.",
+      "Change an event. Only the fields given change; start and end go together. Changing an event that has attendees sends them updates and needs the Invites switch. Zoho always requires the Invites switch and cannot replace attendees through this tool.",
     input: updateEventInput,
     // attendees: [] on an event with guests cancels it for them, so the stored event is checked as well.
-    withAttendees: async (api, ctx, a) => others(ctx, a.attendees ?? []).length > 0 || (await storedHasOthers(api, ctx, a)),
+    withAttendees: async (api, ctx, a) => ctx.provider === "zoho" || others(ctx, a.attendees ?? []).length > 0 || (await storedHasOthers(api, ctx, a)),
     run: async (api, ctx, a) => ({ event: shown(ctx, await api.updateEvent(ctx, a)) }),
   }),
   row({
     name: "delete_event",
+    zohoScope: ZOHO_CALENDAR_SCOPES.delete,
+    requiredScopes: (provider, args) => provider === "zoho" ? [ZOHO_CALENDAR_SCOPES.events, ...(!args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [])] : [],
     title: "Delete event",
     group: "calendar_edit",
     scope: CALENDAR_SCOPES.events,
     msScope: MS_CALENDAR_SCOPES.readWrite,
     destructive: true,
-    description: "Delete an event. Deleting an event that has attendees tells them it is cancelled and needs the Invites switch.",
+    description: "Delete an event. Deleting an event that has attendees tells them it is cancelled and needs the Invites switch. Zoho always requires the Invites switch.",
     input: deleteEventInput,
-    withAttendees: storedHasOthers,
+    withAttendees: (api, ctx, a) => ctx.provider === "zoho" ? Promise.resolve(true) : storedHasOthers(api, ctx, a),
     run: async (api, ctx, a) => {
       await api.deleteEvent(ctx, a);
       return { event_id: a.event_id, deleted: true };
@@ -347,11 +350,13 @@ export const CALENDAR_TOOLS: ToolDef[] = [
   }),
   row({
     name: "respond_event",
+    zohoScope: ZOHO_CALENDAR_SCOPES.update,
+    requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
     title: "Respond to invitation",
     group: "invite",
     scope: CALENDAR_SCOPES.events,
     msScope: MS_CALENDAR_SCOPES.readWrite,
-    description: "Accept, tentatively accept or decline an invitation, with an optional note for the organiser.",
+    description: "Accept, tentatively accept or decline an invitation, with an optional note for the organiser. Zoho does not support a note through this tool.",
     input: respondEventInput,
     run: async (api, ctx, a) => {
       await api.respondEvent(ctx, a);

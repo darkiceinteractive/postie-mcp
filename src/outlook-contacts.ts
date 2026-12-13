@@ -18,6 +18,7 @@ import type {
   GetContactArgs,
   ListContactGroupsArgs,
   SearchContactsArgs,
+  SaveSuggestedContactArgs,
   UpdateContactArgs,
 } from "./contacts-tools";
 import type { ToolCtx } from "./tools";
@@ -131,7 +132,7 @@ function personToContact(alias: string, p: GPerson): Contact {
     given_name: clean(p.givenName),
     family_name: clean(p.surname),
     emails: (p.scoredEmailAddresses ?? []).map((e) => e.address?.trim() ?? "").filter(Boolean),
-    phones: (p.phones ?? []).filter((x) => clean(x.number)).map((x) => ({ number: x.number!.trim(), type: x.type === "business" ? "work" : (x.type ?? "other") })),
+    phones: (p.phones ?? []).filter((x) => clean(x.number)).map((x) => ({ number: x.number!.trim(), type: ({ business: "work", home: "home", mobile: "mobile" } as Record<string, string>)[(x.type ?? "").trim().toLowerCase()] ?? "other" })),
     company: clean(p.companyName),
     job_title: clean(p.jobTitle),
     addresses: [],
@@ -271,6 +272,47 @@ export async function createContact(ctx: ToolCtx, a: CreateContactArgs): Promise
   const path = a.groups?.length ? `contactFolders/${enc(a.groups[0])}/contacts` : "contacts";
   const c = await found(graph(ctx).request<GContact>("POST", path, { body }));
   return { account: ctx.alias, contact: toContact(ctx.alias, c) };
+}
+
+export async function saveSuggestedContact(ctx: ToolCtx, a: SaveSuggestedContactArgs): Promise<ContactResult> {
+  if (ctx.callBudget !== undefined && ctx.callBudget < 3) throw new ToolError("Request budget exceeded");
+  const g = graph(ctx);
+  let p: GPerson | undefined, skip = 0;
+  const pages = Math.min(PAGES, (ctx.callBudget ?? PAGES + 2) - 2);
+  for (let i = 0; i < pages; i++) {
+    const result = await g.request<List<GPerson>>("GET", "people", { query: { $select: PEOPLE_FIELDS, $top: PAGE, ...(skip ? { $skip: skip } : {}) }, maxJsonBytes: 1_000_000, noRetry: true });
+    if (!Array.isArray(result.value) || result.value.length > PAGE) throw new ToolError("Microsoft returned an invalid people list.");
+    const matches = result.value.filter(person => person?.id === a.contact_id);
+    if (matches.length > 1) throw new ToolError("Microsoft returned ambiguous suggested contacts.");
+    if (matches.length === 1) { p = matches[0]; break; }
+    if (!result["@odata.nextLink"]) break;
+    if (!result.value.length) throw new ToolError("Microsoft returned an invalid people list.");
+    skip += result.value.length;
+  }
+  if (!p || p.personType?.subclass !== "ImplicitContact" || (p.personType.class && p.personType.class !== "Person")) throw new ToolError("The suggested contact was not found in the bounded people list, or is not a suggested contact. Search again.");
+  if (!Array.isArray(p.phones) || !Array.isArray(p.scoredEmailAddresses)) throw new ToolError("Microsoft omitted contact details needed for a safe copy.");
+  if (p.scoredEmailAddresses.some(email => typeof email?.address !== "string" || !email.address.trim())) throw new ToolError("Microsoft returned an email that cannot be copied safely.");
+  const phoneTypes: Record<string, "work" | "home" | "mobile"> = { business: "work", home: "home", mobile: "mobile" };
+  const phones = p.phones.map(phone => {
+    const type = typeof phone?.type === "string" ? phoneTypes[phone.type.trim().toLowerCase()] : undefined;
+    if (typeof type !== "string" || typeof phone?.number !== "string" || !phone.number.trim()) throw new ToolError("A phone number has no safe Outlook contact slot; nothing was saved.");
+    return { number: phone.number.trim(), type };
+  });
+  const contact = personToContact(ctx.alias, p);
+  if (!(contact.name || contact.given_name || contact.family_name || contact.company || contact.emails.length)) throw new ToolError("The suggested contact has no name, company or email to save.");
+  const body = graphBody({
+    ...(contact.name ? { name: contact.name } : {}), ...(contact.given_name ? { given_name: contact.given_name } : {}),
+    ...(contact.family_name ? { family_name: contact.family_name } : {}), ...(contact.company ? { company: contact.company } : {}),
+    ...(contact.job_title ? { job_title: contact.job_title } : {}), emails: contact.emails, phones,
+  });
+  let saved: GContact;
+  try { saved = await g.request<GContact>("POST", "contacts", { body, noRetry: true }); }
+  catch (e) {
+    if (e instanceof GraphError && e.status >= 400 && e.status < 500) throw e;
+    throw new ToolError("Microsoft did not confirm the contact was saved. Check your contacts before retrying.");
+  }
+  if (!saved || typeof saved.id !== "string" || !saved.id.trim()) throw new ToolError("Microsoft did not confirm the contact was saved. Check your contacts before retrying.");
+  return { account: ctx.alias, contact: toContact(ctx.alias, saved), note: "Copied available name, email, phone, company and job title fields." };
 }
 
 export async function updateContact(ctx: ToolCtx, a: UpdateContactArgs): Promise<ContactResult> {

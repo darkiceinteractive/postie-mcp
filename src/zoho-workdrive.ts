@@ -1,7 +1,8 @@
 import type { FileArgs, FileHandlers, FileItem, FileSharing } from "./files-tools";
+import { checkFileSize, fileContent, uploadBytes } from "./files-tools";
 import type { ToolCtx } from "./tools";
-import { ToolError } from "./tool-common";
-import { ZohoError } from "./zoho-client";
+import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
+import { ZohoError, type ZohoBinary } from "./zoho-client";
 
 // Team, current user, private space and its first page.
 export const WORKDRIVE_ROOT_READS = 4;
@@ -85,7 +86,33 @@ async function root(seq: ReturnType<typeof sequence>, zuid: string | undefined):
   return space.id;
 }
 
-export const zohoWorkdrive: Pick<FileHandlers, "list_folder" | "get_file"> = {
+async function change(ctx: ToolCtx, method: "POST" | "PATCH", path: string, attributes: ObjectValue): Promise<Resource> {
+  if (!ctx.zoho) throw new ToolError("Zoho WorkDrive is not available for this account");
+  const response = await ctx.zoho.request<ObjectValue>("workdrive", method, path, { body: { data: { attributes, type: "files" } }, once: true });
+  if (!object(response) || "errors" in response || "error" in response) throw new ToolError("Zoho WorkDrive did not confirm the change. Check the file before trying again.");
+  return one(response.data, "files");
+}
+
+export const zohoWorkdrive: FileHandlers = {
+  async search_files(ctx, args) {
+    const seq = sequence(ctx, 2);
+    const zuid = ctx.zoho?.zuid;
+    if (!zuid || !/^\d+$/.test(zuid)) throw new ToolError("Zoho WorkDrive could not identify the account.");
+    const teams = await seq.get(`/users/${zuid}/teams`);
+    if (moreLink(teams)) throw new ToolError("Zoho WorkDrive returned more than one page of teams; search cannot cover them safely.");
+    const list = resources(Array.isArray(teams.data) ? teams.data : [teams.data], "teams");
+    const files: FileItem[] = [];
+    let more = false;
+    for (const team of list) {
+      if (!seq.remaining || files.length >= args.max_results) { more = true; break; }
+      const response = await seq.get(`/teams/${segment(team.id)}/records`, { "search[all]": args.query, "page[limit]": 50, "page[offset]": 0 });
+      const data = resources(response.data, "files");
+      if (data.length > 50) throw new ToolError("Zoho WorkDrive returned too many search results.");
+      files.push(...data.filter(r => Number(r.attributes?.status) !== 51).map(r => item(r, zuid)));
+      if (moreLink(response) || data.length === 50) more = true;
+    }
+    return { account: ctx.alias, files: files.slice(0, args.max_results), ...(more || files.length > args.max_results ? { more: true as const } : {}) };
+  },
   async list_folder(ctx: ToolCtx, args: FileArgs["list_folder"]) {
     if (args.folder_id !== undefined) id(args.folder_id);
     const seq = sequence(ctx, args.folder_id ? 1 : WORKDRIVE_ROOT_READS);
@@ -125,5 +152,78 @@ export const zohoWorkdrive: Pick<FileHandlers, "list_folder" | "get_file"> = {
       if (mapped) sharing.push({ type: "user", who: a.email_id, role: mapped });
     }
     return { account: ctx.alias, file: { ...file, shared: permissions.length ? true : null, sharing, sharing_truncated: true as const, sharing_note: "Direct user shares shown where their roles are recognised. Team, inherited and external-link access may also exist." } };
+  },
+  async read_file(ctx: ToolCtx, args: FileArgs["read_file"]) {
+    const fileId = segment(args.file_id);
+    const seq = sequence(ctx, 2);
+    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx.zoho?.zuid);
+    if (file.id !== args.file_id || file.kind !== "file") throw new ToolError("Zoho WorkDrive did not return the requested file.");
+    checkFileSize(file.size);
+    const content = await ctx.zoho!.request<ZohoBinary>("workdrive-download", "GET", `/${fileId}`, { binary: true, maxBytes: MAX_ATTACHMENT_BYTES, retryOnThrottle: false });
+    if (!content || !(content.bytes instanceof ArrayBuffer)) throw new ToolError("Zoho WorkDrive returned invalid file content.");
+    return fileContent(ctx, file, new Uint8Array(content.bytes), args.as_text);
+  },
+  async create_folder(ctx, args) {
+    if (args.name.length > 200) throw new ToolError("Zoho WorkDrive folder names cannot exceed 200 characters.");
+    const seq = sequence(ctx, args.parent_id ? 1 : 4);
+    const parent = args.parent_id ? id(args.parent_id) : await root(seq, ctx.zoho?.zuid);
+    const resource = await change(ctx, "POST", "/files", { parent_id: parent, name: args.name });
+    const file = item(resource, ctx.zoho?.zuid);
+    if (file.kind !== "folder") throw new ToolError("Zoho WorkDrive did not confirm folder creation. Check the folder before trying again.");
+    return { account: ctx.alias, file };
+  },
+  async upload_file(ctx, args) {
+    const bytes = uploadBytes(args);
+    const seq = sequence(ctx, args.parent_id ? 2 : 5);
+    const parent = args.parent_id ? id(args.parent_id) : await root(seq, ctx.zoho?.zuid);
+    const multipart = new FormData();
+    multipart.set("parent_id", parent);
+    multipart.set("filename", encodeURIComponent(args.name));
+    multipart.set("override-name-exist", "false");
+    multipart.set("content", new Blob([new Uint8Array(bytes)], { type: args.mime_type ?? "application/octet-stream" }), args.name);
+    const response = await ctx.zoho!.request<ObjectValue>("workdrive", "POST", "/upload", { multipart, once: true });
+    if (!object(response) || !Array.isArray(response.data) || response.data.length !== 1 || !object(response.data[0]) || !object(response.data[0].attributes)) throw new ToolError("Zoho did not confirm the upload. Check the folder before trying again.");
+    const uploadedId = id(response.data[0].attributes.resource_id);
+    const file = item(one((await seq.get(`/files/${segment(uploadedId)}`)).data, "files"), ctx.zoho?.zuid);
+    if (file.id !== uploadedId || file.kind !== "file") throw new ToolError("Zoho did not confirm the uploaded file. Check the folder before trying again.");
+    return { account: ctx.alias, file };
+  },
+  async rename_file(ctx, args) {
+    const resource = await change(ctx, "PATCH", `/files/${segment(args.file_id)}`, { name: args.name });
+    const file = item(resource, ctx.zoho?.zuid);
+    if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file.");
+    return { account: ctx.alias, file };
+  },
+  async move_file(ctx, args) {
+    const resource = await change(ctx, "PATCH", `/files/${segment(args.file_id)}`, { parent_id: id(args.folder_id) });
+    const file = item(resource, ctx.zoho?.zuid);
+    if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file.");
+    return { account: ctx.alias, file };
+  },
+  async trash_file(ctx, args) {
+    const resource = await change(ctx, "PATCH", `/files/${segment(args.file_id)}`, { status: "51" });
+    if (resource.id !== args.file_id || Number(resource.attributes?.status) !== 51) throw new ToolError("Zoho WorkDrive did not confirm the file was trashed. Check it before trying again.");
+    return { account: ctx.alias, file_id: args.file_id, trashed: true };
+  },
+  async share_file(ctx, args) {
+    const fileId = segment(args.file_id);
+    const seq = sequence(ctx, 1 + args.with.length);
+    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx.zoho?.zuid);
+    if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file.");
+    const role = args.role === "writer" ? 5 : file.kind === "folder" ? 6 : 34;
+    const shared: string[] = [];
+    for (const email of args.with) {
+      try {
+        const body = { data: { type: "permissions", attributes: { resource_id: args.file_id, email_id: email, shared_type: "personal", role_id: String(role), send_notification_mail: args.notify } } };
+        const response = await ctx.zoho!.request<ObjectValue>("workdrive", "POST", "/permissions", { body, once: true });
+        const permission = one(response.data, "permissions");
+        if (permission.attributes?.email_id !== email || Number(permission.attributes?.role_id) !== role || permission.attributes?.resource_id !== args.file_id) throw new ToolError("Zoho did not confirm the requested share.");
+        shared.push(email);
+      } catch (e) {
+        if (shared.length) throw new ToolError(`Zoho sharing stopped after ${shared.length} confirmed shares. Check file access before retrying.`);
+        throw e;
+      }
+    }
+    return { account: ctx.alias, file_id: args.file_id, shared_with: shared, role: args.role, notified: args.notify, note: "WorkDrive documents this endpoint for individual team members; external access depends on the organisation's settings." };
   },
 };

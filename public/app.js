@@ -846,6 +846,11 @@ function toolsRow(state, a, i, span) {
   return row;
 }
 
+function serviceDescription(service, provider) {
+  if (service.id === "docs" && provider === "zoho") return "Writer requires full document editor and WorkDrive file, organisation and workspace access, even to read. Use the switches to restrict creation.";
+  return service.description;
+}
+
 // What this account may be asked for beyond mail. Allow goes back through the provider's sign-in for this same account, asking for what it already holds plus the service.
 function permissionsPanel(state, a) {
   const items = [
@@ -862,7 +867,8 @@ function permissionsPanel(state, a) {
       const href = allowHref(a, s.id);
       const areaTools = area?.id === s.id ? state.tools.filter((t) => area.groups.some((g) => g.id === t.group)) : [];
       const applicable = areaTools.filter((t) => !t.providers || t.providers.includes(a.provider));
-      const description = applicable.length && applicable.length < areaTools.length ? applicable.map((t) => t.name).join(", ") : s.description;
+      const description = s.id === "docs" && a.provider === "zoho" ? serviceDescription(s, a.provider)
+        : applicable.length && applicable.length < areaTools.length ? applicable.map((t) => t.name).join(", ") : s.description;
       return el(
         "li",
         {},
@@ -1089,7 +1095,7 @@ function renderSignedIn(setup, state) {
   const servicesFor = (provider) => state.services.filter((service) => {
     const area = state.areas.find((entry) => entry.id === service.id);
     return (!service.providers || service.providers.includes(provider)) && (!area || area.providers.includes(provider));
-  });
+  }).map((service) => ({ ...service, description: serviceDescription(service, provider) }));
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
   const msReady = !!state.microsoft?.configured;

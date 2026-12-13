@@ -85,7 +85,7 @@ async function accounts() {
 
 describe("slides", () => {
   it("registers the exact consent scopes", () => {
-    expect(SERVICES.slides.scopes).toEqual({ google: [SLIDES_SCOPES.read, SLIDES_SCOPES.drive, SLIDES_SCOPES.edit], microsoft: ["Files.Read"], zoho: [] });
+    expect(SERVICES.slides.scopes).toEqual({ google: [SLIDES_SCOPES.read, SLIDES_SCOPES.drive, SLIDES_SCOPES.edit], microsoft: ["Files.Read"], zoho: ["ZohoShow.showdocslist.READ"] });
   });
   it("adds slide scopes to existing account grants", async () => {
     const a = await seed("g@example.test");
@@ -177,7 +177,7 @@ describe("slides", () => {
   });
   it("refuses unsupported Microsoft tools, missing permission and switched-off writes", async () => {
     const a = await accounts();
-    for (const [name, args] of [["read_slides", m], ["create_presentation", { account: "m", title: "x" }], ["append_slide", { ...m, title: "x", text: "y" }], ["replace_slide_text", { ...m, slide_id: "s1", find: "x", replace: "y", revision: "r" }]] as const) {
+    for (const [name, args] of [["append_slide", { ...m, title: "x", text: "y" }], ["replace_slide_text", { ...m, slide_id: "s1", find: "x", replace: "y", revision: "r" }]] as const) {
       expect((await call(name, args)).text).toMatch(/not available/);
     }
     await stub().setSwitch(a.sub, { group: "slides_edit" }, false);

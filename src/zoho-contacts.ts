@@ -1,6 +1,6 @@
 import type { ToolCtx } from "./tools";
 import { ToolError, untrusted } from "./tool-common";
-import { boundContactSearch, type Contact, type ContactGroupsResult, type ContactResult, type GetContactArgs, type ListContactGroupsArgs, type SearchContactsArgs } from "./contacts-tools";
+import { boundContactSearch, type Contact, type ContactGroupsResult, type ContactResult, type CreateContactArgs, type DeleteContactArgs, type GetContactArgs, type ListContactGroupsArgs, type SearchContactsArgs } from "./contacts-tools";
 
 type Row = Record<string, unknown>;
 const details = "emails,phones,address,categories";
@@ -67,4 +67,33 @@ export async function listContactGroups(ctx: ToolCtx, _a: ListContactGroupsArgs)
     return typeof c.category_id === "string" && /^\d{1,128}$/.test(c.category_id) && name ? [{ id: c.category_id, name }] : [];
   });
   return { account: ctx.alias, groups };
+}
+
+export async function createContact(ctx: ToolCtx, a: CreateContactArgs): Promise<ContactResult> {
+  if (a.groups !== undefined) throw new ToolError("Zoho contact categories cannot be set when creating a contact.");
+  if (a.name !== undefined && (a.given_name !== undefined || a.family_name !== undefined)) throw new ToolError("For Zoho contacts, give a full name or separate given and family names, not both.");
+  const birthday = a.birthday?.split("-");
+  const contact = {
+    ...(a.name !== undefined || a.given_name !== undefined ? { first_name: a.given_name ?? a.name } : {}),
+    ...(a.family_name !== undefined ? { last_name: a.family_name } : {}),
+    ...(a.emails !== undefined ? { emails: a.emails.map((email_id, i) => ({ email_id, ...(i === 0 ? { is_primary: true } : {}) })) } : {}),
+    ...(a.phones !== undefined ? { phones: a.phones } : {}),
+    ...(a.company !== undefined ? { company: a.company } : {}),
+    ...(a.job_title !== undefined ? { job_title: a.job_title } : {}),
+    ...(a.addresses !== undefined ? { address: a.addresses.map((street_addr) => ({ street_addr })) } : {}),
+    ...(birthday ? { birth_year: birthday[0], birth_month: birthday[1], birth_day: birthday[2] } : {}),
+    ...(a.notes !== undefined ? { notes: a.notes } : {}),
+  };
+  const response = await client(ctx).request<{ contacts?: { contact_id?: unknown } }>("contacts", "POST", "/accounts/self/contacts", { body: { contacts: [contact] }, once: true });
+  let id: string;
+  try { id = idOf(response.contacts?.contact_id); } catch { throw new ToolError("Zoho did not confirm the new contact's id. Check contacts before trying again."); }
+  try { return await getContact(ctx, { account: a.account, contact_id: id }); }
+  catch { throw new ToolError(`Zoho created contact ${id}, but it could not be read back. Check the contact before trying again.`); }
+}
+
+export async function deleteContact(ctx: ToolCtx, a: DeleteContactArgs) {
+  const id = idOf(a.contact_id);
+  const response = await client(ctx).request<{ status_code?: unknown }>("contacts", "DELETE", `/accounts/self/contacts/${encodeURIComponent(id)}`, { once: true });
+  if (response.status_code !== 204) throw new ToolError("Zoho did not confirm that the contact was deleted. Check before trying again.");
+  return { account: ctx.alias, contact_id: id, deleted: true as const };
 }

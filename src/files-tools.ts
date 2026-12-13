@@ -17,7 +17,7 @@ import type { ToolCtx, ToolDef } from "./tools";
 export const FILE_SCOPES = {
   google: { read: "https://www.googleapis.com/auth/drive.readonly", write: "https://www.googleapis.com/auth/drive" },
   microsoft: { read: "Files.Read", write: "Files.ReadWrite" },
-  zoho: { read: "WorkDrive.files.READ", users: "WorkDrive.users.READ", team: "WorkDrive.team.READ" },
+  zoho: { read: "WorkDrive.files.READ", users: "WorkDrive.users.READ", team: "WorkDrive.team.READ", download: "ZohoFiles.files.READ", create: "WorkDrive.files.CREATE", update: "WorkDrive.files.UPDATE", search: "ZohoSearch.securesearch.READ", sharing: "WorkDrive.files.sharing.CREATE" },
 } as const;
 
 export const MAX_SHARING_ENTRIES = 100;
@@ -181,7 +181,7 @@ const ROWS: { [K in FileToolName]: RowMeta } = {
     ...READ,
     allowAll: true,
     readOnly: true,
-    description: 'Search file names and contents in Google Drive or OneDrive. `account` may be "all" to search every enabled account (up to 10). Trashed files are left out.',
+    description: 'Search file names and contents. `account` may be "all" to search every enabled account (up to 10). WorkDrive searches discovered teams, and more indicates results may be incomplete. Trashed files are left out.',
   },
   list_folder: {
     title: "List folder",
@@ -243,22 +243,28 @@ const ROWS: { [K in FileToolName]: RowMeta } = {
     group: "share",
     ...WRITE,
     destructive: true,
-    description: "Share a file or folder with people by email address, to view or to edit. Off by default; the owner enables it per account.",
+    description: "Share a file or folder with people by email address, to view or to edit. WorkDrive documents individual team members; external access depends on organisation settings. Off by default; the owner enables it per account.",
   },
 };
 
 /** The files tool rows, each calling the given provider's handler. */
-export function fileTools(h: { google: FileHandlers; microsoft: FileHandlers; zoho?: Pick<FileHandlers, "list_folder" | "get_file"> }): ToolDef[] {
+type ZohoFileName = "search_files" | "list_folder" | "get_file" | "read_file" | "create_folder" | "upload_file" | "rename_file" | "move_file" | "trash_file" | "share_file";
+export function fileTools(h: { google: FileHandlers; microsoft: FileHandlers; zoho?: Pick<FileHandlers, ZohoFileName> }): ToolDef[] {
   return (Object.keys(ROWS) as FileToolName[]).map((name) => ({
     name,
     ...ROWS[name],
     input: FILE_INPUTS[name] as unknown as ToolDef["input"],
     handler: (ctx: ToolCtx, a: any) => h.google[name](ctx, a),
     outlook: (ctx: ToolCtx, a: any) => h.microsoft[name](ctx, a),
-    ...((name === "list_folder" || name === "get_file") && h.zoho ? {
+    ...(h.zoho ? {
       zoho: (ctx: ToolCtx, a: any) => h.zoho![name](ctx, a),
-      zohoScope: FILE_SCOPES.zoho.read,
+      zohoScope: name === "create_folder" || name === "upload_file" ? FILE_SCOPES.zoho.create : name === "rename_file" || name === "move_file" || name === "trash_file" ? FILE_SCOPES.zoho.update : name === "search_files" ? FILE_SCOPES.zoho.search : name === "share_file" ? FILE_SCOPES.zoho.sharing : FILE_SCOPES.zoho.read,
       ...(name === "list_folder" ? { requiredScopes: (provider: string, args: { folder_id?: string }) => provider === "zoho" && !args?.folder_id ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [] } : {}),
+      ...(name === "read_file" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.download] : [] } : {}),
+      ...(name === "create_folder" ? { requiredScopes: (provider: string, args: { parent_id?: string }) => provider === "zoho" && !args?.parent_id ? [FILE_SCOPES.zoho.read, FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [] } : {}),
+      ...(name === "upload_file" ? { requiredScopes: (provider: string, args: { parent_id?: string }) => provider === "zoho" ? [FILE_SCOPES.zoho.read, ...(!args?.parent_id ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [])] : [] } : {}),
+      ...(name === "search_files" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [] } : {}),
+      ...(name === "share_file" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.read] : [] } : {}),
     } : {}),
   }));
 }

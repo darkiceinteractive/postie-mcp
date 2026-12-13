@@ -57,7 +57,9 @@ zohoJourney("mail", async ({ call, deny, account, email }) => {
   expect(box.messages.find((m) => m.messageId === forward.draft_id.split("_")[1] && m.folderId === ZOHO_FOLDER_IDS.drafts)).toBeUndefined();
   expect((await call("send_draft", { account, draft_id: updated.draft_id })).sent).toBe(true);
   expect(zohoFake.sent).toEqual(expect.arrayContaining([expect.objectContaining({ toAddress: "bob@example.test", subject: "Draft", content: "Updated" })]));
-  for (const name of ["list_filters", "create_filter", "list_send_as"]) {
+  const sendAs = await call("list_send_as", { account });
+  expect(sendAs.sendAs).toEqual(expect.arrayContaining([expect.objectContaining({ sendAsEmail: email, enabled: true })]));
+  for (const name of ["list_filters", "create_filter"]) {
     expect(await deny(name, { account, from: "alice@example.test" })).toMatch(/not available for Zoho/i);
   }
   expect((await call("add_account")).url).toMatch(/^https?:\/\//);

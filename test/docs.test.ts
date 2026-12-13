@@ -145,14 +145,14 @@ describe("documents", () => {
     expect((await call("get_document", word)).value).toMatchObject({ title: "Example.docx", revision: "rev-1" });
     expect((await call("export_document", { ...word, format: "pdf" })).value).toMatchObject({ bytes: 4, format: "pdf" });
     expect(calls.at(-1)?.auth).toBeNull();
-    expect((await call("export_document", { ...word, format: "text" })).text).toMatch(/PDF only/);
+    expect((await call("export_document", { ...word, format: "text" })).ok).toBe(false);
     size = 1_000_001;
     expect((await call("export_document", { ...word, format: "pdf" })).value).toMatchObject({ bytes: 1_000_000, truncated: expect.any(String) });
   });
   it("refuses Microsoft text and edit tools", async () => {
     await microsoft();
     for (const [name, args] of [
-      ["read_document", word], ["create_document", { account: "word", title: "A" }], ["append_document_text", { ...word, text: "x" }],
+      ["append_document_text", { ...word, text: "x" }],
       ["replace_document_text", { ...word, match: "x", replacement: "y", revision: "r", expected_count: 1 }],
     ] as const) expect((await call(name, args)).ok).toBe(false);
   });

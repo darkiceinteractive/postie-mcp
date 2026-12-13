@@ -474,7 +474,7 @@ function contactsRoute(request: Request, url: URL, path: string, mailbox: string
     const q = (url.searchParams.get("$search") ?? "").replace(/^"|"$/g, "").toLowerCase();
     const out = (msFake.people[mailbox] ?? [])
       .filter((p) => `${p.displayName} ${p.scoredEmailAddresses.map((e) => e.address).join(" ")}`.toLowerCase().includes(q))
-      .map(({ subclass, ...p }) => ({ ...p, personType: { class: "Person", subclass } }));
+      .map(({ subclass, ...p }) => ({ ...p, phones: p.phones ?? [], personType: { class: "Person", subclass } }));
     return page(out, url);
   }
   return undefined;

@@ -26,7 +26,7 @@ export const CONTACT_SCOPES = {
     write: MS_SCOPES.contactsWrite,
     people: MS_SCOPES.people,
   },
-  zoho: { read: "zohocontacts.contactapi.READ" },
+  zoho: { read: "zohocontacts.contactapi.READ", create: "zohocontacts.contactapi.CREATE", delete: "zohocontacts.contactapi.DELETE" },
 } as const;
 
 /** saved: in the address book. suggested: Google "Other contacts" or Microsoft ranked people. org: a directory entry. */
@@ -239,10 +239,13 @@ export const CONTACT_TOOLS: ToolDef[] = [
     group: "contacts_edit",
     scope: CONTACT_SCOPES.google.write,
     msScope: CONTACT_SCOPES.microsoft.write,
+    zohoScope: CONTACT_SCOPES.zoho.create,
+    requiredScopes: (provider) => provider === "zoho" ? [CONTACT_SCOPES.zoho.read] : [],
     description: "Add a contact to one named account. Give at least a name, an email address or a company.",
     input: createContactInput,
     handler: google.createContact,
     outlook: outlook.createContact,
+    zoho: zoho.createContact,
   }),
   tool({
     name: "update_contact",
@@ -261,10 +264,18 @@ export const CONTACT_TOOLS: ToolDef[] = [
     title: "Save suggested contact",
     group: "contacts_edit",
     scope: CONTACT_SCOPES.google.write,
-    additionalScope: CONTACT_SCOPES.google.other,
-    description: "Copy a suggested contact (from search_contacts with include_suggested) into saved contacts. Google only.",
+    msScope: CONTACT_SCOPES.microsoft.write,
+    requiredScopes: (provider) => {
+      switch (provider) {
+        case "google": return [CONTACT_SCOPES.google.other];
+        case "microsoft": return [CONTACT_SCOPES.microsoft.people];
+        case "zoho": return [];
+      }
+    },
+    description: "Copy a suggested contact (from search_contacts with include_suggested) into saved contacts on Google or Microsoft.",
     input: saveSuggestedContactInput,
     handler: google.saveSuggestedContact,
+    outlook: outlook.saveSuggestedContact,
   }),
   tool({
     name: "delete_contact",
@@ -273,9 +284,11 @@ export const CONTACT_TOOLS: ToolDef[] = [
     scope: CONTACT_SCOPES.google.write,
     msScope: CONTACT_SCOPES.microsoft.write,
     destructive: true,
+    zohoScope: CONTACT_SCOPES.zoho.delete,
     description: "Delete one saved contact. It cannot be undone. Off by default; the owner enables it per account.",
     input: deleteContactInput,
     handler: google.deleteContact,
     outlook: outlook.deleteContact,
+    zoho: zoho.deleteContact,
   }),
 ];
