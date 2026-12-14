@@ -745,7 +745,7 @@ describe("account page in headless Chrome", { skip }, () => {
       await ev(PAGE_HELPERS);
       assert.deepEqual(starts, [{ path: "/google/start", services: ["calendar"], account: null }]);
       const added = await perms("added-1");
-      for (const [name, state] of [["Mail", "Always included"], ["Mail settings", null], ["Calendar", "Allowed"], ["Files", null]]) assert.equal(added.find((p) => p.name === name)?.state, state);
+      for (const [name, state] of [["Mail", "Included"], ["Mail settings", null], ["Calendar", "Allowed"], ["Files", null]]) assert.equal(added.find((p) => p.name === name)?.state, state);
     });
 
     test("the Permissions panel starts closed, opens from a labelled button, and lists Mail then each service", async () => {
@@ -773,14 +773,14 @@ describe("account page in headless Chrome", { skip }, () => {
       const [personal, studio] = [await subOf("personal"), await subOf("studio")];
       const personalPerms = await perms("personal");
       for (const permission of [
-        { name: "Mail", state: "Always included", allow: null, allowName: null },
+        { name: "Mail", state: "Included", allow: null, allowName: null },
         { name: "Mail settings", state: "Allowed", allow: null, allowName: null },
         { name: "Calendar", state: null, allow: `/google/start?account=${personal}&services=calendar`, allowName: "Allow Calendar for personal" },
         { name: "Files", state: null, allow: `/google/start?account=${personal}&services=files`, allowName: "Allow Files for personal" },
       ]) assert.deepEqual(personalPerms.find((p) => p.name === permission.name), permission);
       const studioPerms = await perms("studio");
       for (const permission of [
-        { name: "Mail", state: "Always included", allow: null, allowName: null },
+        { name: "Mail", state: "Included", allow: null, allowName: null },
         { name: "Mail settings", state: null, allow: `/google/start?account=${studio}&services=settings`, allowName: "Allow Mail settings for studio" },
         { name: "Calendar", state: null, allow: `/google/start?account=${studio}&services=calendar`, allowName: "Allow Calendar for studio" },
         { name: "Files", state: null, allow: `/google/start?account=${studio}&services=files`, allowName: "Allow Files for studio" },
@@ -847,7 +847,7 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.equal(studio.services.calendar, true);
       assert.equal(studio.services.files, false);
       const studioPerms = await perms("studio");
-      for (const [name, state] of [["Mail", "Always included"], ["Mail settings", null], ["Calendar", "Allowed"], ["Files", null]]) assert.equal(studioPerms.find((p) => p.name === name)?.state, state);
+      for (const [name, state] of [["Mail", "Included"], ["Mail settings", null], ["Calendar", "Allowed"], ["Files", null]]) assert.equal(studioPerms.find((p) => p.name === name)?.state, state);
     });
 
     test("link_error=wrong_account gets a plain message and no raw code", async () => {

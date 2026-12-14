@@ -2,11 +2,12 @@ import type { CalendarApi, CalendarEvent, CalendarInfo, ListEventsArgs, Skipped 
 import type { ToolCtx } from "./tools";
 import { bareAddress, ToolError } from "./tool-common";
 import { ZohoError } from "./zoho-client";
+import { originalSlot } from "./calendar-occurrence";
 
 type ZCalendar = { uid: string; name?: string; isdefault?: boolean; privilege?: string; timezone?: string };
 type ZEvent = {
   uid: string; etag?: string | number; estatus?: string; title?: string; isallday?: boolean; dateandtime?: { start?: string; end?: string; timezone?: string };
-  location?: string; description?: string; organizer?: string; rrule?: string;
+  location?: string; description?: string; organizer?: string; rrule?: string; recurrenceid?: string;
   attendees?: { email?: string; status?: string }[];
 };
 
@@ -66,9 +67,22 @@ function event(e: ZEvent, calendar: string, calendarTimezone?: string): Calendar
   const end = iso(e.dateandtime.end, e.isallday);
   if (!(Date.parse(end) > Date.parse(start))) throw new ToolError("Zoho Calendar returned an invalid event time");
   if (e.attendees !== undefined && !Array.isArray(e.attendees)) throw new ToolError("Zoho Calendar returned invalid attendees");
+  let slot: string | null = null;
+  if (typeof e.recurrenceid === "string" && e.recurrenceid) {
+    try { slot = iso(e.recurrenceid, e.isallday); }
+    catch { /* An unknown recurrence tag must not invalidate an otherwise readable event. */ }
+  }
   const responses: Record<string, "accepted" | "tentative" | "declined" | "needs_action"> = { ACCEPTED: "accepted", TENTATIVE: "tentative", DECLINED: "declined" };
   return {
     id: e.uid, calendar, title: typeof e.title === "string" ? e.title : "", start, end,
+    occurrence: {
+      series_id: slot ? e.uid : null,
+      original_start: slot ? originalSlot(slot) : null,
+      original_timezone: slot && !e.isallday ? (slot.endsWith("Z") ? "UTC" : slot.slice(-6)) : null,
+      kind: slot ? "occurrence" : e.rrule && !e.recurrenceid ? "series" : "unknown",
+      status: e.estatus === "deleted" || e.estatus === "cancelled" ? "cancelled" : "unknown",
+      revision: typeof e.etag === "string" || typeof e.etag === "number" ? String(e.etag) : null,
+    },
     timezone: typeof e.dateandtime.timezone === "string" && e.dateandtime.timezone ? e.dateandtime.timezone : calendarTimezone ?? null, all_day: e.isallday,
     location: typeof e.location === "string" ? e.location : null,
     description: typeof e.description === "string" ? e.description : null,
@@ -166,10 +180,12 @@ export const zohoCalendar: CalendarApi = {
         for (const raw of list<ZEvent>(body, "events")) {
           const item = event(raw, id, zones.get(id));
           if (!overlaps(item, from, to, dateCache)) continue;
-          if (a.query && !`${item.title} ${item.description ?? ""} ${item.location ?? ""}`.toLowerCase().includes(a.query.toLowerCase())) continue;
-          if (events.some((e) => e.calendar === id && e.id === item.id && e.start === item.start)) continue;
-          events.push(item);
           const startAt = (e: CalendarEvent) => e.all_day && e.timezone ? localMidnight(e.start, e.timezone, dateCache) : Date.parse(e.start);
+          // Assign an event spanning multiple chunks to the first chunk it overlaps.
+          if (!overlaps(item, cursor, end, dateCache) || (cursor > from && startAt(item) < cursor)) continue;
+          if (a.query && !`${item.title} ${item.description ?? ""} ${item.location ?? ""}`.toLowerCase().includes(a.query.toLowerCase())) continue;
+          if (item.occurrence?.original_start && events.some((e) => e.calendar === id && e.id === item.id && e.occurrence?.original_start === item.occurrence?.original_start)) continue;
+          events.push(item);
           events.sort((x, y) => startAt(x) - startAt(y));
           if (events.length > a.max_results + 1) events.pop();
         }

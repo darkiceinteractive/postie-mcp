@@ -324,7 +324,11 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   const search = url.searchParams.get("$search");
   if (search) {
     const text = search.replace(/^"|"$/g, "").toLowerCase();
-    if (!text.includes(":")) out = out.filter((m) => `${m.subject} ${m.body.content}`.toLowerCase().includes(text));
+    if (!text.includes(":")) out = out.filter((m) => {
+      const participants = [m.from, ...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])];
+      return `${m.subject} ${m.body.content}`.toLowerCase().includes(text) ||
+        participants.some(p => p?.emailAddress.address.toLowerCase() === text);
+    });
     // Real Graph left Deleted Items out of a mailbox-wide $search (seen 9 Dec 2026).
     if (!folder) out = out.filter((m) => m.parentFolderId !== FOLDER_IDS.deleteditems);
   }

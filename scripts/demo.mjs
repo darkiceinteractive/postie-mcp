@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import { build } from "esbuild";
 
 const check = process.argv.slice(2).includes("--check");
-if (process.argv.slice(2).some(arg => arg !== "--check") || process.argv.slice(2).length > 1) throw new Error("Usage: node scripts/demo.mjs [--check]");
+const research = process.argv.slice(2).includes("--research");
+if (process.argv.slice(2).some(arg => arg !== "--check" && arg !== "--research") || process.argv.slice(2).length > 1) throw new Error("Usage: node scripts/demo.mjs [--check|--research]");
 const ids = { ZOHO_CLIENT_ID: "", GOOGLE_CLIENT_ID: "test-client.apps.googleusercontent.com", MICROSOFT_CLIENT_ID: "11111111-2222-3333-4444-555555555555" };
 for (const [name, expected] of Object.entries(ids)) {
   if (process.env[name] && process.env[name] !== expected) throw new Error(`${name} is configured with a non-demo value`);
@@ -25,7 +26,7 @@ const vars = {
   GOOGLE_OAUTH_BASE: "http://127.0.0.1:8792/oauth", GOOGLE_AUTH_URL: "http://127.0.0.1:8792/auth",
   MICROSOFT_LOGIN_BASE: "http://127.0.0.1:8792/mslogin", GRAPH_API_BASE: "http://127.0.0.1:8792/graph",
 };
-const baseEnv = check ? Object.fromEntries(["PATH", "HOME", "TMPDIR", "SYSTEMROOT"].filter(key => process.env[key]).map(key => [key, process.env[key]])) : { ...process.env };
+const baseEnv = check || research ? Object.fromEntries(["PATH", "HOME", "TMPDIR", "SYSTEMROOT"].filter(key => process.env[key]).map(key => [key, process.env[key]])) : { ...process.env };
 const childEnv = { ...baseEnv, CI: "1", WRANGLER_HIDE_BANNER: "true", WRANGLER_SEND_METRICS: "false", DO_NOT_TRACK: "1" };
 const children = new Set();
 const terminated = new WeakSet();
@@ -62,7 +63,7 @@ async function shutdown() {
   clearTimeout(timer);
   for (const child of children) signalChild(child, "SIGKILL");
   await exited;
-  if (check && scratch) await rm(scratch, { recursive: true, force: true });
+  if ((check || research) && scratch) await rm(scratch, { recursive: true, force: true });
 }
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => {
   interrupted = true; unexpected = `Interrupted by ${signal}`;
@@ -113,9 +114,9 @@ try {
     try { await freePort(port); } catch (error) { if (error.code === "EADDRINUSE") throw new Error(`Demo port ${port} is already in use`); throw error; }
   }
   await mkdir(".wrangler", { recursive: true });
-  scratch = check ? await mkdtemp(".wrangler/demo-check-") : ".wrangler/demo";
+  scratch = check || research ? await mkdtemp(`.wrangler/${research ? "research-preview" : "demo-check"}-`) : ".wrangler/demo";
   await mkdir(scratch, { recursive: true });
-  if (check) { childEnv.HOME = resolve(scratch); childEnv.XDG_CONFIG_HOME = resolve(scratch, "config"); }
+  if (check || research) { childEnv.HOME = resolve(scratch); childEnv.XDG_CONFIG_HOME = resolve(scratch, "config"); }
   const fakePath = join(scratch, "fake-server.mjs"), envPath = join(scratch, "demo.env");
   await build({ entryPoints: ["scripts/fake-server.ts"], bundle: true, platform: "node", format: "esm", packages: "external", outfile: fakePath });
   await writeFile(envPath, Object.entries(vars).map(([key, value]) => `${key}=${value}`).join("\n") + "\n", { mode: 0o600 });
@@ -126,7 +127,12 @@ try {
   if (config.length) console.log("Checking the Worker from the installed npm tarball");
   start(process.execPath, ["node_modules/wrangler/bin/wrangler.js", "dev", ...config, "--local", "--ip", "127.0.0.1", "--port", "8791", "--persist-to", resolve(scratch), "--env-file", resolve(envPath)], childEnv, true);
   await waitReady("http://127.0.0.1:8791/__demo/setup", { method: "POST" });
-  console.log("Demo ready at http://127.0.0.1:8791/");
+  console.log(`${research ? "Research preview" : "Demo"} ready at http://127.0.0.1:8791/`);
+  if (research) {
+    console.log("Synthetic Google and Microsoft accounts only. MCP: http://127.0.0.1:8791/mcp");
+    await runCheck("scripts/health.mjs");
+    console.log("Nine-area synthetic read checks passed. Press Ctrl+C to stop.");
+  }
   if (check) {
     await runCheck("scripts/health.mjs");
     await runCheck("scripts/transport-check.mjs");

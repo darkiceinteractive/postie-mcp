@@ -21,6 +21,7 @@ import { GraphError, type GraphClient } from "./graph";
 import { recipient } from "./outlook-tools";
 import { ToolError } from "./tool-common";
 import type { ToolCtx } from "./tools";
+import { originalSlot } from "./calendar-occurrence";
 
 type GTime = { dateTime: string; timeZone: string };
 type GAddress = { emailAddress?: { name?: string; address?: string } };
@@ -45,6 +46,8 @@ type GEvent = {
   recurrence?: GRecurrence | null;
   type?: string;
   seriesMasterId?: string;
+  originalStart?: string;
+  changeKey?: string;
   showAs?: string;
   responseStatus?: { response?: string };
   calendar?: { id?: string };
@@ -53,7 +56,7 @@ type GCalendar = { id: string; name?: string; isDefaultCalendar?: boolean; canEd
 type Page<T> = { value?: T[]; "@odata.nextLink"?: string };
 
 const enc = encodeURIComponent;
-const LIST_FIELDS = "id,subject,start,end,isAllDay,isCancelled,location,bodyPreview,attendees,organizer,webLink,originalStartTimeZone,recurrence";
+const LIST_FIELDS = "id,subject,start,end,isAllDay,isCancelled,location,bodyPreview,attendees,organizer,webLink,originalStartTimeZone,recurrence,type,seriesMasterId,originalStart,changeKey";
 const BUSY_FIELDS = "start,end,showAs,isCancelled,responseStatus";
 const PAGE_SIZE = 250;
 const MAX_PAGES = 5;
@@ -234,6 +237,14 @@ function toEvent(g: GEvent, calendar: string): CalendarEvent {
   return {
     id: g.id,
     calendar,
+    occurrence: {
+      series_id: g.seriesMasterId ?? null,
+      original_start: originalSlot(g.originalStart),
+      original_timezone: g.originalStartTimeZone ?? null,
+      kind: g.type === "singleInstance" ? "single" : g.type === "occurrence" ? "occurrence" : g.type === "exception" ? "exception" : g.type === "seriesMaster" ? "series" : "unknown",
+      status: g.isCancelled === true ? "cancelled" : g.isCancelled === false ? "active" : "unknown",
+      revision: g.changeKey ?? null,
+    },
     title: g.subject ?? "",
     start: at(s),
     end: at(e),

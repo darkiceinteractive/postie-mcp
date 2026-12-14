@@ -41,6 +41,7 @@ export interface Attendee extends Person {
  * `recurrence` holds RFC 5545 lines (RRULE, EXDATE, RDATE) when the event repeats. `link` opens the event in the provider's calendar.
  */
 export interface CalendarEvent {
+  occurrence?: CalendarOccurrence;
   id: string;
   calendar: string;
   title: string;
@@ -54,6 +55,15 @@ export interface CalendarEvent {
   organiser: Person | null;
   recurrence: string[] | null;
   link: string | null;
+}
+
+export interface CalendarOccurrence {
+  series_id: string | null;
+  original_start: string | null;
+  original_timezone: string | null;
+  kind: "single" | "occurrence" | "exception" | "series" | "unknown";
+  status: "active" | "cancelled" | "unknown";
+  revision: string | null;
 }
 
 export interface CalendarInfo {

@@ -10,7 +10,7 @@ export class ProviderResponseTooLarge extends ToolError {}
 // Share one decoded-byte ceiling across the short-lived clients in a multi-account read.
 // Cached token issuers keep the original environment, so a later call starts with a fresh allowance.
 const readBudget = Symbol("providerReadBudget");
-export type ProviderBudget = { remaining: number };
+export type ProviderBudget = { remaining: number; calls?: number; allowed?: () => boolean };
 type FetchEnv = Pick<Env, "DEMO_MODE"> & { [readBudget]?: ProviderBudget };
 export function budgetedEnv<T extends Pick<Env, "DEMO_MODE">>(env: T, budget?: ProviderBudget): T {
   return budget ? { ...env, [readBudget]: budget } : env;
@@ -26,6 +26,8 @@ export function providerFetch(env: FetchEnv, input: string | URL, init: RequestI
 
 async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderBudget): Promise<Response> {
   if (budget && budget.remaining <= 0) throw new ToolError("Shared response limit reached. Try a smaller search or one account.");
+  if (budget?.allowed && !budget.allowed()) throw new ToolError("Access changed during read.");
+  if (budget?.calls !== undefined && budget.calls-- <= 0) throw new ToolError("Shared request limit reached.");
   const headers = new Headers(init.headers);
   if ((init.method ?? "GET").toUpperCase() === "GET" && !headers.has("range")) {
     if (!headers.has("accept-encoding")) headers.set("accept-encoding", "gzip");

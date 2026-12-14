@@ -6,7 +6,7 @@
 
 Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. Start with Mail, or choose an area like Calendar or Files. Each account has its own switches.
 
-**Testing the 0.3 alpha** Use a separate test installation and disposable accounts. The standard npm command follows the stable release. See the [alpha checklist](docs/release.md#alpha-acceptance) for what to verify before upgrading an existing installation.
+**Testing the 0.3 alpha** See the [private local preview instructions](docs/research-preview.md) to try all nine areas with synthetic accounts, including the compact `/mcp/smart` connector. Use a separate test installation and disposable accounts. The standard npm command follows the stable release. See the [alpha checklist](docs/release.md#alpha-acceptance) for what to verify before upgrading an existing installation.
 
 The launch write-up, with screenshots of every step: [Postie: one connector for all of your Google and Microsoft accounts](https://medium.com/@mattcrombie/postie-one-connector-for-all-of-your-google-and-microsoft-accounts-730650c6789d) (also on [articles.darkice.au](https://articles.darkice.au/2026/12/12/postie-open-source-mcp-connector-gmail-outlook-ai/)).
 
@@ -285,7 +285,7 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **Claude can't see a mailbox you just added.** Ask Claude to list your accounts. If it's missing, check the account shows as Working on the accounts page and press Check.
 
-**Can Postie report changes?** Mail supports polling and webhooks for `email.received` and `email.sent`. Clients can also call `check_new_mail`. Calendar supports `calendar.changed` by polling a fixed window on one calendar. See [New mail and other events](docs/events.md).
+**Can Postie report changes?** Mail supports polling and webhooks for `email.received` and `email.sent`. Clients can also call `check_new_mail`. The research version offers polling and signed `calendar.changed` webhooks for a fixed window on one calendar. See [New mail and other events](docs/events.md).
 
 **I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
 

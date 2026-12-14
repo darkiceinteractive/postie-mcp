@@ -1,6 +1,9 @@
 // The Hub: one Durable Object (see hubStub in env.ts) that holds Postie's own state in SQLite (MCP client sign-ins are in OAUTH_KV): linked accounts, sealed refresh tokens,
 // switches, the stored setup config and event subscriptions. mcp.ts and api.ts call it over RPC; tool handlers from tools.ts run inside it.
 // Rule: whether a tool may run is decided only here, in gate(), from the grant AND the switches. Never move that decision to a client or the page.
+import { installedTool, hasArea, hasService, previewBlocked } from "./features";
+import { connectionReport, setupStep, statusInput } from "./discovery";
+import { findPerson, personInput } from "./person-search";
 import { extraSearchFolders } from "./outlook-tools";
 import { budgetedEnv, providerFetch, PROVIDER_MAX_BYTES, type ProviderBudget } from "./provider-fetch";
 import { DurableObject } from "cloudflare:workers";
@@ -100,6 +103,8 @@ import { WORKDRIVE_ROOT_READS } from "./zoho-workdrive";
 import { recentMail } from "./zoho-tools";
 import { CONTACT_SCOPES } from "./contacts-tools";
 import { AREAS } from "./areas";
+import { CalendarWatches } from "./calendar-watches";
+import type { CalendarHint } from "./calendar-push";
 import { calendarBinding, calendarPollArgs, calendarSnapshot, decodeCalendarCursor, digest, encodeCalendarCursor } from "./calendar-events";
 
 /** Account health: usable, missing a required permission (needs_scopes), or its grant is dead and it must be linked again (reauth_needed). */
@@ -347,6 +352,8 @@ export class Hub extends DurableObject<Env> {
   }
 
   private gate(a: AccountView, def: ToolDef, args?: unknown, baseUrl?: string): string | null {
+    if (!installedTool(this.env, def)) return "This feature is not installed.";
+    if (previewBlocked(this.env, def)) return "Delivery, sharing and calendar changes are disabled in the local preview.";
     if (a.status === "reauth_needed") return "the account must be linked again (reauth_needed)";
     const p = PROVIDERS[a.provider];
     const area = AREA_BY_TOOL_NAME.get(def.name);
@@ -551,7 +558,7 @@ export class Hub extends DurableObject<Env> {
     if (!r || r.provider !== provider) return null;
     const account = this.view(r);
     // A relink can establish Chat eligibility. Only the Zoho region is fixed for an existing account.
-    const eligible = services.filter(id => provider !== "zoho" || AREAS.find(area => area.id === id)?.eligible?.(account) !== false);
+    const eligible = services.filter(id => hasService(this.env, id) && (provider !== "zoho" || AREAS.find(area => area.id === id)?.eligible?.(account) !== false));
     return { sub: r.sub, email: r.email, scopes: mergeScopes(account.scopes, serviceScopes(provider, eligible)) };
   }
 
@@ -559,7 +566,7 @@ export class Hub extends DurableObject<Env> {
   async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string; meta?: ZohoMeta; chatEligible?: boolean }): Promise<AccountView> {
     const existing = this.row(input.sub);
     const provider: Provider = input.provider ?? "google";
-    const scopesOk = baseScopesOk(provider, input.scopes);
+    const scopesOk = !hasArea(this.env, "mail") || baseScopesOk(provider, input.scopes);
     // Without a new refresh token the stored one is unchanged, so a dead one stays dead.
     const status: Status = existing?.status === "reauth_needed" && !input.refreshToken ? "reauth_needed" : scopesOk ? "ok" : "needs_scopes";
     const scopes = input.scopes.join(" ");
@@ -676,7 +683,7 @@ export class Hub extends DurableObject<Env> {
   }
 
   private enabledFor(accounts: AccountView[]): string[] {
-    return TOOLS.filter((t) => (t.noAccount ? accounts.length === 0 || accounts.some((a) => this.toolOn(a, t)) : accounts.some((a) => this.gate(a, t) === null))).map((t) => t.name);
+    return TOOLS.filter(t => installedTool(this.env, t)).filter((t) => (t.noAccount ? accounts.length === 0 || accounts.some((a) => this.toolOn(a, t)) : accounts.some((a) => this.gate(a, t) === null))).map((t) => t.name);
   }
 
   private markReauth(sub: string) {
@@ -847,9 +854,64 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Entry point for every tool call from mcp.ts. Failures come back as { ok: false } with a message, not as exceptions. */
+  private async discover(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
+    const listing = TOOL_BY_NAME.get("list_accounts")!;
+    const visible = this.listAccounts().filter(a => this.toolOn(a, listing));
+    if (name === "postie_status") {
+      const input = statusInput.safeParse(args ?? {});
+      if (!input.success) return fail("Invalid status filter.");
+      const env = await this.live();
+      const [microsoft, zoho] = await Promise.all([this.microsoftState(), this.zohoState()]);
+      const current = this.listAccounts().filter(a => this.toolOn(a, listing));
+      const report = connectionReport(env, baseUrl, input.data, current, (a, def) => this.gate(a, def), {
+        google: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), microsoft: microsoft.configured, zoho: zoho.configured,
+      });
+      return { ok: true, text: JSON.stringify(report) };
+    }
+    const parsed = personInput.safeParse(args);
+    if (!parsed.success) return fail("Use a plain name and, optionally, an exact email, account alias, area and calendar window.");
+    const allowedTools = new Set(["search_contacts", "search", "list_events", "search_files"]);
+    const lookup = (tool: string, alias: string) => {
+      const def = TOOL_BY_NAME.get(tool);
+      const saved = visible.find(a => a.alias === alias);
+      const row = saved && this.row(saved.sub);
+      if (!allowedTools.has(tool) || !def?.readOnly || !row || !saved || row.alias !== alias ||
+          row.email !== saved.email || row.provider !== saved.provider) return;
+      const current = this.view(row);
+      if (this.toolOn(current, listing) && !this.gate(current, def)) return { row, def };
+    };
+    const used = new Map<string, () => boolean>();
+    const current = () => [...used.values()].every(valid => valid());
+    // All stages share one request and decoded-byte budget. Reserve a token refresh per account.
+    const budget: ProviderBudget = { remaining: PROVIDER_MAX_BYTES, calls: Math.max(0, subrequestBudget(this.env) - 7), allowed: current };
+    try {
+      const result = await findPerson(parsed.data, async (tool, input) => {
+        const alias = String(input.account);
+        const target = lookup(tool, alias);
+        if (!target || !current()) return fail("Unavailable");
+        const checked = target.def.input.safeParse(input);
+        if (!checked.success) return fail("Invalid search");
+        used.set(tool + ":" + alias, () => !!lookup(tool, alias));
+        const value = await this.runOn(target.row, target.def, checked.data, baseUrl, false, Math.min(10, budget.calls ?? 0), budget);
+        return { ok: true, text: JSON.stringify(value) };
+      }, (tool, alias) => !!lookup(tool, alias), visible.map(a => a.alias), (tool, alias) => {
+        const saved = visible.find(a => a.alias === alias);
+        const row = saved && this.row(saved.sub);
+        const def = TOOL_BY_NAME.get(tool);
+        if (!row || row.alias !== alias || !def || !this.toolOn(this.view(row), listing)) return;
+        return setupStep(this.env, baseUrl, AREA_BY_TOOL_NAME.get(tool)!.id, this.gate(this.view(row), def));
+      });
+      if (!current()) return fail("Access changed during this read. Check postie_status and retry.");
+      return { ok: true, text: JSON.stringify(result) };
+    } catch {
+      return fail("Could not complete this search. Use a calendar window of at most 31 days.");
+    }
+  }
+
   async callTool(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
+    if (name === "postie_status" || name === "find_person") return this.discover(name, args, baseUrl);
     const def = TOOL_BY_NAME.get(name);
-    if (!def) return fail(`Unknown tool: ${name}`);
+    if (!def || !installedTool(this.env, def)) return fail(`Unknown tool: ${name}`);
     const parsed = def.input.safeParse(args ?? {});
     if (!parsed.success) return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
     const input = parsed.data as { account?: string };
@@ -977,7 +1039,7 @@ export class Hub extends DurableObject<Env> {
     // The request worked, so a reauth_needed account is usable again; its status is recomputed from the granted scopes.
     const cur = this.row(sub) ?? r;
     if (cur.status === "reauth_needed") {
-      const status: Status = baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
+      const status: Status = !hasArea(this.env, "mail") || baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
       this.ctx.storage.sql.exec("UPDATE accounts SET status = ? WHERE sub = ?", status, sub);
       return { status };
     }
@@ -1326,7 +1388,7 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  private async pollCalendarEvents(params: Record<string, unknown>): Promise<RpcOut> {
+  private async pollCalendarEvents(params: Record<string, unknown>, bytes?: ProviderBudget): Promise<RpcOut> {
     if (Object.keys(params).some(key => !["name", "arguments", "cursor", "maxEvents"].includes(key)) ||
         (params.maxEvents !== undefined && (!Number.isSafeInteger(params.maxEvents) || Number(params.maxEvents) < 1))) throw new EventError(ERR.InvalidParams, "Invalid calendar poll parameters");
     const args = calendarPollArgs(params.arguments);
@@ -1335,12 +1397,12 @@ export class Hub extends DurableObject<Env> {
     const def = TOOL_BY_NAME.get("list_events")!;
     const input = def.input.safeParse({ ...args, max_results: 250 });
     if (!input.success) throw new EventError(ERR.InvalidParams, "Invalid calendar poll arguments");
-    const allowed = (current: Row | undefined) => current && current.provider === row.provider && current.sub === row.sub && current.status !== "reauth_needed" && this.gate(this.view(current), def, input.data) === null;
+    const allowed = (current: Row | undefined) => current && this.resolve(args.account)?.sub === row.sub && current.provider === row.provider && current.sub === row.sub && current.status !== "reauth_needed" && this.gate(this.view(current), def, input.data) === null;
     if (!allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
     const binding = await calendarBinding(row.provider, row.sub, args);
     const prior = await decodeCalendarCursor(params.cursor, binding);
     let result: unknown;
-    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), { remaining: PROVIDER_MAX_BYTES }); }
+    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), bytes ?? { remaining: PROVIDER_MAX_BYTES, allowed: () => !!allowed(this.row(row.sub)) }); }
     catch (error) {
       if (error instanceof ReauthRequired || !allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
       throw new EventError(ERR.ResourceExhausted, "Calendar snapshot could not be completed. Keep the previous cursor and retry, or start with a smaller window.");
@@ -1427,14 +1489,19 @@ export class Hub extends DurableObject<Env> {
     if (this.env.DEMO_MODE === "1") return { error: { code: ERR.Forbidden, message: "Events are unavailable in demo" } };
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
-      const name = parseName(params.name);
-      const args = parseArgs(params.arguments);
+      const name = params.name === "calendar.changed" ? "calendar.changed" : parseName(params.name);
+      const calendar = name === "calendar.changed" ? calendarPollArgs(params.arguments) : undefined;
+      const args = calendar ?? parseArgs(params.arguments);
       const delivery = (params.delivery ?? {}) as Record<string, unknown>;
       if (delivery.mode !== undefined && delivery.mode !== "webhook") throw new EventError(ERR.Unsupported, "Only webhook delivery uses events/subscribe", { feature: "deliveryMode", value: delivery.mode });
       const url = parseCallbackUrl(delivery.url);
       const secretBytes = parseSecret(delivery.secret);
       const secret = delivery.secret as string;
-      const rows = this.eventAccounts(args);
+      const rows = calendar ? [] : this.eventAccounts(args);
+      const source = calendar ? await this.calendarAccess(calendar) : undefined;
+      if (source && calendar && params.cursor != null) {
+        await decodeCalendarCursor(params.cursor, await calendarBinding(source.row.provider, source.row.sub, calendar));
+      }
       const id = await subscriptionId(principal, url, name, args);
       const now = Date.now();
       const refreshBefore = grantTtl(params.ttlMs, now);
@@ -1444,8 +1511,22 @@ export class Hub extends DurableObject<Env> {
       // The signing secret is stored sealed, with the subscription id as additional data, like the account tokens.
       const sealed = await encryptToken(TOKEN_KEY, secret, aad);
       const refresh = async (existing: SubRow): Promise<RpcOut> => {
+        if (calendar) {
+          const valid = await this.calendarAccess(calendar, existing.cursor);
+          if (!valid.allowed() || valid.row.sub !== source?.row.sub) throw new EventError(ERR.Forbidden, "Calendar access changed");
+        }
         // A new secret rotates: the old one keeps signing for a short grace window.
         const old = await decryptToken(TOKEN_KEY, { ciphertext: existing.secret, iv: existing.iv, keyVersion: existing.key_version }, aad);
+        if (calendar) {
+          if (!source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+          const latest = this.subRows().find(s => s.id === id && s.secret === existing.secret);
+          if (!latest) throw new EventError(ERR.NotFound, "Subscription changed. Retry.");
+          const pending = JSON.parse(latest.pending) as Pending[];
+          if (pending[0] && pending[0].attempts >= MAX_ATTEMPTS) {
+            pending[0].attempts = 0;
+            this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ? WHERE id = ?", JSON.stringify(pending), id);
+          }
+        }
         if (old !== secret) {
           this.ctx.storage.sql.exec(
             "UPDATE event_subs SET prev_secret = secret, prev_iv = iv, prev_key_version = key_version, prev_until = ? WHERE id = ?",
@@ -1466,7 +1547,7 @@ export class Hub extends DurableObject<Env> {
       const verified = this.ctx.storage.sql.exec("SELECT 1 FROM event_verified WHERE principal = ? AND url = ?", principal.toLowerCase(), url).toArray().length > 0;
       if (!verified) {
         const challenge = randomToken(24);
-        const res = await deliver(url, secretBytes, id, webhookId("verification"), JSON.stringify({ type: "verification", challenge }), true);
+        const res = await deliver(url, secretBytes, id, webhookId("verification"), JSON.stringify({ type: "verification", challenge }), true, source?.allowed);
         if (!res.ok) throw new EventError(ERR.CallbackEndpointError, "The callback endpoint could not be verified", { reason: res.error });
         let echoed = "";
         try {
@@ -1477,8 +1558,19 @@ export class Hub extends DurableObject<Env> {
         if (!timingSafeEqual(echoed, challenge)) throw new EventError(ERR.CallbackEndpointError, "The callback endpoint did not echo the challenge", { reason: "challenge_failed" });
         this.ctx.storage.sql.exec("INSERT OR REPLACE INTO event_verified (principal, url, at) VALUES (?,?,?)", principal.toLowerCase(), url, now);
       }
-      const { cursor, truncated } = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
-      const encoded = encodeCursor(cursor);
+      let encoded: string, truncated = false;
+      if (name === "calendar.changed") {
+        if (!source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+        const base = await this.pollCalendarEvents({ name, arguments: args, cursor: params.cursor });
+        if ("error" in base) return base;
+        if (!source.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+        // Keep a validated resume cursor until changes since that point are delivered.
+        encoded = typeof params.cursor === "string" ? params.cursor : String(base.result.cursor);
+      } else {
+        const norm = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+        encoded = encodeCursor(norm.cursor);
+        truncated = norm.truncated;
+      }
       // A second subscribe for the same key may have landed while this one waited on the challenge.
       // Nothing awaits between this check and the insert, so it cannot land in between.
       const raced = this.subRows().find((s) => s.id === id);
@@ -1501,11 +1593,13 @@ export class Hub extends DurableObject<Env> {
   async unsubscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
-      const name = parseName(params.name);
-      const args = parseArgs(params.arguments);
+      const name = params.name === "calendar.changed" ? "calendar.changed" : parseName(params.name);
+      const calendar = name === "calendar.changed" ? calendarPollArgs(params.arguments) : undefined;
+      const args = calendar ?? parseArgs(params.arguments);
       const url = parseCallbackUrl(((params.delivery ?? {}) as Record<string, unknown>).url);
       const id = await subscriptionId(principal, url, name, args);
       if (!this.subRows().some((s) => s.id === id)) throw new EventError(ERR.NotFound, "No such subscription", { kind: "subscription" });
+      if (calendar) new CalendarWatches(this.ctx.storage).remove(id);
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", id);
       return { result: { resultType: "complete" } };
     } catch (e) {
@@ -1527,28 +1621,155 @@ export class Hub extends DurableObject<Env> {
   /** Durable Object alarm: runs one round, then sets the next alarm while any subscription remains, even if the round threw. */
   async alarm() {
     if (this.env.DEMO_MODE === "1") return;
+    const storage = this.ctx.storage;
+    const due = await storage.get<number>("calendarRegularAlarm");
+    const hints = await storage.list<boolean>({ prefix: "calendarHint:" });
+    await storage.delete(["calendarRegularAlarm", ...hints.keys()]);
+    const early = due !== undefined && due > Date.now() && hints.size > 0;
     try {
-      await this.runEvents();
+      await this.runEvents(early ? [...hints.keys()].map(key => key.slice("calendarHint:".length)) : undefined);
     } finally {
-      if (this.subRows().length) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+      if (this.subRows().length) {
+        const next = await storage.getAlarm();
+        const target = early ? due! : Date.now() + POLL_MS;
+        if (next === null || target < next) await storage.setAlarm(target);
+      }
     }
   }
 
   // One round: drop expired subscriptions, look for new mail, deliver what is pending in order.
   // Every subscription shares one subrequest budget. A later one looks with what is left, so with
   // fewer pages and messages per account (eventShare); what does not fit at all waits for the next round.
-  async runEvents(): Promise<void> {
+  async runEvents(only?: string[]): Promise<void> {
     const now = Date.now();
-    const owners = ownerEmails(this.env);
-    const budget: Budget = { left: subrequestBudget(this.env) - 2 };
-    const { TOKEN_KEY } = await this.live();
-    for (const s of this.subRows()) {
+    const env = await this.live();
+    const owners = ownerEmails(env);
+    const budget: Budget = { left: subrequestBudget(env) - 2 };
+    const { TOKEN_KEY } = env;
+    const rows = this.subRows().filter(s => !only || only.includes(s.id));
+    const start = (await this.ctx.storage.get<number>("subscriptionOffset") ?? 0) % (rows.length || 1);
+    if (!only && rows.length > 1) await this.ctx.storage.put("subscriptionOffset", start + 1);
+    for (const s of [...rows.slice(start), ...rows.slice(0, start)]) {
       if (budget.left < 1) break;
       try {
         await this.runSubscription(s, now, owners, TOKEN_KEY, budget);
       } catch (e) {
         console.error("event subscription round failed", s.id, e instanceof Error ? e.message : e);
       }
+    }
+  }
+
+  private async calendarAccess(args: ReturnType<typeof calendarPollArgs>, cursor?: string) {
+    const row = this.resolve(args.account);
+    const def = TOOL_BY_NAME.get("list_events")!;
+    if (!row) throw new EventError(ERR.InvalidParams, "No matching calendar account");
+    const allowed = () => {
+      const current = this.resolve(args.account);
+      return !!current && current.sub === row.sub && current.provider === row.provider &&
+        this.gate(this.view(current), def, args) === null;
+    };
+    if (!allowed()) throw new EventError(ERR.Forbidden, "Calendar reading is unavailable");
+    if (cursor !== undefined) await decodeCalendarCursor(cursor, await calendarBinding(row.provider, row.sub, args));
+    return { row, allowed };
+  }
+
+  private sameSubscription(s: SubRow) {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM event_subs WHERE id = ? AND secret = ? AND cursor = ? AND created_at = ? AND refresh_before IS ?",
+      s.id, s.secret, s.cursor, s.created_at, s.refresh_before).toArray().length === 1;
+  }
+
+  private currentCalendarSub(s: SubRow) {
+    return (s.refresh_before === null || s.refresh_before > Date.now()) && this.sameSubscription(s);
+  }
+
+  // Push payloads are hints only. Bind them to a current, authorised watch and coalesce bursts.
+  async calendarHint(hint: CalendarHint): Promise<boolean> {
+    if (this.env.DEMO_MODE === "1" || this.env.CALENDAR_PUSH !== "1" || !this.env.PUBLIC_URL) return false;
+    const ids = await new CalendarWatches(this.ctx.storage).acceptAll(hint);
+    if (!ids.length) return false;
+    const owners = ownerEmails(await this.live());
+    const storage = this.ctx.storage;
+    let accepted = false;
+    for (const s of this.subRows()) {
+      if (s.name !== "calendar.changed" || !ids.includes(s.id) || !owners.includes(s.principal)) continue;
+      try {
+        const { row, allowed } = await this.calendarAccess(calendarPollArgs(JSON.parse(s.args)), s.cursor);
+        if (row.provider !== hint.provider || !allowed() || !this.currentCalendarSub(s)) continue;
+        await storage.put("calendarHint:" + s.id, true);
+        accepted = true;
+      } catch { continue; }
+    }
+    if (!accepted) return false;
+    const next = await storage.getAlarm();
+    const wake = Date.now() + 5_000;
+    if (next === null || next > wake) {
+      if (await storage.get("calendarRegularAlarm") === undefined) await storage.put("calendarRegularAlarm", next ?? Date.now() + POLL_MS);
+      await storage.setAlarm(wake);
+    }
+    return true;
+  }
+
+  private async runCalendarSubscription(s: SubRow, secrets: Uint8Array[], budget: Budget) {
+    const sql = this.ctx.storage.sql;
+    const watches = new CalendarWatches(this.ctx.storage);
+    const args = calendarPollArgs(JSON.parse(s.args));
+    const env = await this.live();
+    let access;
+    try { access = await this.calendarAccess(args, s.cursor); }
+    catch {
+      watches.remove(s.id);
+      sql.exec("UPDATE event_subs SET active = 0, last_error = 'Calendar unavailable', pending = '[]', next_cursor = NULL WHERE id = ? AND secret = ?", s.id, s.secret);
+      return;
+    }
+    const { row, allowed } = access;
+    const active = () => this.currentCalendarSub(s) && allowed() && ownerEmails(env).includes(s.principal);
+    if (!active()) return;
+    const queued = JSON.parse(s.pending) as Pending[];
+    let pending: Pending | undefined = queued[0];
+    let next = s.next_cursor;
+    if (pending && pending.attempts >= MAX_ATTEMPTS) return;
+    if (!pending) {
+      if (budget.left < 5) return;
+      // Reserve refresh, retry and delivery even when those are not needed.
+      const bytes: ProviderBudget = { remaining: PROVIDER_MAX_BYTES, calls: Math.min(8, budget.left - 3), allowed: active };
+      const before = bytes.calls!;
+      let result;
+      try {
+        const out = await this.pollCalendarEvents({ name: s.name, arguments: args, cursor: s.cursor }, bytes);
+        if ("error" in out) throw new Error();
+        result = out.result;
+      } catch {
+        sql.exec("UPDATE event_subs SET last_error = 'Calendar snapshot incomplete. Retaining the last cursor.' WHERE id = ? AND secret = ?", s.id, s.secret);
+        return;
+      } finally { budget.left -= before - Math.max(0, bytes.calls!) + 2; }
+      if (!active()) return;
+      const change = (result.events as Record<string, unknown>[])[0];
+      if (change) {
+        next = String(result.cursor);
+        pending = { wid: webhookId(), body: JSON.stringify({ ...change, cursor: next }), attempts: 0 };
+        sql.exec("UPDATE event_subs SET pending = ?, next_cursor = ? WHERE id = ?", JSON.stringify([pending]), next, s.id);
+      } else {
+        sql.exec("UPDATE event_subs SET active = 1, last_error = NULL WHERE id = ?", s.id);
+      }
+      if (env.CALENDAR_PUSH === "1" && env.PUBLIC_URL && row.provider !== "zoho" && budget.left >= 3) {
+        const clients = this.apiClients(row, env, false, { remaining: PROVIDER_MAX_BYTES, calls: 1, allowed: active });
+        budget.left -= 2;
+        await watches.maintain({ id: s.id, accountKey: row.sub, provider: row.provider, calendarId: args.calendar_id, publicUrl: env.PUBLIC_URL,
+          google: clients.google, graph: clients.graph, active });
+      }
+    }
+    if (!pending || !next || budget.left < 1 || !active()) return;
+    budget.left--;
+    const response = await deliver(s.url, secrets, s.id, pending.wid, pending.body, false, active);
+    if (!active()) return;
+    const now = Date.now();
+    if (response.ok) {
+      sql.exec("UPDATE event_subs SET cursor = ?, pending = '[]', next_cursor = NULL, last_delivery_at = ?, failed_since = NULL, last_error = NULL, active = 1 WHERE id = ?", next, now, s.id);
+    } else {
+      pending.attempts++;
+      const pause = pending.attempts >= MAX_ATTEMPTS;
+      sql.exec("UPDATE event_subs SET pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = ? WHERE id = ?",
+        JSON.stringify([pending]), pause ? "Calendar delivery paused. Refresh the subscription to retry." : "Calendar delivery failed. Retrying.", now, pause ? 0 : 1, s.id);
     }
   }
 
@@ -1559,18 +1780,23 @@ export class Hub extends DurableObject<Env> {
     if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
       secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
     }
+    if (!this.sameSubscription(s)) return;
     const terminate = async (code: number, message: string) => {
       budget.left -= 1;
-      await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }));
+      await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }), false, () => this.sameSubscription(s));
+      if (!this.sameSubscription(s)) return;
+      if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
     };
     if (s.refresh_before !== null && s.refresh_before < now) {
+      if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
       return;
     }
     // The owner list is checked every round, so removing an address from OWNER_EMAILS ends its subscriptions.
     if (!owners.includes(s.principal)) return terminate(ERR.Forbidden, "Forbidden");
     if (s.refresh_before === null && s.failed_since && now - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
+    if (s.name === "calendar.changed") return this.runCalendarSubscription(s, secrets, budget);
     const pending = JSON.parse(s.pending) as Pending[];
     const args = JSON.parse(s.args) as EventArgs;
     let next = s.next_cursor ?? s.cursor;

@@ -13,6 +13,8 @@ import type { Group } from "./tools";
 import { startSession } from "./session";
 import { handleGoogleCallback, handleGoogleStart } from "./google-link";
 import { handleMicrosoftCallback, handleMicrosoftStart } from "./microsoft-link";
+import { calendarPush } from "./calendar-push";
+import { hasArea } from "./features";
 import { mcpApiHandler } from "./mcp";
 import { handleZohoCallback, handleZohoStart } from "./zoho-link";
 import { originAllowed, withSecurityHeaders } from "./session";
@@ -83,7 +85,7 @@ const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 // The provider issues one audience for /mcp; connector paths are aliases for that same protected resource.
 function canonicalResource(value: string, origin: string): string {
   const canonical = `${origin}/mcp`;
-  return value === `${canonical}/all` || AREAS.some((area) => value === `${canonical}/${area.id}`) ? canonical : value;
+  return value === `${canonical}/smart` || value === `${canonical}/all` || AREAS.some((area) => value === `${canonical}/${area.id}`) ? canonical : value;
 }
 
 async function connectorResource(request: Request, origin: string): Promise<Request | Response> {
@@ -165,6 +167,13 @@ export default {
     if (here.protocol === "http:" && !LOOPBACK.has(here.hostname) && to.protocol === "http:") {
       to.protocol = "https:";
       return new Response(null, { status: 308, headers: { location: to.href } });
+    }
+    if (to.pathname.startsWith("/hooks/calendar/")) {
+      const provider = to.pathname.slice("/hooks/calendar/".length);
+      if (!hasArea(live, "calendar") || live.CALENDAR_PUSH !== "1" || !live.PUBLIC_URL ||
+          here.protocol !== "https:" || to.origin !== here.origin || !["google", "microsoft"].includes(provider) ||
+          (provider !== "microsoft" && to.search)) return new Response(null, { status: 404 });
+      return calendarPush(request, hint => hint.provider === provider ? hubStub(live).calendarHint(hint) : Promise.resolve(false));
     }
     const normalized = await connectorResource(request, origin);
     return normalized instanceof Response ? normalized : providerFor(origin).fetch(normalized, live, ctx);

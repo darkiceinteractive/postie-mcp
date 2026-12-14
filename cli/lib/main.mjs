@@ -6,6 +6,7 @@ import { COMMANDS } from "./commands.mjs";
 import { MIN_NODE, JSON_COMMANDS, nodeVersionOk, nodeVersionMessage, jsonCommandOf } from "../node-check.mjs";
 import { runWizard } from "./wizard.mjs";
 import { ValidationError, validWorkerName, scrubEnv, collectSecretValues, redact } from "./validate.mjs";
+import { parseAreas } from "./areas.mjs";
 
 // A bad command line. Its message never quotes the argument, which could be a secret typed by mistake.
 class UsageError extends Error {}
@@ -15,10 +16,10 @@ const NO_SECRET_ARGS = "Secret values are never accepted as arguments";
 const GLOBAL = ["name", "help", "version"];
 // The extra options each command accepts. A command missing from here is unknown.
 const COMMAND_FLAGS = {
-  setup: [],
+  setup: ["areas"],
   check: [],
-  deploy: ["yes"],
-  "google-steps": ["url"],
+  deploy: ["yes", "areas", "allow-replace"],
+  "google-steps": ["url", "areas"],
   "microsoft-steps": ["url"],
   "zoho-steps": ["url"],
   secrets: ["stdin", "rotate-token-key"],
@@ -34,6 +35,8 @@ const OPTIONS = {
   version: { type: "boolean", short: "v" },
   url: { type: "string" },
   yes: { type: "boolean" },
+  areas: { type: "string" },
+  "allow-replace": { type: "boolean" },
   stdin: { type: "boolean" },
   "rotate-token-key": { type: "boolean" },
 };
@@ -49,8 +52,9 @@ Usage:
 
 Commands:
   check                       Node, wrangler and Cloudflare login state
-  deploy [--yes]              show the plan; with --yes run wrangler deploy
-  google-steps --url URL      Google Cloud console steps and exact values for URL
+  deploy [--areas LIST] [--yes] [--allow-replace]
+                              show the plan; with approval run wrangler deploy
+  google-steps --url URL [--areas LIST]   Google Cloud console steps for the selected areas
   microsoft-steps --url URL   Microsoft Entra steps and exact values for URL (optional, for Microsoft mailboxes)
   zoho-steps --url URL        Zoho API console steps and exact values for URL (optional, for Zoho mailboxes)
   secrets [--stdin] [--rotate-token-key]
@@ -62,6 +66,7 @@ Commands:
 
 Global options:
   --name WORKER               Worker name passed to every wrangler call (default: from wrangler.jsonc)
+  --areas LIST                comma-separated areas or all (wizard default: mail; required for deploy)
   -h, --help                  this text
   -v, --version               print the version
 
@@ -90,6 +95,9 @@ export function parse(argv) {
   for (const k of Object.keys(values)) if (!allowed.has(k)) throw new UsageError(`--${k} is not an option of ${command}`);
   if (URL_REQUIRED.has(command) && !values.url) throw new UsageError(`${command} requires --url`);
   if (values.name !== undefined && !validWorkerName(values.name)) throw new UsageError("--name must be a Worker name: letters, digits, hyphens and underscores, not starting with a hyphen");
+  if (values.areas !== undefined) {
+    try { values.areas = parseAreas(values.areas); } catch { throw new UsageError("--areas must contain valid, non-duplicate area names or all"); }
+  }
   return { command, values };
 }
 
@@ -138,6 +146,13 @@ export async function main(argv, deps) {
   const childEnv = scrubEnv(deps.env);
   // Grows as secrets are learned (stdin, wizard answers) so every error path can redact them.
   const redactValues = collectSecretValues(deps.env, "");
+  const research = deps.project.pkg.version.includes("-");
+  if (research && values.name?.toLowerCase() === "postie" && (command === "setup" || command === "deploy")) {
+    const message = "Research builds cannot deploy to the stable postie Worker name";
+    if (isJson) writeJson(command, { ok: false, error: message }); else deps.err.write(`${bin}: ${message}\n`);
+    return 2;
+  }
+  const targetName = values.name ?? (research ? "postie-research" : undefined);
   const ctx = {
     redactValues,
     run: (cmd, opts = {}) => deps.runner(cmd, { redactValues, ...opts, env: childEnv }),
@@ -145,8 +160,10 @@ export async function main(argv, deps) {
     stdinText: "",
     projectDir: deps.project.dir,
     wranglerCmd: deps.wranglerCmd,
-    nameFlag: values.name,
-    workerName: values.name ?? deps.project.workerName,
+    nameFlag: targetName,
+    workerName: targetName ?? deps.project.workerName,
+    areas: values.areas,
+    research,
     nodeVersion: deps.nodeVersion,
     platform: deps.platform,
     fetch: deps.fetch,

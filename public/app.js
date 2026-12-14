@@ -463,9 +463,9 @@ function zohoSteps(z) {
   );
 }
 
-function zohoSection(z, services) {
+function zohoSection(z, services, hasMail) {
   if (!z) return "";
-  const head = el("div", {}, el("h2", { id: "zoho-h" }, "Add a Zoho account"), el("p", { class: "aside" }, "Zoho Mail mailboxes, personal or for an organisation."), services.length ? el("p", { class: "aside" }, `Mail is included when you link. After linking, choose Areas on the account and select Allow for ${services.map((s) => s.label).join(" or ")} where available for that account's region. Each area lists the tools available to that account.`) : "");
+  const head = el("div", {}, el("h2", { id: "zoho-h" }, "Add a Zoho account"), el("p", { class: "aside" }, "Zoho accounts, personal or for an organisation."), services.length ? el("p", { class: "aside" }, `${hasMail ? "Mail is installed. " : "Mail is not installed on this server. "}After linking, choose Areas on the account and select Allow for ${services.map((s) => s.label).join(" or ")} where available for that account's region. Each area lists the tools available to that account.`) : "");
   if (!z.configured) {
     return el(
       "section",
@@ -498,6 +498,9 @@ function connectSection(mcpUrl, areas) {
       "div",
       {},
       copyField(mcpUrl, "Connector address", true),
+      el("h3", {}, "Smart connector"),
+      el("p", { class: "aside muted" }, "Three tools: list accounts, check connections and find a person. Use an area or the combined connector for other tasks."),
+      copyField(`${mcpUrl}/smart`, "Smart connector address", true),
       areas.filter((area) => area.enabled).map((area) => el("div", {},
         el("h3", {}, `${area.label} connector`),
         el("p", { class: "aside muted" }, `${area.toolCount} ${area.toolCount === 1 ? "tool" : "tools"}${typeof area.estimatedTokens === "number" ? ` · about ${area.estimatedTokens.toLocaleString()} tokens (estimate, varies by client)` : ""}`),
@@ -646,7 +649,7 @@ function renderSetup(setup) {
   const steps = el(
     "ol",
     { class: "steps" },
-    setupStep("Create a project in the Google Cloud console and enable the Gmail API (APIs and Services, Library)."),
+    setupStep("Create a project in the Google Cloud console. In APIs and Services, open Library and enable the APIs for the selected areas. Enable the Gmail API if you chose Mail."),
     setupStep("Open Google Auth Platform and choose Get started. Enter any plain app name and your email for support and contact. Choose Audience External."),
     setupStep(
       "Open Branding and enter these values, then Save.",
@@ -858,7 +861,8 @@ function permissionsPanel(state, a) {
       const status = a.areas.find((entry) => entry.id === area.id)?.state;
       return el("li", {}, el("div", {}, el("span", { class: "perm-name" }, area.label), el("span", { class: "perm-desc" }, area.description)),
         status === "unavailable" ? el("span", { class: "perm-state" }, "Unavailable") :
-        el("span", { class: "perm-state" }, "Always included"));
+        status === "on" ? el("span", { class: "perm-state" }, "Included") :
+        el("span", { class: "perm-state" }, "Needs permission; sign in again"));
     }),
     ...state.services.map((s) => {
       const area = state.areas.find((entry) => entry.id === (s.areaId ?? s.id));
@@ -914,6 +918,7 @@ function accountAreas(state, account, index) {
   for (const area of state.areas) {
     const status = account.areas.find((entry) => entry.id === area.id)?.state;
     const unavailable = status === "unavailable";
+    const hasEnabledTool = area.groups.some((g) => account.groups[g.id] && state.tools.some((t) => t.group === g.id && (!t.providers || t.providers.includes(account.provider)) && account.tools[t.name] !== false));
     if (!unavailable) {
       first ??= area;
       if (selectedAreas.get(account.sub) === area.id) active = area;
@@ -921,11 +926,22 @@ function accountAreas(state, account, index) {
     picker.append(el("button", {
       type: "button", "data-area": area.id, "data-fk": `${account.sub}|area:${area.id}`,
       "aria-controls": detail.id, disabled: unavailable, onclick: () => choose(area),
-    }, area.label, el("small", {}, unavailable ? "Unavailable" : status === "on" ? "Allowed" : "Needs permission")));
+    }, area.label, el("small", {}, unavailable ? "Unavailable" : status === "on" ? (hasEnabledTool ? "Allowed" : "Allowed, switches off") : "Needs permission")));
   }
   if (active || first) choose(active ?? first);
-  body.append(picker, detail);
+  body.append(el("p", { class: "perm-note" }, "Choose an installed area to review permissions and switches. Allowed means provider access was granted; individual switches can still be off. Use Allow where offered to review additional permissions."), picker, detail);
   return body;
+}
+
+function installedAreasSection(areas) {
+  const known = [["mail", "Mail"], ["calendar", "Calendar"], ["files", "Files"], ["contacts", "Contacts"], ["tasks", "Tasks"], ["docs", "Documents"], ["sheets", "Sheets"], ["slides", "Slides"], ["chat", "Chat"]];
+  const ids = new Set(areas.map((area) => area.id));
+  const missing = known.filter(([id]) => !ids.has(id)).map(([, label]) => label);
+  return el("section", { class: "section", "aria-labelledby": "features-h" },
+    el("h2", { id: "features-h" }, "Installed areas"),
+    el("p", {}, areas.length ? areas.map((area) => area.label).join(", ") : "No areas installed."),
+    missing.length ? el("p", { class: "aside" }, `Not installed: ${missing.join(", ")}. To add areas, ask the server owner to run setup again, select the desired areas and review the target before deploying.`) : "",
+    el("p", { class: "aside" }, "For each linked account, open Areas to check provider availability, grant permissions and manage switches."));
 }
 
 function accountsPanel(state, cols) {
@@ -1105,11 +1121,12 @@ function renderSignedIn(setup, state) {
     { class: "dash-main" },
     accountsPanel(state, cols),
     state.demo || msReady ? null : microsoftSection(state.microsoft, servicesFor("microsoft")),
-    state.demo || zohoReady ? null : zohoSection(state.zoho, servicesFor("zoho")),
+    state.demo || zohoReady ? null : zohoSection(state.zoho, servicesFor("zoho"), state.areas.some((area) => area.id === "mail")),
   );
   const side = el("div", { class: "dash-side" },
     state.demo ? el("section", { class: "section" }, el("h2", {}, "Local demo"), el("p", {}, "Both accounts use sample data. Account sign-in and webhooks are disabled.")) :
-      [addSection(n, servicesFor("google")), msReady ? microsoftSection(state.microsoft, servicesFor("microsoft")) : null, zohoReady ? zohoSection(state.zoho, servicesFor("zoho")) : null],
+      [addSection(n, servicesFor("google")), msReady ? microsoftSection(state.microsoft, servicesFor("microsoft")) : null, zohoReady ? zohoSection(state.zoho, servicesFor("zoho"), state.areas.some((area) => area.id === "mail")) : null],
+    installedAreasSection(state.areas),
     connectSection(state.mcpUrl, state.areas),
   );
   parts.push(el("div", { class: "dash" }, mainCol, side));

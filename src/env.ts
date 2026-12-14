@@ -30,6 +30,8 @@ export interface Env {
   ZOHO_MAIL_BASE?: string;
   SUBREQUEST_BUDGET?: string | number;
   DEMO_MODE?: string;
+  POSTIE_AREAS?: string;
+  CALENDAR_PUSH?: string;
 }
 
 // The Workers Free plan allows 50 subrequests per request; stay under it by default, leaving

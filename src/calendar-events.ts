@@ -6,7 +6,7 @@ const hashPattern = /^[a-f0-9]{64}$/;
 export const CALENDAR_EVENT_TYPE = {
   name: "calendar.changed",
   description: "A bounded calendar snapshot changed. Poll again and use list_events to read the current calendar; no event contents are included.",
-  delivery: ["poll"],
+  delivery: ["poll", "webhook"],
   inputSchema: { type: "object", properties: { account: { type: "string" }, calendar_id: { type: "string" }, start: { type: "string", format: "date-time" }, end: { type: "string", format: "date-time" } }, required: ["account", "calendar_id", "start", "end"], additionalProperties: false },
   payloadSchema: { type: "object", properties: { message: { type: "string" } }, required: ["message"], additionalProperties: false },
 };
@@ -57,7 +57,7 @@ export async function calendarSnapshot(result: unknown): Promise<string> {
     // The first line of the generated description wrapper includes a mutable account alias.
     const description = typeof e.description === "string" && e.description.startsWith("<<<UNTRUSTED_EMAIL_CONTENT account=")
       ? e.description.slice(e.description.indexOf("\n") + 1) : e.description;
-    return canonical({ id: e.id, calendar: e.calendar, title: e.title, start: e.start, end: e.end, timezone: e.timezone, all_day: e.all_day, location: e.location, description, link: e.link, organiser: e.organiser, attendees: e.attendees.map(canonical).sort(), recurrence: Array.isArray(e.recurrence) ? [...e.recurrence].sort() : null });
+    return canonical({ id: e.id, calendar: e.calendar, title: e.title, start: e.start, end: e.end, timezone: e.timezone, all_day: e.all_day, location: e.location, description, link: e.link, organiser: e.organiser, attendees: e.attendees.map(canonical).sort(), occurrence: e.occurrence ?? null, recurrence: Array.isArray(e.recurrence) ? [...e.recurrence].sort() : null });
   }).sort();
   return digest(entries);
 }

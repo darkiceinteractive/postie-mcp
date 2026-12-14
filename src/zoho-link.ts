@@ -4,6 +4,7 @@
 // the one the owner saved on the page. Consent is always on the us accounts server; Zoho names the account's data centre in
 // the callback's `location`, which the Hub maps through ZOHO_DCS. The callback's `accounts-server` is never read.
 
+import { hasArea, hasService } from "./features";
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { SERVICE_IDS, mergeScopes, requestedServices, serviceScopes } from "./providers";
@@ -32,9 +33,10 @@ export async function handleZohoStart(request: Request, env: Env): Promise<Respo
   const params = new URL(request.url).searchParams;
   // As in microsoft-link.ts: with account=<sub> the request repeats everything that account already holds, plus the named services.
   const services = requestedServices(params);
+  if (services.some(id => !hasService(env, id))) return new Response("Feature is not installed", { status: 403 });
   const target = params.get("account") ? await hubStub(env).linkScopes(params.get("account")!, "zoho", services) : null;
   if (params.get("account") && !target) return redirect("/?link_error=account_not_found");
-  const scopes = mergeScopes(ZOHO_LINK_SCOPES.required, target ? target.scopes : serviceScopes("zoho", services));
+  const scopes = mergeScopes(hasArea(env, "mail") ? ZOHO_LINK_SCOPES.required : ["ZohoMail.accounts.READ", "ZohoMail.folders.READ"], target ? target.scopes : serviceScopes("zoho", services));
   // The nonce goes to Zoho as `state` and into the sealed cookie. The callback needs both to match.
   const nonce = randomToken();
   const cookie = await sealCookie(env, PURPOSE, { nonce, email: session.email, scopes, ...(target ? { account: target.sub } : {}), exp: Date.now() + 10 * 60_000 });

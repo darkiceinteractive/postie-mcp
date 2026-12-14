@@ -3,6 +3,7 @@ import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test"
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { beforeAll, expect, it } from "vitest";
+import { DISCOVERY } from "../../src/discovery";
 import { TOOLS } from "../../src/tools";
 import { AREAS } from "../../src/areas";
 import { PROVIDERS } from "../../src/providers";
@@ -33,7 +34,7 @@ it("advertises exactly the same schemas and annotations as registering all tools
   const { body } = await rpc(token, "tools/list", {});
   const reference = createMcpHandler(async () => {
     const server = new McpServer({ name: "reference", version: "1" });
-    for (const def of TOOLS) {
+    for (const def of [...TOOLS, ...DISCOVERY]) {
       server.registerTool(def.name, {
         title: def.title, description: def.description, inputSchema: def.input,
         annotations: { readOnlyHint: !!def.readOnly, destructiveHint: !!def.destructive },

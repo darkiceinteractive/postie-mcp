@@ -2,6 +2,7 @@
 // Only a signed-in owner may start or finish a link. A sealed 10 minute cookie holds the state value between the two steps.
 // Tokens are exchanged in google.ts and the account is saved by the Hub. microsoft-link.ts is the same flow for Microsoft.
 
+import { hasArea, hasService } from "./features";
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { GoogleAuthError, authUrl, exchangeCode, identityFromIdToken } from "./google";
@@ -28,10 +29,11 @@ export async function handleGoogleStart(request: Request, env: Env): Promise<Res
   // Service scopes are asked for only when the page names the service. With account=<sub> the request also repeats
   // everything that account already holds, so adding a service never drops a scope.
   const services = requestedServices(params);
+  if (services.some(id => !hasService(env, id))) return new Response("Feature is not installed", { status: 403 });
   const target = params.get("account") ? await hubStub(env).linkScopes(params.get("account")!, "google", services) : null;
   // An Allow link for an account that is gone must not turn into adding a new one.
   if (params.get("account") && !target) return redirect("/?link_error=account_not_found");
-  const scopes = mergeScopes(["openid", "email", "profile", ...BASE_SCOPES], target ? target.scopes : serviceScopes("google", services));
+  const scopes = mergeScopes(["openid", "email", "profile", ...(hasArea(env, "mail") ? BASE_SCOPES : [])], target ? target.scopes : serviceScopes("google", services));
   // The nonce goes to Google as `state` and into the sealed cookie. The callback needs both to match.
   const nonce = randomToken();
   const cookie = await sealCookie(env, "link", { nonce, email: session.email, ...(target ? { account: target.sub } : {}), exp: Date.now() + 10 * 60_000 });

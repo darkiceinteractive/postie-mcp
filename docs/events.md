@@ -5,7 +5,7 @@ Postie can notify an MCP client about incoming mail, sent mail and changes to a 
 ## Short version
 
 - Postie offers `email.received` (new mail), `email.sent` (sent mail) and `calendar.changed` (a changed bounded calendar snapshot).
-- A client can poll for all three. Mail also supports an `https` webhook; calendar does not.
+- All three support polling and signed HTTPS webhooks on the research server. The local synthetic preview disables callbacks.
 - Claude's apps don't receive events yet. ChatGPT (webhook), the MCP Inspector (poll and webhook) and Postman support them today.
 - A client that can't receive events can ask instead. The `check_new_mail` tool returns what arrived since the last check, and a scheduled task can call it on a timer. See [Clients without events](#clients-without-events-claude-claude-duet-and-others).
 
@@ -32,13 +32,21 @@ Poll a fixed window like this. Keep the returned cursor and pass it in `params.c
 
 Only changes visible to `list_events` can trigger a notification. For example, changes beyond the text shown in an Outlook preview may be invisible. This event does not write to another calendar. Use the [calendar sync skill](../plugins/postie-skills/skills/postie-sync-calendars/SKILL.md) to preview and approve a copy.
 
-`calendar.changed` is available on `/mcp`, `/mcp/all` and `/mcp/calendar`. It uses `events/poll` only: subscribe and unsubscribe, including webhook delivery, are unsupported. Mail events remain on `/mcp`, `/mcp/all` and `/mcp/mail`.
+`calendar.changed` is available on `/mcp`, `/mcp/all` and `/mcp/calendar`. Use `events/poll`, `events/subscribe` and `events/unsubscribe` with the same calendar arguments. Subscribe using the HTTPS callback and signing secret described below. The first subscription captures a baseline, or resumes a valid cursor. Mail events remain on `/mcp`, `/mcp/all` and `/mcp/mail`.
 
 Provide `arguments` with one explicit account alias or address, one `calendar_id`, and fixed `start` and `end` date-times with offsets. The window must be positive and at most seven days. The first poll reads the calendar and returns a baseline cursor without an event. Later polls use the same arguments and the previous cursor. If the complete snapshot changes, one `calendar.changed` notification asks the client to call `list_events` again. It does not identify the changed event or include its contents. The normal calendar scope and switches apply on every poll. An incomplete or failed read fails the poll rather than advancing the cursor.
 
 The cursor holds hashes and a sequence, not event content. It is bound to the provider, stable account identity, calendar and exact window. Keep it for the next call; a different window needs a new baseline. Retrying the same cursor against an unchanged result produces the same event ID, while successive changes have different IDs even if a snapshot returns to an earlier state. Cursors are stateless and a prior valid cursor can be replayed; the checksum is not an authentication signature. They reveal no event text but should still be treated as private state.
 
-Polling compares snapshots, not provider change logs: changes that happen and reverse between polls can be missed, and changes outside the fixed window are not covered. No background monitoring occurs without a client polling. Provider listing limits and any undetectable provider-side truncation also limit completeness. Use `list_events` for details and treat all returned event text as untrusted data.
+Polling compares snapshots, not provider change logs: changes that happen and reverse between polls can be missed, and changes outside the fixed window are not covered. For an active webhook subscription the server rechecks the bounded window approximately once a minute subject to the shared request budget. Poll-only clients must continue polling. Provider listing limits and any undetectable provider-side truncation also limit completeness. Use `list_events` for details and treat all returned event text as untrusted data.
+
+### Calendar subscription behaviour
+
+Changes produce a signed notice containing a cursor and no event content. Use `list_events` to read the current window. Failed delivery retains the last confirmed cursor and retries with the same webhook ID. After five unsuccessful deliveries refresh the subscription to resume. Removing the subscription stops pending deliveries. Each scan checks the account, calendar, scope and switches. Replacing the linked account requires a new baseline. A complete snapshot is required before advancing the cursor.
+
+The optional `CALENDAR_PUSH=1` setting requires the configured HTTPS `PUBLIC_URL`. Leave it off for a polling-only installation. Google sends hints to `/hooks/calendar/google` for a selected calendar. Microsoft sends mailbox-wide hints to `/hooks/calendar/microsoft`. One remote watch can serve several local subscriptions, and only the subscribed windows are read. Zoho uses the periodic scan. A verified hint can wake a scan early. Untrusted callback data never supplies event contents. Missed notifications, startup and registration failures fall back to polling.
+
+This feature is experimental. The server detaches local listeners immediately. A remote registration may remain until its requested expiry, typically up to one day, and an uncertain registration can temporarily overlap a replacement. The server never copies or edits an event as a result of a push. Repeating items retain provider occurrence and revision fields where available. This is a fixed-window change monitor. It does not maintain a full history or replicate calendars.
 
 ## Mail events
 

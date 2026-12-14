@@ -10,18 +10,96 @@ import { CALENDAR_SCOPES, MS_CALENDAR_SCOPES, ZOHO_CALENDAR_SCOPES } from "../sr
 import { MS_BASE_SCOPES } from "../src/microsoft";
 import { ZOHO_BASE_SCOPES } from "../src/zoho";
 import { ALL_SCOPES } from "./scopes";
+import { sign } from "../src/events";
 
 const received: Record<string, unknown>[] = [];
+const deliveries: { headers: Record<string, string>; body: string }[] = [];
+let deliveryStatus = 204;
 useHandlers(http.post("https://events.test/hook", async ({ request }) => {
-  const body = await request.json() as Record<string, unknown>;
+  const text = await request.text();
+  const body = JSON.parse(text) as Record<string, unknown>;
   received.push(body);
-  return body.type === "verification" ? HttpResponse.json({ challenge: body.challenge }) : new HttpResponse(null, { status: 204 });
+  if (body.type !== "verification") deliveries.push({ headers: Object.fromEntries(request.headers), body: text });
+  return body.type === "verification" ? HttpResponse.json({ challenge: body.challenge }) : new HttpResponse(null, { status: deliveryStatus });
 }));
 
 beforeAll(installFake);
-beforeEach(async () => { fake.reset(); msFake.reset(); zohoFake.reset(); received.length = 0; await reset(); await abortAllDurableObjects(); });
+beforeEach(async () => { fake.reset(); msFake.reset(); zohoFake.reset(); received.length = 0; deliveries.length = 0; deliveryStatus = 204; await reset(); await abortAllDurableObjects(); });
 
 describe("mail and calendar events through MCP routes", () => {
+  async function calendarSource(provider: "google" | "microsoft" | "zoho") {
+    const email = `${provider}@example.test`;
+    if (provider === "google") {
+      const account = await seed(email, { scopes: [...ALL_SCOPES, CALENDAR_SCOPES.read] });
+      fake.calendars[email] = [{ id: "main", summary: "Calendar", accessRole: "owner", timeZone: "UTC", events: [] }];
+      return { sub: account.sub, email, change: (title: string) => {
+        fake.calendars[email][0].events = [{ id: "g-event", summary: title, start: { dateTime: "2026-12-15T01:00:00Z" }, end: { dateTime: "2026-12-15T02:00:00Z" } }];
+      } };
+    }
+    if (provider === "microsoft") {
+      await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
+      const account = await stub().upsertAccount({ sub: `ms:id-${email}`, email, refreshToken: `msrt-${email}`, scopes: [...MS_BASE_SCOPES, MS_CALENDAR_SCOPES.read, "offline_access"], provider: "microsoft" });
+      msFake.events[email] = [];
+      return { sub: account.sub, email, change: (title: string) => {
+        msFake.events[email] = [msEvent({ id: "ms-event", subject: title, start: "2026-12-15T01:00:00Z", end: "2026-12-15T02:00:00Z" })];
+      } };
+    }
+    await stub().saveZohoClient(ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET);
+    const code = "calendar-test-code";
+    zohoFake.codes[code] = { zuid: 8844001, email, scope: [...ZOHO_BASE_SCOPES, ZOHO_CALENDAR_SCOPES.events].join(" ") };
+    const linked = await stub().linkZoho(code, "https://example.com/zoho/callback", ZOHO_BASE_SCOPES, "au");
+    if ("error" in linked) throw new Error(linked.error);
+    zohoFake.calendarEvents[email] = [];
+    return { sub: linked.account.sub, email, change: (title: string) => {
+      zohoFake.calendarEvents[email] = [{ uid: "zoho-event", title, isallday: false, dateandtime: { start: "20261215T010000Z", end: "20261215T020000Z", timezone: "UTC" } }];
+    } };
+  }
+
+  it.each(["google", "microsoft", "zoho"] as const)("delivers signed %s calendar changes, retries with the same ID, and stops after unsubscribe", async provider => {
+    const source = await calendarSource(provider);
+    const token = await bearer();
+    const secretBytes = new TextEncoder().encode("0123456789abcdef0123456789abcdef");
+    const params = { name: "calendar.changed", arguments: { account: source.email, calendar_id: provider === "microsoft" ? "cal-main" : "main", start: "2026-12-14T00:00:00Z", end: "2026-12-21T00:00:00Z" }, delivery: { mode: "webhook", url: "https://events.test/hook", secret: `whsec_${btoa("0123456789abcdef0123456789abcdef")}` } };
+    const subscribed = (await rpc(token, "events/subscribe", params, "/mcp/calendar")).body;
+    expect(subscribed.result.id).toMatch(/^sub_/);
+    expect(received.some(body => body.type === "verification")).toBe(true);
+    await runDurableObjectAlarm(stub());
+    expect(deliveries).toHaveLength(0);
+    source.change("Private calendar title");
+    deliveryStatus = 500;
+    await runDurableObjectAlarm(stub());
+    expect(deliveries).toHaveLength(1);
+    expect(JSON.parse(deliveries[0].body)).toMatchObject({ name: "calendar.changed", eventId: expect.any(String) });
+    expect(deliveries[0].body).not.toContain("Private calendar title");
+    expect(deliveries[0].headers["x-mcp-subscription-id"]).toBe(subscribed.result.id);
+    expect(deliveries[0].headers["webhook-signature"]).toBe(await sign(secretBytes, deliveries[0].headers["webhook-id"], Number(deliveries[0].headers["webhook-timestamp"]), deliveries[0].body));
+    deliveryStatus = 204;
+    await runDurableObjectAlarm(stub());
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[1].headers["webhook-id"]).toBe(deliveries[0].headers["webhook-id"]);
+    expect(JSON.parse(deliveries[1].body).eventId).toBe(JSON.parse(deliveries[0].body).eventId);
+    expect((await rpc(token, "events/unsubscribe", params, "/mcp/calendar")).body.result.resultType).toBe("complete");
+    source.change("After unsubscribe");
+    await runDurableObjectAlarm(stub());
+    expect(deliveries).toHaveLength(2);
+  });
+
+  it.each(["google", "microsoft", "zoho"] as const)("does not deliver a queued %s calendar change after permission is revoked", async provider => {
+    const source = await calendarSource(provider);
+    const token = await bearer();
+    const params = { name: "calendar.changed", arguments: { account: source.email, calendar_id: provider === "microsoft" ? "cal-main" : "main", start: "2026-12-14T00:00:00Z", end: "2026-12-21T00:00:00Z" }, delivery: { mode: "webhook", url: "https://events.test/hook", secret: `whsec_${btoa("0123456789abcdef0123456789abcdef")}` } };
+    expect((await rpc(token, "events/subscribe", params, "/mcp/calendar")).body.result.id).toBeTruthy();
+    await runDurableObjectAlarm(stub());
+    source.change("Queued private title");
+    deliveryStatus = 500;
+    await runDurableObjectAlarm(stub());
+    expect(deliveries).toHaveLength(1);
+    await stub().setSwitch(source.sub, { tool: "list_events" }, false);
+    deliveryStatus = 204;
+    await runDurableObjectAlarm(stub());
+    expect(deliveries).toHaveLength(1);
+  });
+
   it.each(["/mcp", "/mcp/all", "/mcp/mail"])("discovers and polls Gmail and Microsoft once through %s", async path => {
     await seed("a@example.test");
     await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
@@ -83,8 +161,7 @@ describe("mail and calendar events through MCP routes", () => {
     expect(names).toEqual(["calendar.changed"]);
     expect((await rpc(token, "events/poll", params, "/mcp/mail")).body.error.code).toBe(-32023);
     expect((await rpc(token, "events/poll", { name: "email.received" }, "/mcp/calendar")).body.error.code).toBe(-32023);
-    for (const method of ["events/subscribe", "events/unsubscribe"]) expect((await rpc(token, method, params, "/mcp/calendar")).body.error.code).toBe(-32026);
-    expect((await rpc(token, "events/unsubscribe", {}, "/mcp/calendar")).body.error.code).toBe(-32026);
+    expect((await rpc(token, "events/subscribe", params, "/mcp/calendar")).body.error.code).toBe(-32602);
     const first = (await rpc(token, "events/poll", params, "/mcp/calendar")).body.result;
     expect(first.events).toEqual([]);
     fake.calendars["a@example.test"][0].events.push({ id: "event1", summary: "Secret event", start: { dateTime: "2026-12-15T01:00:00Z" }, end: { dateTime: "2026-12-15T02:00:00Z" } });

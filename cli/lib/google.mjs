@@ -37,7 +37,7 @@ export function registrableDomain(origin) {
 }
 
 /** Console steps, redirect URIs and the authorized domain for a server at `url`. */
-export function googleSteps(url) {
+export function googleSteps(url, areas) {
   const redirects = [`${url}/login/callback`, `${url}/google/callback`];
   const domain = registrableDomain(url);
   const steps = [
@@ -66,6 +66,24 @@ export function googleSteps(url) {
       values: { "Application type": "Web application", Name: "Postie", "Authorized redirect URIs": redirects },
       detail: "Add both redirect URIs: /login/callback is the owner sign-in, /google/callback links a mailbox. Copy the client ID and client secret." },
   ];
+  if (areas) {
+    const products = { mail: "Gmail", calendar: "Google Calendar", files: "Google Drive", contacts: "People",
+      tasks: "Tasks", docs: "Google Docs", sheets: "Google Sheets", slides: "Google Slides", chat: "Google Chat" };
+    const selected = new Set(areas.map(id => products[id]));
+    const office = { docs: "documents", sheets: "spreadsheets", slides: "presentations" };
+    if (areas.some(id => office[id])) selected.add("Google Drive");
+    steps[0] = { n: 1, title: "Create or pick a Google Cloud project",
+      console: "https://console.cloud.google.com/apis/library",
+      detail: "Enable these APIs for your selected areas. " + [...selected].join(", ") };
+    const scope = id => "https://www.googleapis.com/auth/" + id;
+    const optional = { mail: OPTIONAL_SCOPES, calendar: CALENDAR_SCOPES, files: FILES_SCOPES,
+      contacts: CONTACTS_SCOPES, tasks: TASKS_SCOPES, chat: ["chat.spaces.readonly", "chat.messages.readonly", "chat.messages.create"].map(scope) };
+    for (const [id, resource] of Object.entries(office)) optional[id] = [scope(resource + ".readonly"), scope(resource), scope("drive.readonly")];
+    const values = { Scopes: areas.includes("mail") ? [...GOOGLE_SCOPES] : ["openid", "email", "profile"] };
+    for (const id of areas) values[id === "mail" ? "Optional Mail settings" : "Optional " + products[id]] = [...optional[id]];
+    steps[4] = { ...steps[4], values, detail: "Review these scopes for the selected areas. Grant optional access separately for each account." };
+    steps[5].detail = "Add both redirect URIs. The first signs in the owner. The second links an account.";
+  }
   return { redirects, domain, steps };
 }
 

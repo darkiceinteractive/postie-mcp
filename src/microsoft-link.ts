@@ -3,6 +3,7 @@
 // The token exchange is done by the Hub (linkMicrosoft), because the app's client secret may be the one the owner saved on the page.
 // google-link.ts is the same flow for Google.
 
+import { hasArea, hasService } from "./features";
 import { randomToken } from "./crypto";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { HINT_MAX, HINT_RE } from "./google-link";
@@ -30,9 +31,10 @@ export async function handleMicrosoftStart(request: Request, env: Env): Promise<
   const params = new URL(request.url).searchParams;
   // As in google-link.ts: with account=<sub> the request repeats everything that account already holds, plus the named services.
   const services = requestedServices(params);
+  if (services.some(id => !hasService(env, id))) return new Response("Feature is not installed", { status: 403 });
   const target = params.get("account") ? await hubStub(env).linkScopes(params.get("account")!, "microsoft", services) : null;
   if (params.get("account") && !target) return redirect("/?link_error=account_not_found");
-  const scopes = mergeScopes(MS_LINK_SCOPES.required, target ? target.scopes : serviceScopes("microsoft", services));
+  const scopes = mergeScopes(hasArea(env, "mail") ? MS_LINK_SCOPES.required : [...MS_SIGN_IN_SCOPES, "User.Read"], target ? target.scopes : serviceScopes("microsoft", services));
   // The nonce goes to Microsoft as `state` and into the sealed cookie. The callback needs both to match.
   const nonce = randomToken();
   const cookie = await sealCookie(env, "mslink", { nonce, email: session.email, scopes, ...(target ? { account: target.sub } : {}), exp: Date.now() + 10 * 60_000 });

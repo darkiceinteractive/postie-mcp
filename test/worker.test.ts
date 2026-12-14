@@ -493,11 +493,11 @@ describe("MCP endpoint and sign-in", () => {
     let names = ((await rpc(token, "tools/list")).body.result.tools as { name: string }[]).map((t) => t.name);
     expect(names).toContain("search");
     expect(names).toContain("create_draft");
-    expect(names).toEqual(TOOLS.map(t => t.name));
+    expect(names).toEqual([...TOOLS.map(t => t.name), "postie_status", "find_person"]);
 
     await stub().setSwitch(a.sub, { group: "draft" }, false);
     names = ((await rpc(token, "tools/list")).body.result.tools as { name: string }[]).map((t) => t.name);
-    expect(names).toEqual(TOOLS.map(t => t.name));
+    expect(names).toEqual([...TOOLS.map(t => t.name), "postie_status", "find_person"]);
 
     const listed = await rpc(token, "tools/call", { name: "list_accounts", arguments: {} });
     expect(JSON.parse(listed.body.result.content[0].text).accounts[0].alias).toBe("a");

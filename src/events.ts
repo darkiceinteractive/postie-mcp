@@ -290,10 +290,11 @@ export interface Delivered {
 
 // One signed POST. Redirects are not followed, and nothing from the response reaches the client but a category.
 // During a secret rotation both secrets sign, so deliveries already in flight verify under either.
-export async function deliver(url: string, secrets: Uint8Array | Uint8Array[], subId: string, msgId: string, body: string, readBody = false): Promise<Delivered> {
+export async function deliver(url: string, secrets: Uint8Array | Uint8Array[], subId: string, msgId: string, body: string, readBody = false, allowed?: () => boolean): Promise<Delivered> {
   const ts = Math.floor(Date.now() / 1000);
   const signature = (await Promise.all((Array.isArray(secrets) ? secrets : [secrets]).map((k) => sign(k, msgId, ts, body)))).join(" ");
   try {
+    if (allowed && !allowed()) return { ok: false, error: "connection_refused" };
     const res = await fetch(url, {
       method: "POST",
       redirect: "manual",

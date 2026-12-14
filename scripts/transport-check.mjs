@@ -26,7 +26,7 @@ const p = (values, q) => [...values].sort((a, b) => a - b)[Math.ceil(values.leng
 const round = (n) => Math.round(n * 100) / 100;
 
 function request(path, body, encoding = "identity", modern = false) {
-  assert.ok(path === "/api/state" || /^\/mcp(?:\/(?:all|mail|calendar|files|contacts|tasks|chat|sheets|slides|docs))?$/.test(path));
+  assert.ok(path === "/api/state" || /^\/mcp(?:\/(?:all|smart|mail|calendar|files|contacts|tasks|chat|sheets|slides|docs))?$/.test(path));
   const method = body?.method;
   const params = body?.params;
   const payload = body && JSON.stringify({ ...body, params: modern ? { ...params, _meta: {
@@ -95,7 +95,8 @@ try {
   ], "only the two fake demo accounts are allowed");
   assert.deepEqual(sorted(state.areas.map(a => a.id)), sorted(areas), "unexpected area catalog");
   const catalog = Object.fromEntries(state.areas.map(a => [a.id, sorted(new Set([...a.tools, "list_accounts"]))]));
-  catalog.all = sorted(new Set(state.areas.flatMap(a => [...a.tools, "list_accounts"])));
+  catalog.smart = sorted(["list_accounts", "postie_status", "find_person"]);
+  catalog.all = sorted(new Set([...state.areas.flatMap(a => [...a.tools, "list_accounts"]), "postie_status", "find_person"]));
   const expectedVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   const init = await request("/mcp", { jsonrpc: "2.0", id: 0, method: "initialize", params: {
     protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "transport-check", version: "1" },
@@ -103,10 +104,10 @@ try {
   const { serverInfo } = rpc(init, 0, false, false);
   assert.equal(serverInfo.name, "postie");
   assert.equal(serverInfo.version, expectedVersion);
-  emit({ event: "preflight", demo: true, version: serverInfo.version, aliases: ["google", "microsoft"], routes: 11, samples, concurrency });
+  emit({ event: "preflight", demo: true, version: serverInfo.version, aliases: ["google", "microsoft"], routes: 12, samples, concurrency });
   let id = 0;
   for (const modern of [false, true]) {
-    for (const area of ["", "all", ...areas]) {
+    for (const area of ["", "all", "smart", ...areas]) {
       const path = `/mcp${area ? `/${area}` : ""}`; const expected = catalog[area || "all"];
       let baseline;
       for (const encoding of ["identity", "gzip", "gzip;q=0, identity"]) {
@@ -118,6 +119,23 @@ try {
           if (!baseline) baseline = JSON.stringify(tools); else assert.equal(JSON.stringify(tools), baseline, `${path} catalog encoding mismatch`);
           return result;
         });
+      }
+      if (area === "smart") {
+        for (const encoding of ["identity", "gzip", "gzip;q=0, identity"]) {
+          await runScenario(`${modern ? "json" : "sse"}:${path}:postie_status:${encoding}`, async () => {
+            const requestId = ++id;
+            const result = await request(path, { jsonrpc: "2.0", id: requestId, method: "tools/call",
+              params: { name: "postie_status", arguments: { area: "contacts" } } }, encoding, modern);
+            const status = JSON.parse(rpc(result, requestId, true, modern).content[0].text);
+            assert.equal(status.server_connected, true);
+            assert.equal(status.connected, true);
+            assert.equal(status.areas.length, 1);
+            assert.equal(status.areas[0].accounts.length, 2);
+            assert.ok(status.areas[0].accounts.every(a => a.tools.search_contacts === "ready"));
+            return result;
+          });
+        }
+        continue;
       }
       if (!area || area === "all") continue;
       for (const account of ["google", "microsoft"]) {

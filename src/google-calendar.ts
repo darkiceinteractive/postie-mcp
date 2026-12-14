@@ -21,6 +21,7 @@ import type {
 import { GoogleApiError, type GoogleApiClient } from "./google-api";
 import type { ToolCtx } from "./tools";
 import { ToolError, bareAddress } from "./tool-common";
+import { originalSlot } from "./calendar-occurrence";
 
 // events.list is one request per calendar. ctx.callBudget caps the calendars read as well; this is the cap when the budget is large.
 const MAX_CALENDARS = 25;
@@ -50,6 +51,9 @@ interface GEvent {
   organizer?: { email?: string; displayName?: string };
   recurrence?: string[];
   htmlLink?: string;
+  recurringEventId?: string;
+  originalStartTime?: GTime;
+  etag?: string;
 }
 interface GCalendarListEntry {
   id: string;
@@ -124,6 +128,14 @@ function toEvent(e: GEvent, calendar: string, calendarZone: string | null): Cale
   return {
     id: e.id,
     calendar,
+    occurrence: {
+      series_id: e.recurringEventId ?? null,
+      original_start: originalSlot(e.originalStartTime?.date ?? e.originalStartTime?.dateTime),
+      original_timezone: e.originalStartTime?.timeZone ?? null,
+      kind: e.recurringEventId ? "occurrence" : e.recurrence?.length ? "series" : "unknown",
+      status: e.status === "cancelled" ? "cancelled" : e.status === "confirmed" || e.status === "tentative" ? "active" : "unknown",
+      revision: e.etag ?? null,
+    },
     title: e.summary ?? "",
     start: (allDay ? e.start?.date : e.start?.dateTime) ?? "",
     end: (allDay ? e.end?.date : e.end?.dateTime) ?? "",
