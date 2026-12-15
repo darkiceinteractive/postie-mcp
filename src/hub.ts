@@ -250,6 +250,8 @@ export class Hub extends DurableObject<Env> {
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS event_subs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL, prev_secret TEXT, prev_iv TEXT, prev_key_version INTEGER, prev_until INTEGER, refresh_before INTEGER, cursor TEXT NOT NULL, next_cursor TEXT, pending TEXT NOT NULL, active INTEGER NOT NULL, last_delivery_at INTEGER, last_error TEXT, failed_since INTEGER, created_at INTEGER NOT NULL)",
     );
+    const subCols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(event_subs)").toArray();
+    if (!subCols.some(c => c.name === "mail_binding")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN mail_binding TEXT");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_verified (principal TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (principal, url))");
   }
 
@@ -614,9 +616,10 @@ export class Hub extends DurableObject<Env> {
     return { account: this.view(this.row(sub)!) };
   }
 
-  setDefault(sub: string): void {
-    if (!this.row(sub)) throw new Error("No such account");
+  setDefault(sub: string): { ok: true } | { error: string } {
+    if (!this.row(sub)) return { error: "No such account" };
     this.ctx.storage.sql.exec("UPDATE accounts SET is_default = (sub = ?)", sub);
+    return { ok: true };
   }
 
   /** Turns a whole group or one tool on or off for an account. Throws for an unknown account, group or tool. Takes effect through gate(). */
@@ -791,7 +794,11 @@ export class Hub extends DurableObject<Env> {
     const all = this.rows();
     if (ref.toLowerCase() === "default") return all.find((r) => r.is_default === 1);
     const q = ref.toLowerCase();
-    return all.find((r) => r.alias.toLowerCase() === q) ?? all.find((r) => r.email.toLowerCase() === q);
+    const alias = all.find((r) => r.alias.toLowerCase() === q);
+    if (alias) return alias;
+    // Different providers can share an address. The default and sort order must never break a tie.
+    const matches = all.filter((r) => r.email.toLowerCase() === q);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   // `share` is the subrequests this account may use: the whole budget for one account, an equal part of it in a fan-out.
@@ -930,7 +937,7 @@ export class Hub extends DurableObject<Env> {
         return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl)) };
       }
       const r = this.resolve(input.account ?? "");
-      if (!r) return fail(`No account matches "${input.account}". Call list_accounts for the aliases.`);
+      if (!r) return fail(`No account matches "${input.account}" uniquely. Call list_accounts and use an alias.`);
       return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl, !def.chat)) };
     } catch (e) {
       return fail(this.describe(e));
@@ -1145,22 +1152,30 @@ export class Hub extends DurableObject<Env> {
     const all = this.rows().filter((r) => r.status !== "reauth_needed" && this.gate(this.view(r), def) === null);
     if (args.account.toLowerCase() === "all") return all;
     const r = this.resolve(args.account);
-    if (!r) throw new EventError(ERR.InvalidParams, `No account matches "${args.account}"`);
+    if (!r) throw new EventError(ERR.InvalidParams, `No account matches "${args.account}" uniquely. Use an alias.`);
     const ok = all.filter((x) => x.sub === r.sub);
     if (!ok.length && strict) throw new EventError(ERR.Forbidden, `Reading mail is off or needs signing in again for ${r.alias}`);
     return ok;
   }
 
+  // A saved selector must never silently start following a different mailbox.
+  private mailBinding(args: EventArgs): string | null {
+    if (args.account.toLowerCase() === "all") return null;
+    const row = this.resolve(args.account);
+    if (!row) throw new EventError(ERR.NotFound, "Mail account no longer available");
+    return canonical([row.provider, row.sub]);
+  }
+
   // Brings a cursor up to date with the account list and the replay limits. Costs no provider calls.
   // Accounts that still exist but are left out for now keep their position, so their mail is
   // caught up when they come back.
-  private normaliseCursor(name: EventName, rows: Row[], cursor: Cursor | null, maxAgeMs?: number): { cursor: Cursor; truncated: boolean } {
+  private normaliseCursor(name: EventName, account: string, rows: Row[], cursor: Cursor | null, maxAgeMs?: number): { cursor: Cursor; truncated: boolean } {
     const now = Date.now();
     const out: Cursor = { v: 1, n: name, a: {} };
     let truncated = false;
     const floor = typeof maxAgeMs === "number" && maxAgeMs >= 0 ? now - maxAgeMs : -Infinity;
     const eligible = new Set(rows.map((r) => r.sub));
-    for (const r of this.rows()) {
+    for (const r of account.toLowerCase() === "all" ? this.rows() : rows) {
       const p = cursor?.a[r.sub];
       if (!eligible.has(r.sub)) {
         out.a[r.sub] = p ?? { w: now, s: [], f: now - 2000 };
@@ -1324,7 +1339,7 @@ export class Hub extends DurableObject<Env> {
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
     let gap = false;
-    const times = new Map<string, number>();
+    const times = new Map<string, Map<string, number>>();
     settled.forEach((s, i) => {
       const r = rows[i];
       if (s.status === "rejected") {
@@ -1333,9 +1348,11 @@ export class Hub extends DurableObject<Env> {
         return;
       }
       const seen = new Set(start.a[r.sub].s);
+      const accountTimes = new Map<string, number>();
+      times.set(r.sub, accountTimes);
       const from = start.a[r.sub].f ?? 0;
       for (const item of s.value.items) {
-        if (item.account) times.set(item.id, item.t);
+        if (item.account) accountTimes.set(item.id, item.t);
         if (!seen.has(item.id) && item.t >= from) fresh.push({ r, item });
       }
       if (s.value.more) hasMore = true;
@@ -1363,7 +1380,7 @@ export class Hub extends DurableObject<Env> {
     for (const r of rows) {
       if (failed.some((f) => f.account === r.alias)) continue;
       const p = next.a[r.sub];
-      p.s = [...new Set(p.s)].filter((id) => (times.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
+      p.s = [...new Set(p.s)].filter((id) => (times.get(r.sub)?.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
     }
     return { events, eventOwners, cursor: next, hasMore, gap, failed };
   }
@@ -1375,7 +1392,7 @@ export class Hub extends DurableObject<Env> {
       const name = parseName(params.name);
       const args = parseArgs(params.arguments);
       const rows = this.eventAccounts(args);
-      const { cursor, truncated } = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+      const { cursor, truncated } = this.normaliseCursor(name, args.account, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
       const base = { resultType: "complete", nextPollMs: POLL_MS };
       if (params.cursor === null || params.cursor === undefined) return { result: { ...base, truncated, events: [], cursor: encodeCursor(cursor), hasMore: false } };
       const maxEvents = Math.max(1, Math.min(50, typeof params.maxEvents === "number" ? Math.floor(params.maxEvents) : 25));
@@ -1393,7 +1410,7 @@ export class Hub extends DurableObject<Env> {
         (params.maxEvents !== undefined && (!Number.isSafeInteger(params.maxEvents) || Number(params.maxEvents) < 1))) throw new EventError(ERR.InvalidParams, "Invalid calendar poll parameters");
     const args = calendarPollArgs(params.arguments);
     const row = this.resolve(args.account);
-    if (!row) throw new EventError(ERR.InvalidParams, "No matching calendar account");
+    if (!row) throw new EventError(ERR.InvalidParams, "No unique calendar account found. Use an alias.");
     const def = TOOL_BY_NAME.get("list_events")!;
     const input = def.input.safeParse({ ...args, max_results: 250 });
     if (!input.success) throw new EventError(ERR.InvalidParams, "Invalid calendar poll arguments");
@@ -1433,7 +1450,7 @@ export class Hub extends DurableObject<Env> {
       }
     } else {
       const r = this.resolve(a.account);
-      if (!r) return fail(`No account matches "${a.account}". Call list_accounts for the aliases.`);
+      if (!r) return fail(`No account matches "${a.account}" uniquely. Call list_accounts and use an alias.`);
       const reason = this.gate(this.view(r), def, a, baseUrl);
       if (reason) return fail(`Refused for ${r.alias}: ${reason}`);
     }
@@ -1445,7 +1462,7 @@ export class Hub extends DurableObject<Env> {
     } catch {
       return fail("Invalid cursor. Pass the cursor from the last check_new_mail call of the same kind, or leave it out to start from now.");
     }
-    const norm = this.normaliseCursor(name, rows, start);
+    const norm = this.normaliseCursor(name, a.account, rows, start);
     const done = (out: Record<string, unknown>): CallResult => ({ ok: true, text: JSON.stringify({ ...out, ...(errors.length ? { errors } : {}) }) });
     if (!start) {
       if (a.since_minutes === undefined) {
@@ -1498,6 +1515,7 @@ export class Hub extends DurableObject<Env> {
       const secretBytes = parseSecret(delivery.secret);
       const secret = delivery.secret as string;
       const rows = calendar ? [] : this.eventAccounts(args);
+      const binding = calendar ? null : this.mailBinding(args);
       const source = calendar ? await this.calendarAccess(calendar) : undefined;
       if (source && calendar && params.cursor != null) {
         await decodeCalendarCursor(params.cursor, await calendarBinding(source.row.provider, source.row.sub, calendar));
@@ -1517,10 +1535,13 @@ export class Hub extends DurableObject<Env> {
         }
         // A new secret rotates: the old one keeps signing for a short grace window.
         const old = await decryptToken(TOKEN_KEY, { ciphertext: existing.secret, iv: existing.iv, keyVersion: existing.key_version }, aad);
-        if (calendar) {
-          if (!source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
-          const latest = this.subRows().find(s => s.id === id && s.secret === existing.secret);
-          if (!latest) throw new EventError(ERR.NotFound, "Subscription changed. Retry.");
+        if (!calendar && (existing.mail_binding !== binding || this.mailBinding(args) !== binding)) {
+          throw new EventError(ERR.Forbidden, "Mail account changed. Remove the subscription and subscribe again.");
+        }
+        if (!this.sameSubscription(existing)) throw new EventError(ERR.NotFound, "Subscription changed. Retry.");
+        if (calendar || !existing.active) {
+          if (calendar && !source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+          const latest = this.subRows().find(s => s.id === id)!;
           const pending = JSON.parse(latest.pending) as Pending[];
           if (pending[0] && pending[0].attempts >= MAX_ATTEMPTS) {
             pending[0].attempts = 0;
@@ -1538,10 +1559,10 @@ export class Hub extends DurableObject<Env> {
           sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, id,
         );
         await this.scheduleEvents();
-        return { result: { resultType: "complete", id, refreshBefore, cursor: existing.cursor, truncated: false, deliveryStatus: this.status(existing) } };
+        return { result: { resultType: "complete", id, refreshBefore, cursor: existing.cursor, truncated: false, deliveryStatus: this.status({ ...existing, active: 1, failed_since: null }) } };
       };
       const existing = this.subRows().find((s) => s.id === id);
-      if (existing) return refresh(existing);
+      if (existing) return await refresh(existing);
       if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
       // A callback URL is verified once per principal: it must echo a random challenge, delivered signed with the new secret, before mail events go to it.
       const verified = this.ctx.storage.sql.exec("SELECT 1 FROM event_verified WHERE principal = ? AND url = ?", principal.toLowerCase(), url).toArray().length > 0;
@@ -1567,19 +1588,20 @@ export class Hub extends DurableObject<Env> {
         // Keep a validated resume cursor until changes since that point are delivered.
         encoded = typeof params.cursor === "string" ? params.cursor : String(base.result.cursor);
       } else {
-        const norm = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+        if (binding !== this.mailBinding(args)) throw new EventError(ERR.Forbidden, "Mail account changed");
+        const norm = this.normaliseCursor(name, args.account, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
         encoded = encodeCursor(norm.cursor);
         truncated = norm.truncated;
       }
       // A second subscribe for the same key may have landed while this one waited on the challenge.
       // Nothing awaits between this check and the insert, so it cannot land in between.
       const raced = this.subRows().find((s) => s.id === id);
-      if (raced) return refresh(raced);
+      if (raced) return await refresh(raced);
       if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
       this.ctx.storage.sql.exec(
-        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?)`,
-        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now,
+        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at, mail_binding)
+         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?,?)`,
+        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now, binding,
       );
       await this.scheduleEvents();
       const row = this.subRows().find((s) => s.id === id)!;
@@ -1642,6 +1664,9 @@ export class Hub extends DurableObject<Env> {
   // fewer pages and messages per account (eventShare); what does not fit at all waits for the next round.
   async runEvents(only?: string[]): Promise<void> {
     const now = Date.now();
+    // A stored setup can change owners without rotating the token key.
+    const setup = this.setupRow()?.iv;
+    const setupCurrent = () => this.setupRow()?.iv === setup;
     const env = await this.live();
     const owners = ownerEmails(env);
     const budget: Budget = { left: subrequestBudget(env) - 2 };
@@ -1652,7 +1677,7 @@ export class Hub extends DurableObject<Env> {
     for (const s of [...rows.slice(start), ...rows.slice(0, start)]) {
       if (budget.left < 1) break;
       try {
-        await this.runSubscription(s, now, owners, TOKEN_KEY, budget);
+        await this.runSubscription(s, now, owners, TOKEN_KEY, budget, setupCurrent);
       } catch (e) {
         console.error("event subscription round failed", s.id, e instanceof Error ? e.message : e);
       }
@@ -1662,7 +1687,7 @@ export class Hub extends DurableObject<Env> {
   private async calendarAccess(args: ReturnType<typeof calendarPollArgs>, cursor?: string) {
     const row = this.resolve(args.account);
     const def = TOOL_BY_NAME.get("list_events")!;
-    if (!row) throw new EventError(ERR.InvalidParams, "No matching calendar account");
+    if (!row) throw new EventError(ERR.InvalidParams, "No unique calendar account found. Use an alias.");
     const allowed = () => {
       const current = this.resolve(args.account);
       return !!current && current.sub === row.sub && current.provider === row.provider &&
@@ -1674,12 +1699,12 @@ export class Hub extends DurableObject<Env> {
   }
 
   private sameSubscription(s: SubRow) {
-    return this.ctx.storage.sql.exec("SELECT 1 FROM event_subs WHERE id = ? AND secret = ? AND cursor = ? AND created_at = ? AND refresh_before IS ?",
-      s.id, s.secret, s.cursor, s.created_at, s.refresh_before).toArray().length === 1;
+    return this.ctx.storage.sql.exec("SELECT 1 FROM event_subs WHERE id = ? AND secret = ? AND cursor = ? AND created_at = ? AND refresh_before IS ? AND active = ?",
+      s.id, s.secret, s.cursor, s.created_at, s.refresh_before, s.active).toArray().length === 1;
   }
 
-  private currentCalendarSub(s: SubRow) {
-    return (s.refresh_before === null || s.refresh_before > Date.now()) && this.sameSubscription(s);
+  private currentSubscription(s: SubRow) {
+    return s.active === 1 && (s.refresh_before === null || s.refresh_before > Date.now()) && this.sameSubscription(s);
   }
 
   // Push payloads are hints only. Bind them to a current, authorised watch and coalesce bursts.
@@ -1694,7 +1719,7 @@ export class Hub extends DurableObject<Env> {
       if (s.name !== "calendar.changed" || !ids.includes(s.id) || !owners.includes(s.principal)) continue;
       try {
         const { row, allowed } = await this.calendarAccess(calendarPollArgs(JSON.parse(s.args)), s.cursor);
-        if (row.provider !== hint.provider || !allowed() || !this.currentCalendarSub(s)) continue;
+        if (row.provider !== hint.provider || !allowed() || !this.currentSubscription(s)) continue;
         await storage.put("calendarHint:" + s.id, true);
         accepted = true;
       } catch { continue; }
@@ -1709,7 +1734,7 @@ export class Hub extends DurableObject<Env> {
     return true;
   }
 
-  private async runCalendarSubscription(s: SubRow, secrets: Uint8Array[], budget: Budget) {
+  private async runCalendarSubscription(s: SubRow, secrets: Uint8Array[], budget: Budget, setupCurrent: () => boolean) {
     const sql = this.ctx.storage.sql;
     const watches = new CalendarWatches(this.ctx.storage);
     const args = calendarPollArgs(JSON.parse(s.args));
@@ -1722,7 +1747,7 @@ export class Hub extends DurableObject<Env> {
       return;
     }
     const { row, allowed } = access;
-    const active = () => this.currentCalendarSub(s) && allowed() && ownerEmails(env).includes(s.principal);
+    const active = () => setupCurrent() && this.currentSubscription(s) && allowed() && ownerEmails(env).includes(s.principal);
     if (!active()) return;
     const queued = JSON.parse(s.pending) as Pending[];
     let pending: Pending | undefined = queued[0];
@@ -1773,14 +1798,14 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget): Promise<void> {
+  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget, setupCurrent: () => boolean): Promise<void> {
     const aad = `event-sub:${s.id}`;
     // The stored secret keeps its whsec_ prefix, which slice(6) drops before decoding. The previous secret signs too while its grace window is open.
     const secrets = [fromB64((await decryptToken(tokenKey, { ciphertext: s.secret, iv: s.iv, keyVersion: s.key_version }, aad)).slice(6))];
     if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
       secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
     }
-    if (!this.sameSubscription(s)) return;
+    if (!setupCurrent() || !this.sameSubscription(s)) return;
     const terminate = async (code: number, message: string) => {
       budget.left -= 1;
       await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }), false, () => this.sameSubscription(s));
@@ -1796,9 +1821,16 @@ export class Hub extends DurableObject<Env> {
     // The owner list is checked every round, so removing an address from OWNER_EMAILS ends its subscriptions.
     if (!owners.includes(s.principal)) return terminate(ERR.Forbidden, "Forbidden");
     if (s.refresh_before === null && s.failed_since && now - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
-    if (s.name === "calendar.changed") return this.runCalendarSubscription(s, secrets, budget);
+    if (!s.active) return;
+    if (s.name === "calendar.changed") return this.runCalendarSubscription(s, secrets, budget, setupCurrent);
     const pending = JSON.parse(s.pending) as Pending[];
     const args = JSON.parse(s.args) as EventArgs;
+    try {
+      if (s.mail_binding !== this.mailBinding(args)) return terminate(ERR.Forbidden, "Mail account changed. Subscribe again.");
+    } catch (e) {
+      if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
+      throw e;
+    }
     let next = s.next_cursor ?? s.cursor;
     let scanError: string | null = null;
     if (pending.length === 0) {
@@ -1811,9 +1843,11 @@ export class Hub extends DurableObject<Env> {
         if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
         throw e;
       }
-      const norm = this.normaliseCursor(name, rows, decodeCursor(next, name));
+      if (!rows.length && s.mail_binding !== null) return;
+      const norm = this.normaliseCursor(name, args.account, rows, decodeCursor(next, name));
       if (rows.length && !eventShare(budget.left, rows.length)) scanError = `${rows.length} accounts exceed the request budget; use a named account or raise SUBREQUEST_BUDGET`;
       const got = await this.collectEvents(name, args, norm.cursor, 10, budget);
+      if (!this.currentSubscription(s)) return;
       if (got.failed.length) scanError = `Could not check mail for: ${got.failed.map((f) => f.account).join(", ")}`;
       const after = encodeCursor(got.cursor);
       const cursorAccounts = this.rows().map((r) => ({ sub: r.sub, alias: r.alias, email: r.email }));
@@ -1840,7 +1874,11 @@ export class Hub extends DurableObject<Env> {
       const cursorAccounts = this.rows().map(({ sub, alias, email }) => ({ sub, alias, email }));
       pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts });
     }
-    // Deliver in order and stop at the first failure. A 410 or 413 drops the message; other failures retry next round, up to MAX_ATTEMPTS.
+    // Preserve retry IDs even if a renewal interrupts the first delivery.
+    if (pending.length && (hasLegacy || s.pending === "[]")) {
+      this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ?, next_cursor = ? WHERE id = ?", JSON.stringify(pending), next, s.id);
+    }
+    // Deliver in order and stop at the first failure. A 410 or 413 drops an ordinary message.
     while (pending.length && budget.left > 0) {
       const p = pending[0];
       let event: MailEvent | undefined;
@@ -1861,24 +1899,46 @@ export class Hub extends DurableObject<Env> {
           continue;
         }
       }
+      let stillAllowed: () => boolean;
       try {
         const cursor = decodeCursor(body.cursor, s.name as EventName);
         if (!cursor) { pending.shift(); continue; }
         const safe = new Set(p.cursorAccounts.filter((saved) => allowed.some((r) => r.sub === saved.sub && r.alias === saved.alias && r.email === saved.email)).map((saved) => saved.sub));
         const visible = Object.fromEntries(Object.entries(cursor.a).filter(([sub]) => safe.has(sub)));
+        // Signing yields control. Recheck the event and cursor accounts just before dispatch.
+        stillAllowed = () => {
+          if (!setupCurrent() || !this.currentSubscription(s)) return false;
+          try {
+            if (s.mail_binding !== this.mailBinding(args)) return false;
+            const current = this.eventAccounts(args, false);
+            return allowed.filter(r => r.sub === p.accountSub || r.sub in visible).every(saved =>
+              current.some(r => r.sub === saved.sub && r.provider === saved.provider && r.email === saved.email && r.alias === saved.alias));
+          } catch { return false; }
+        };
         if (Object.keys(visible).length !== Object.keys(cursor.a).length) p.body = JSON.stringify({ ...body, cursor: encodeCursor({ ...cursor, a: visible }) });
       } catch { pending.shift(); continue; }
       budget.left -= 1;
-      const res = await deliver(s.url, secrets, s.id, p.wid, p.body);
-      if (res.ok || res.status === 410 || res.status === 413) {
+      // A client can unsubscribe or rotate the secret while the request is being signed or sent.
+      const res = await deliver(s.url, secrets, s.id, p.wid, p.body, false, stillAllowed);
+      if (!stillAllowed()) return;
+      const permanent = res.status === 410 || res.status === 413;
+      if (res.ok || (permanent && !gap)) {
         pending.shift();
         if (res.ok) outcome = "ok";
         continue;
       }
       outcome = "fail";
       error = res.error ?? "http_5xx";
-      p.attempts++;
-      if (p.attempts >= MAX_ATTEMPTS) pending.shift();
+      p.attempts = permanent ? MAX_ATTEMPTS : p.attempts + 1;
+      if (p.attempts >= MAX_ATTEMPTS) {
+        if (gap) {
+          error = "Gap delivery paused. Refresh the subscription to retry.";
+        } else {
+          // Leave the last confirmed cursor in place until the receiver can recover by polling.
+          pending[0] = { wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts: p.cursorAccounts };
+          error = "Mail delivery exhausted. Gap notification pending.";
+        }
+      }
       break;
     }
     // The cursor clients see stays at the last fully delivered batch until this one is done.
@@ -1890,8 +1950,8 @@ export class Hub extends DurableObject<Env> {
       this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_delivery_at = ?, last_error = ?, failed_since = NULL, active = 1 WHERE id = ?", cursor, next, JSON.stringify(pending), t, statusError, s.id);
     } else if (outcome === "fail") {
       this.ctx.storage.sql.exec(
-        "UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = CASE WHEN COALESCE(failed_since, ?) < ? THEN 0 ELSE active END WHERE id = ?",
-        cursor, next, JSON.stringify(pending), statusError, t, t, t - 3_600_000, s.id,
+        "UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = CASE WHEN ? OR COALESCE(failed_since, ?) < ? THEN 0 ELSE active END WHERE id = ?",
+        cursor, next, JSON.stringify(pending), statusError, t, pending[0].attempts >= MAX_ATTEMPTS ? 1 : 0, t, t - 3_600_000, s.id,
       );
     } else if (statusError) {
       this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ? WHERE id = ?", cursor, next, JSON.stringify(pending), statusError, s.id);
@@ -1905,6 +1965,7 @@ type Address = { emailAddress?: { name?: string; address?: string } };
 type Pending = { wid: string; body: string; attempts: number; accountSub?: string; cursorAccounts?: { sub: string; alias: string; email: string }[] };
 type SubRow = {
   id: string;
+  mail_binding: string | null;
   principal: string;
   url: string;
   name: string;

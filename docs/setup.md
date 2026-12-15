@@ -1,14 +1,14 @@
 # Set up Postie
 
-This is the full walkthrough for getting every Gmail, Microsoft and Zoho mailbox you have into Claude through one connector. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order.
+This walkthrough starts with Mail. For the 0.3 alpha, see the [handbook](handbook.md) first. It covers separate test installations, the nine areas, provider differences, troubleshooting and updates. The Deploy button and unversioned installer follow the public project and package respectively.
 
 <p align="center"><img src="images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from several pigeonholes into one inbox" width="700"></p>
 
 ## What you end up with
 
 - A small server running in your own Cloudflare account, at an address ending in `.workers.dev`.
-- An accounts page at that address, where you add mailboxes and choose what Claude may do in each one.
-- One connector in Claude that covers every mailbox you add, now and later.
+- An accounts page at that address, where you add mailboxes and choose what your MCP client may do in each one.
+- A single connector that covers all the mailboxes you add, now and later.
 
 ## Before you start
 
@@ -61,7 +61,7 @@ Your server's first page shows these steps with the exact values for your addres
 1. Go back to your server address. Paste the Client ID and secret, the Google address you will sign in with (the owner address), and your setup code.
 2. Sign in with the owner address.
 3. Choose **Add a Google account** and sign in to the mailbox. Google shows "Google hasn't verified this app", which is expected as it is your own app. Choose Advanced, then continue, and tick every permission.
-4. Give the mailbox a short name, such as `personal` or `work`. This is the name you use in Claude.
+4. Give the mailbox a short name, such as `personal` or `work`. Use this name to select the mailbox in your client.
 5. Repeat for each Gmail or Google Workspace mailbox.
 
 <picture>
@@ -90,6 +90,14 @@ Each mailbox has its own switches:
 | Tasks | List task lists, list and read tasks | on |
 | Task changes | Create, update and complete tasks, create and rename task lists | on |
 | Delete tasks | Delete a task or a task list | off |
+| Docs read, Docs edit | Read, export, create and append document text where supported | on |
+| Docs replace | Replace text in supported documents | off |
+| Sheets, Sheet changes | Read, export, create and append rows | on |
+| Replace cells | Overwrite a rectangular range | off |
+| Slides, Slide changes | Read, export, create and append slides where supported | on |
+| Replace slide text | Replace text on a slide | off |
+| Chat | Read spaces and messages | on |
+| Send chat messages | Post messages and replies | off |
 
 Files, File changes and Share need the Files service below. Without it an account keeps working for mail and the file tools are refused with a message saying what is missing. There is no tool that deletes a file for good: trash goes to the provider's own trash or recycle bin, and you can restore it there.
 
@@ -112,6 +120,13 @@ A service is a named bundle of extra permissions at the provider:
 | Files | `drive` (Drive API must be enabled in your project) | `Files.ReadWrite` | Files, File changes and Share tools |
 | Contacts | `contacts`, `contacts.other.readonly` | `Contacts.ReadWrite`, `People.Read` | Contact tools, including suggested contacts |
 | Tasks | `tasks` | `Tasks.ReadWrite` | Task tools |
+| Docs | `documents.readonly`, `documents`, `drive.readonly` | `Files.Read` and `Files.ReadWrite` for changes | Docs and Word |
+| Sheets | `spreadsheets.readonly`, `spreadsheets`, `drive.readonly` | `Files.Read`, `Files.ReadWrite` | Sheets and Excel |
+| Slides | `presentations.readonly`, `presentations`, `drive.readonly` | `Files.Read` and `Files.ReadWrite` for changes | Slides and PowerPoint |
+| Chat | `chat.spaces.readonly`, `chat.messages.readonly`, optional `chat.messages.create` | `Chat.Read`, optional `ChatMessage.Send` | Chat and Teams |
+| Teams channels | N/A | `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, optional `ChannelMessage.Send` | Teams channels |
+
+Enable the Google Docs, Sheets, Slides and Chat APIs for the selected areas. Enable Drive for Office exports. Include the matching delegated Microsoft permissions when setting up Entra. Check [provider coverage](provider-coverage.md) before using personal accounts or changing existing files.
 
 Word and PowerPoint use `Files.Read` for reading. Creating or editing files needs `Files.ReadWrite`, which other OneDrive features may already have requested. Docs edit and Slide changes control creation and appending. Text replacement has separate switches that default to off.
 
@@ -121,7 +136,7 @@ The read tools accept the read-only permission or the read and write one, but Po
 
 The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. Read-only task permissions (`tasks.readonly`, `Tasks.Read`) are enough for listing and reading tasks, but not for changes. You can give a service in two ways:
 
-- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in. For Zoho, link Mail first so Postie can check which services are available in that data centre.
+- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in. For Zoho, link the account first so Postie can check which services are available in that data centre.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
 
 If you sign in with a different mailbox than the one you pressed Allow on, nothing is saved and the page says so.
@@ -152,7 +167,7 @@ Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same conn
 3. If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers".
 4. On your accounts page, paste the client ID and secret under **Add a Zoho account**, then add each mailbox and approve the permissions.
 
-Postie asks for `ZohoMail.accounts.READ`, `ZohoMail.folders.READ`, `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE. A mailbox in another data centre is refused with a message.
+Without Mail, linking asks for `ZohoMail.accounts.READ` and `ZohoMail.folders.READ`. With Mail, Postie also asks for `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported regions are the US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.
 
 To add permissions, open the linked account, choose the area and select **Allow**. Each request includes the permissions the account already holds. Leave every optional service off to use Mail on its own. [Provider coverage](provider-coverage.md) lists limits by area.
 
@@ -184,28 +199,22 @@ WorkDrive lists **My Folders** when one team is available. For multiple teams, s
 
 `npx postie-mcp zoho-steps --url <your address>` prints these steps with your values filled in.
 
-## Part 6: Connect Claude
+## Part 6: Connect a client
 
-The connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button.
+The combined connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button. The alpha also offers `/mcp/smart` for discovery and individual addresses such as `/mcp/sheets`. These share a single authorisation across the installation. See [the tool reference](tools.md) for each address.
 
-**claude.ai and Claude Desktop**
+**Web and desktop apps**
 
-1. Open Customize, then Connectors.
-2. Choose Add, then Add custom connector.
-3. Enter a name and the connector address, then choose Continue, then Add.
-4. Choose Connect and sign in with the owner address.
+1. Open your app's connector or MCP settings.
+2. Add a custom connector or remote MCP server using HTTP.
+3. Name it `Postie`, paste the connector address and save it.
+4. Connect and sign in with the owner address.
 
-**Claude Code**
+**Command line clients and app-specific steps**
 
-```bash
-claude mcp add --transport http postie <your address>/mcp
-```
+`npx postie-mcp connect --url <your address>` checks for supported command line clients and, on a Mac, apps in the Applications folder. It prints connection instructions and leaves your client settings unchanged.
 
-Then run `/mcp` in Claude Code and authenticate.
-
-**Other AI tools**
-
-`npx postie-mcp connect --url <your address>` lists each AI tool it finds on this computer, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them, so nothing is run or changed until you do it.
+Find your client in `clients`. Run its `add_command` followed by its `login_command` if supplied. If there is no add command, follow the `manual_steps` before running the login command. Complete any remaining steps in the client and sign in with the owner address.
 
 ## Part 7: Check it
 
@@ -216,7 +225,7 @@ Start a new chat and ask:
 - "Find the invoice from Acme in work."
 - "Draft a reply to that from personal."
 
-Results say which account each message came from. To add another mailbox later, open your server address and add it. It is available in Claude straight away and there is nothing to change in Claude.
+Results say which account each message came from. To add another mailbox later, open your server address and add it. The existing connector picks it up automatically.
 
 ## If something goes wrong
 

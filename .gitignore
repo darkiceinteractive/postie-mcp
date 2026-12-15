@@ -8,4 +8,5 @@ node_modules
 *.tgz
 worker-configuration.d.ts
 .vitest
+coverage
 dist

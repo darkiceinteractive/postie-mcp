@@ -261,6 +261,9 @@ describe("events/subscribe (webhook)", () => {
     addGmail("a@example.test", "m1", "Delivered despite scan error");
     fake.gmailDown.add("b@example.test");
     await runDurableObjectAlarm(stub());
+    expect(hook.received.some((h) => h.body.includes("Delivered despite scan error"))).toBe(false);
+    await stub().subscribeEvents(OWNER, params({ ttlMs: null }));
+    await runDurableObjectAlarm(stub());
     expect(hook.received.some((h) => h.body.includes("Delivered despite scan error"))).toBe(true);
     const status = (await stub().listEventSubscriptions())[0];
     expect(status.active).toBe(true);

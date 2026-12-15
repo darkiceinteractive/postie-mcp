@@ -30,7 +30,12 @@ test("deploy plans selected areas and a separate research target", async () => {
 });
 
 test("rejects invalid areas and the stable Worker name before invoking Wrangler", async () => {
-  for (const args of [["deploy", "--areas", "mail,bogus"], ["deploy", "--areas", "mail,mail"], ["deploy", "--name", "postie", "--yes", "--allow-replace"]]) {
+  for (const args of [
+    ["deploy", "--areas", "mail,bogus"], ["deploy", "--areas", "mail,mail"],
+    ["deploy", "--name", "postie", "--yes", "--allow-replace"],
+    ["secrets", "--name", "postie"], ["secrets", "--name", "POSTIE", "--rotate-token-key"],
+    ["setup", "--name", "postie"],
+  ]) {
     const runner = makeRunner();
     assert.equal((await call(args, { runner, project: research })).code, 2);
     assert.equal(runner.calls.length, 0);

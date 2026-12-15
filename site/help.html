@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Help | Postie</title>
-<meta name="description" content="Troubleshooting, frequently asked questions, security and privacy, and how to remove Postie.">
+<meta name="description" content="Troubleshoot Postie connections and permissions, check mail notifications and privacy settings, and learn how to update or remove an installation.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -32,7 +32,7 @@
   <div class="page-head">
     <div class="wrap">
       <h1>Help</h1>
-      <p class="lede">Troubleshooting, questions people ask, how security and privacy work, and how to remove everything.</p>
+      <p class="lede">Find help for the stable npm release, 0.2.1. For Zoho and services beyond mail, see the <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">0.3.0-alpha.1 handbook</a> or open Help on your separate alpha installation to search the tool reference.</p>
     </div>
   </div>
 
@@ -73,8 +73,8 @@
         <div class="trouble" id="t-needs">
           <h3>An account shows "Needs permissions"</h3>
           <dl class="fix">
-            <dt>Cause</dt><dd>A box was left unticked at Google.</dd>
-            <dt>Fix</dt><dd>Add the account again and tick every permission.</dd>
+            <dt>Cause</dt><dd>The provider did not grant all the permissions required for this account.</dd>
+            <dt>Fix</dt><dd>Link the same account again. Review the permissions and allow those needed for your selected services.</dd>
           </dl>
         </div>
 
@@ -135,7 +135,7 @@
         </div>
 
         <div class="trouble" id="t-zoho">
-          <h3>Zoho says the redirect URI is invalid, or will not add a mailbox</h3>
+          <h3>Zoho rejects a redirect URI or mailbox (alpha)</h3>
           <dl class="fix">
             <dt>Cause</dt><dd>The client in the Zoho API Console is not a Server-based Application, its redirect URI does not match your address, or the mailbox is in a Zoho data centre that is not switched on for the client or not supported.</dd>
             <dt>Fix</dt><dd>Check the redirect URI is exactly <code>&lt;your address&gt;/zoho/callback</code>. For a mailbox in another data centre, turn that data centre on in the client's Settings and tick the shared credentials box. Supported data centres are US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</dd>
@@ -155,35 +155,35 @@
         </details>
         <details>
           <summary>Why is there no hosted version?</summary>
-          <p>Reading other people's Gmail needs Google to verify the app, and an independent security assessment every year. I would also be holding everyone's mailbox access. Running your own copy avoids both.</p>
+          <p>Postie runs in your own account so you control the provider apps, credentials and access settings.</p>
         </details>
         <details>
           <summary>Why does Google say it has not verified the app?</summary>
-          <p>That is expected for your own app. Choose Advanced, then continue, and tick every permission. For your own use you do not need to submit for verification. An unverified app can be used by up to 100 Google accounts.</p>
+          <p>Google can show this warning for an app you registered yourself. Check that you recognise the app and review the requested permissions before you continue. Managed accounts may need administrator approval.</p>
         </details>
         <details>
-          <summary>Can Claude send email?</summary>
+          <summary>Can a connected app send email?</summary>
           <p>There is no direct send tool. Mail leaves only as a draft that is then sent, and only for accounts with Send on. Send is off until you switch it on.</p>
         </details>
         <details>
           <summary>Does it keep a copy of my mail?</summary>
-          <p>No. Mail is fetched when Claude asks and passed straight through, not kept.</p>
+          <p>Postie returns requested mail to your client without keeping a mailbox archive. If you enable notifications, pending events can include the sender, recipients and subject. Check how your client stores results.</p>
         </details>
         <details>
           <summary>Which clients can I use?</summary>
-          <p>Claude Code, claude.ai, Claude Desktop and Codex. The steps for each are in <a href="using.html#connect">Using it</a>.</p>
+          <p>Choose an MCP client that supports remote servers over Streamable HTTP and browser sign-in. Follow the <a href="using.html#connect">connection steps</a>.</p>
         </details>
         <details>
           <summary>Can I run it on my own machine instead of Cloudflare?</summary>
           <p>A Docker image is included. It is experimental.</p>
         </details>
         <details>
-          <summary>What is planned?</summary>
-          <p>Telling Claude when new mail arrives without it asking, and other mail providers. Neither is built yet. Claude can already ask what came in since it last checked.</p>
+          <summary>Can I get notifications about new mail?</summary>
+          <p>Yes. Compatible clients can poll for new or sent mail or receive signed webhooks. Other clients can use <code>check_new_mail</code>. The alpha also supports calendar changes. See <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/events.md">notification setup</a>.</p>
         </details>
         <details>
           <summary>How do I update it?</summary>
-          <p>Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</p>
+          <p>Use the <a href="using.html#update">update steps</a> for your installation. The npm installer follows stable 0.2.1 by default. Keep the opt-in 0.3.0-alpha.1 on a separate test server.</p>
         </details>
         <details>
           <summary>Is there something better?</summary>
@@ -194,12 +194,12 @@
       <section class="part" id="security">
         <h2>Security and privacy</h2>
         <dl class="board">
-          <div><dt>Where it runs</dt><dd>In your own Cloudflare account. It talks to Google with your own Google app.</dd></div>
-          <div><dt>Tokens</dt><dd>Access tokens are encrypted and stored in your account.</dd></div>
-          <div><dt>Your mail</dt><dd>Fetched when Claude asks and passed straight through, not kept.</dd></div>
+          <div><dt>Where it runs</dt><dd>In your own Cloudflare account, using the apps you register with each provider.</dd></div>
+          <div><dt>Tokens</dt><dd>Postie encrypts the refresh tokens stored on your server.</dd></div>
+          <div><dt>Your mail</dt><dd>Clients receive the results of their requests. Notifications add background checks and can hold message details until delivery.</dd></div>
           <div><dt>Who can sign in</dt><dd>Only the owner address, or the addresses you set.</dd></div>
           <div><dt>Permissions</dt><dd>The switches are enforced on the server. There is no direct send tool, and Send is off until you switch it on.</dd></div>
-          <div><dt>Removing an account</dt><dd>Deletes its token and revokes it at Google.</dd></div>
+          <div><dt>Removing an account</dt><dd>Postie deletes the stored tokens and asks Google or Zoho to revoke access. For Microsoft, remove Postie’s app permissions in your Microsoft account. If revocation fails, remove access at the provider.</dd></div>
           <div><dt>Privacy page</dt><dd>The server serves its own privacy page, at <code>&lt;your address&gt;/privacy</code>.</dd></div>
           <div><dt>Unverified app</dt><dd>Your Google app is unverified, which is expected for your own use. An unverified app can be used by up to 100 Google accounts.</dd></div>
           <div><dt>Questions</dt><dd>Open an issue at <a href="https://github.com/darkiceinteractive/postie-mcp/issues">https://github.com/darkiceinteractive/postie-mcp/issues</a>.</dd></div>
@@ -210,10 +210,10 @@
         <h2>Removing everything</h2>
         <p>Go in this order.</p>
         <ol class="steps compact" style="max-width:46rem">
-          <li><p>Remove each account on the account page. This deletes its token and revokes it at Google. Do this first, while the server is still running.</p></li>
-          <li><p>Remove the connector from each Claude client you added it to.</p></li>
+          <li><p>Remove each linked account while the server is still running. Check the provider’s app permissions and revoke any remaining access.</p></li>
+          <li><p>Remove the Postie connector from each client you added it to.</p></li>
           <li><p>Delete the server from your Cloudflare account.</p></li>
-          <li><p>Delete the Google Cloud project. This removes your Google app, with its Client ID and secret.</p></li>
+          <li><p>Remove app registrations and credentials dedicated to Postie. Keep any project or app that other services still use.</p></li>
         </ol>
         <div class="next">
           <p>Want to set it up again? <a href="guide.html">The setup guide</a></p>

@@ -6,7 +6,7 @@ export async function health(fetcher = fetch, base = "http://127.0.0.1:8791", re
     catch (error) { failures++; const message = String(error instanceof Error ? error.message : error).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").slice(0, 160); report(`FAIL ${name} ${Date.now() - start}ms: ${message}`); }
   }
   async function request(path, init) {
-    if (base !== "http://127.0.0.1:8791") throw new Error("Health checks require the local demo");
+    if (base !== "http://127.0.0.1:8791" && base !== "http://127.0.0.1:18791") throw new Error("Health checks require the local demo");
     const controller = new AbortController();
     let timer;
     let reader;
@@ -70,4 +70,7 @@ export async function health(fetcher = fetch, base = "http://127.0.0.1:8791", re
   return failures;
 }
 
-if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("/health.mjs")) process.exitCode = (await health()) ? 1 : 0;
+if (typeof process !== "undefined" && process.argv?.[1]?.endsWith("/health.mjs")) {
+  const base = process.env.POSTIE_TEST_PORTS === "1" ? "http://127.0.0.1:18791" : undefined;
+  process.exitCode = (await health(fetch, base)) ? 1 : 0;
+}

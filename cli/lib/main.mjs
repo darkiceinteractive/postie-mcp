@@ -62,10 +62,10 @@ Commands:
                               OWNER_EMAILS (and optional TOKEN_KEY) in the environment, or a JSON object on stdin
   verify --url URL            check a running server
   doctor --url URL            check + verify, reports the first broken step
-  connect --url URL           connection commands and steps for each AI tool found on this machine
+  connect --url URL           connection instructions for each detected MCP client
 
 Global options:
-  --name WORKER               Worker name passed to every wrangler call (default: from wrangler.jsonc)
+  --name WORKER               prereleases default to postie-research, stable builds use wrangler.jsonc
   --areas LIST                comma-separated areas or all (wizard default: mail; required for deploy)
   -h, --help                  this text
   -v, --version               print the version
@@ -147,8 +147,8 @@ export async function main(argv, deps) {
   // Grows as secrets are learned (stdin, wizard answers) so every error path can redact them.
   const redactValues = collectSecretValues(deps.env, "");
   const research = deps.project.pkg.version.includes("-");
-  if (research && values.name?.toLowerCase() === "postie" && (command === "setup" || command === "deploy")) {
-    const message = "Research builds cannot deploy to the stable postie Worker name";
+  if (research && values.name?.trim().toLowerCase() === "postie" && ["setup", "deploy", "secrets"].includes(command)) {
+    const message = "Prereleases cannot modify the stable postie Worker";
     if (isJson) writeJson(command, { ok: false, error: message }); else deps.err.write(`${bin}: ${message}\n`);
     return 2;
   }

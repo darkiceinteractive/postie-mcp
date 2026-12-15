@@ -137,6 +137,28 @@ describe("mail and calendar events through MCP routes", () => {
     expect(received.filter(e => e.eventId)).toHaveLength(1);
   });
 
+  it("stops a mail webhook when the client unsubscribes during the provider read", async () => {
+    const email = "a@example.test";
+    await seed(email);
+    const token = await bearer();
+    const params = { name: "email.received", arguments: { account: "a" }, delivery: { mode: "webhook", url: "https://events.test/hook", secret: `whsec_${btoa("0123456789abcdef0123456789abcdef")}` } };
+    expect((await rpc(token, "events/subscribe", params, "/mcp/mail")).body.result.id).toBeTruthy();
+    fake.mailboxes[email] = [[gmailMessage({ id: "g1", threadId: "tg1", from: email, to: email, subject: "Queued", body: "body", messageId: "<g1@example.test>", date: new Date().toUTCString() })]];
+    let release!: () => void;
+    fake.tokenGate = new Promise<void>(resolve => { release = resolve; });
+    const scan = stub().runEvents();
+    try {
+      for (let i = 0; i < 100 && !fake.calls.some(c => c.kind === "token"); i++) await new Promise(resolve => setTimeout(resolve, 5));
+      expect(fake.calls.some(c => c.kind === "token")).toBe(true);
+      expect((await rpc(token, "events/unsubscribe", params, "/mcp/mail")).body.result.resultType).toBe("complete");
+    } finally {
+      release();
+      await scan;
+    }
+    expect(deliveries).toHaveLength(0);
+    expect(await stub().listEventSubscriptions()).toHaveLength(0);
+  });
+
   it("denies event methods without authentication and on unrelated routes", async () => {
     const token = await bearer();
     for (const path of ["/mcp", "/mcp/all", "/mcp/mail"]) {

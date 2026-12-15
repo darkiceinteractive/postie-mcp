@@ -1,7 +1,8 @@
 import { ToolError } from "./tool-common";
 import type { Env } from "./env";
 
-const fakeOrigin = "http://127.0.0.1:8792";
+import { fakeOrigin } from "./demo-origins";
+
 export const PROVIDER_TIMEOUT_MS = 30_000;
 // Check the decoded stream, since compressed Content-Length cannot bound memory used by JSON parsers.
 export const PROVIDER_MAX_BYTES = 16 * 1024 * 1024;

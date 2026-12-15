@@ -1,4 +1,5 @@
 import { providerFetch, ProviderResponseTooLarge } from "./provider-fetch";
+import { fakeOrigin } from "./demo-origins";
 import { parseThreadBatch, threadBatch } from "./gmail-batch";
 import { ToolError } from "./tool-common";
 // Gmail API access. TokenCache keeps one access token per account (Google, Microsoft or Zoho, so graph.ts and zoho-client.ts use it too).
@@ -16,7 +17,7 @@ const SEARCH_BATCH_SIZE = 5;
 /** Number of search summaries per request for the configured endpoint. */
 export function gmailSearchBatchSize(env: Env): number {
   const base = (env.GMAIL_API_BASE || DEFAULT_GMAIL_BASE).replace(/\/$/, "");
-  return base === DEFAULT_GMAIL_BASE || (env.DEMO_MODE === "1" && base === "http://127.0.0.1:8792/gmail") ? SEARCH_BATCH_SIZE : 1;
+  return base === DEFAULT_GMAIL_BASE || (env.DEMO_MODE === "1" && base === fakeOrigin + "/gmail") ? SEARCH_BATCH_SIZE : 1;
 }
 
 /** The provider refused the stored refresh token. The owner must link the account again; hub.ts reports the status reauth_needed. */

@@ -627,6 +627,6 @@ export const MAIL_TOOLS: ToolDef[] = [
     noAccount: true,
     description: "Return the account management link; accounts cannot be added from chat.",
     input: z.object({}),
-    handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add a Google account or Add a Microsoft account." }),
+    handler: async (ctx) => ({ url: `${ctx.baseUrl}/`, note: "Open this link, sign in, and choose Add a Google account, Add a Microsoft account or Add a Zoho account." }),
   }),
 ];

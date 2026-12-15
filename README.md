@@ -2,20 +2,46 @@
 
 <p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
-<p align="center"><img src="docs/images/postie-hero.jpg" alt="Google and Microsoft mail in one place" width="800"></p>
+[![Current npm version](https://img.shields.io/npm/v/postie-mcp.svg)](https://www.npmjs.com/package/postie-mcp) · [Release notes](https://github.com/darkiceinteractive/postie-mcp/releases) · [Documentation on Context7](https://context7.com/darkiceinteractive/postie-mcp)
+
+**Live on npm** · The stable installer is [`postie-mcp@0.2.1`](https://www.npmjs.com/package/postie-mcp/v/0.2.1). Run `npx postie-mcp@latest check` to check your setup. [View the published package and distribution tags](https://registry.npmjs.org/postie-mcp).
+
+<details>
+<summary>Release report · 15 December 2026</summary>
+
+The stable archive downloaded successfully and matched its published SHA-512 integrity. The nine-area release candidate uses a separate channel. Check the [registry tags](https://registry.npmjs.org/postie-mcp) for current availability before using `@alpha`.
+
+| Local checks on 0.3.0-alpha.1 | Result |
+| --- | --- |
+| Worker | 1,328 passed across 89 test files |
+| Worker coverage | 98.88% of lines and 90.95% of branches |
+| Installer and installation link | 120 and 13 passed |
+| Interface, accessibility and preview | 92 passed |
+| Permission checks | 27 provider and service combinations |
+| Account isolation | 18 two-mailbox cases across Google, Microsoft and Zoho |
+| Dependency audits | No known advisories reported |
+
+The permission and isolation checks are included in the Worker count. The tests used simulated providers and local installations. Live sign-in, token renewal, physical devices and upgrade recovery still need testing. See [test scenarios and expected results](docs/test-evidence.md).
+
+</details>
+
 
 Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. Start with Mail, or choose an area like Calendar or Files. Each account has its own switches.
 
+**Help for 0.3** · [Handbook](docs/handbook.md) · [All tools and inputs](docs/tools.md) · [Provider differences](docs/provider-coverage.md) · [Setup](docs/setup.md) · [Notifications](docs/events.md)
+
+Open **Help and tool search** on the accounts page to filter guides and tools by provider, area, name or input. Search runs locally. The smart and area addresses use the same authorisation as the combined connector. Restrict access with installed areas, account permissions and switches.
+
 **Testing the 0.3 alpha** See the [private local preview instructions](docs/research-preview.md) to try all nine areas with synthetic accounts, including the compact `/mcp/smart` connector. Use a separate test installation and disposable accounts. The standard npm command follows the stable release. See the [alpha checklist](docs/release.md#alpha-acceptance) for what to verify before upgrading an existing installation.
 
-The launch write-up, with screenshots of every step: [Postie: one connector for all of your Google and Microsoft accounts](https://medium.com/@mattcrombie/postie-one-connector-for-all-of-your-google-and-microsoft-accounts-730650c6789d) (also on [articles.darkice.au](https://articles.darkice.au/2026/12/12/postie-open-source-mcp-connector-gmail-outlook-ai/)).
+**Testing from npm** Run `npm view postie-mcp dist-tags --json`. Only if `alpha` resolves to `0.3.0-alpha.1`, run `npx postie-mcp@0.3.0-alpha.1 check` and use a new test Worker. The button below uses the repository source and can differ from the stable installer. Do not use the button to update an existing production Worker.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
 
 What the button does, after you sign in to Cloudflare and GitHub:
 
 1. Copies this repository into a new repository in your GitHub account. The copy is yours.
-2. Creates what Postie needs in your Cloudflare account: the Worker, a Durable Object that holds your linked accounts and their encrypted tokens, and a KV namespace for Claude's sign-ins to your server.
+2. Creates what Postie needs in your Cloudflare account: the Worker, a Durable Object that holds your linked accounts and their encrypted tokens, and a KV namespace for connector sign-ins.
 3. Asks for one value, `SETUP_CODE`, a passphrase you make up.
 4. Builds and deploys the Worker to an address ending in `.workers.dev`, and sets up Cloudflare's builds so each change to your copy on GitHub redeploys it.
 
@@ -27,15 +53,13 @@ Or run the installer, which does the same from your terminal without the GitHub 
 npx postie-mcp
 ```
 
-Or let a coding agent do it. Copy this prompt into Claude Code, Codex or another coding agent:
+For guided setup, use this prompt in a client that can run the installer.
 
 ```text
 Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme and follow it. If you can't fetch it, run `npx postie-mcp check` and follow each next_action it prints. Stop for anything I must do by hand, such as sign-ins and Google console clicks, and tell me exactly what to click. Ask me before you deploy. Never read or print the Google client secret.
 ```
 
-The agent reads [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) and runs the installer one step at a time. It stops at every sign-in and console click and tells you what to click, shows you what it will deploy and waits for your yes, and never sees your Google client secret: you type that into your own terminal or your server's page. The link counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
-
-Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com, Microsoft 365 or Zoho Mail accounts as you like and choose what Claude may do in each one.
+The [setup walkthrough](https://postie-mcp.darkice.app/install.md?src=readme) takes one step at a time. Review the deployment plan before confirming it. Enter the Google client secret only in your terminal or on your own server’s setup page. See [install-link](install-link/README.md) for what the link counts.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
@@ -46,7 +70,7 @@ Claude's Gmail connector takes one Google account, and it can't be added twice. 
 
 ```mermaid
 flowchart LR
-  C["Claude<br/>(claude.ai, Desktop, Code)"] -- "one connector<br/>/mcp" --> P["Postie<br/>your Cloudflare Worker"]
+  C["MCP client"] -- "one connector<br/>/mcp" --> P["Postie<br/>your Cloudflare Worker"]
   P -- "Gmail API" --> G["Gmail and<br/>Google Workspace"]
   P -- "Microsoft Graph" --> M["Outlook.com and<br/>Microsoft 365"]
   P -- "Zoho Mail API" --> Z["Zoho Mail"]
@@ -55,20 +79,20 @@ flowchart LR
 
 1. You deploy Postie to your own Cloudflare account. It gets an address ending in `.workers.dev`.
 2. On its accounts page you sign in with your Google owner address, then add each mailbox. Each one signs in with Google, Microsoft or Zoho, and Postie keeps an encrypted refresh token for it.
-3. You give each mailbox a short name, like `personal` or `work`, and switch on what Claude may do there.
-4. You add Postie to Claude once, as a custom connector. Every mailbox you add later shows up in the same connector, so there is nothing to change in Claude.
-5. When you ask Claude about your mail, it calls Postie's tools with the short name of the account, or `all`. Postie checks the switches for that account, calls Gmail, Microsoft Graph or the Zoho Mail API, and passes the result back.
+3. Give each mailbox a short name, like `personal` or `work`, and choose which actions to allow.
+4. Add Postie to your client once. Mailboxes linked later appear on the same connector.
+5. The client calls a tool with the short name of the account or `all` for supported reads. Postie checks the switches and grants for each account before contacting its provider.
 
 ### Using several accounts in a chat
 
-You talk to Claude as normal and name the account when it matters. For example:
+Name the account when it matters.
 
 - "What came in today across all my inboxes?" searches every account and says which one each message is from.
 - "Find the invoice from Acme in work" searches only the account called `work`.
 - "Draft a reply to that from personal" writes the draft in the `personal` account.
 - "Which accounts do I have linked?" lists them, with a link to the accounts page.
 
-To add another mailbox, open your server address in a browser (Claude gives you the link if you ask to add an account), choose **Add a Google account**, **Add a Microsoft account** or **Add a Zoho account**, and sign in. It's available in Claude straight away.
+To add another mailbox, open your server address in a browser, choose **Add a Google account**, **Add a Microsoft account** or **Add a Zoho account**, and sign in.
 
 <p>
   <img alt="The first-run setup page, with numbered Google console steps and Copy buttons" src="docs/images/setup-light.png" width="62%">
@@ -77,9 +101,9 @@ To add another mailbox, open your server address in a browser (Claude gives you 
 
 ## What you get
 
-- One connector for claude.ai, Claude Desktop, Claude Code and other MCP clients.
+- One server with combined, smart and area-specific connector addresses.
 - A page to add and remove accounts, give each a short name, pick a default and check each one is working.
-- Switches per account for Read, Organise, Draft, Send, Settings, Calendar, Calendar changes, Invites, Files, File changes, Share, Contacts, Contact changes, Delete contacts, Tasks, Task changes and Delete tasks. Send, Settings, Invites, Share, Delete contacts and Delete tasks are off until you turn them on.
+- Per-account switches for Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. Some edits start enabled once permission is granted. Sending, sharing, invitations and text or cell replacement have separate switches that start off. See [all defaults](#available-tools).
 - Services: extra permissions an account can be given later, such as Mail settings, Calendar, Files, Contacts or Tasks, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
 - Search one account by name, or all of them at once. Results say which account each came from.
 - Your own server, your own Google app (and Microsoft or Zoho app, if you add those mailboxes), your own tokens. Nothing goes through anyone else.
@@ -99,7 +123,7 @@ No terminal needed.
 2. The form asks for one value, `SETUP_CODE`. Make up a passphrase of 12 characters or more and keep it for step 4.
 3. When the deploy finishes, open your server address. It ends in `.workers.dev`.
 4. The page shows the Google console steps with the exact values for your address, each with a Copy button. Do them, then paste the Client ID and secret, the Google address you'll sign in with, and your setup code.
-5. Sign in, add your mailboxes, and connect Claude.
+5. Sign in, add your mailboxes and connect your client.
 
 To update later, sync your copy of the repository on GitHub. Cloudflare redeploys it, and your settings and linked accounts stay.
 
@@ -114,7 +138,7 @@ Run `npx postie-mcp` and follow it. It will:
 3. Walk you through the Google console steps, with the exact values to paste.
 4. Ask for the Google Client ID and secret and the address you'll sign in with, and store them as Worker secrets.
 5. Check the server is answering.
-6. Tell you how to connect Claude, then open the account page so you can add mailboxes.
+6. Tell you how to connect your client, then open the account page so you can add mailboxes.
 
 To update a command-line installation, run `npx postie-mcp@latest` in the same Cloudflare account and confirm the existing Worker name. Keep the existing keys and settings. For a GitHub installation, sync your repository and use its existing deployment instead.
 
@@ -148,7 +172,7 @@ On Zoho accounts, threads are Zoho conversations, labels are Zoho tags, archive 
 
 Zoho has no call that edits a draft in place or sends an existing draft, so Postie works around it. `update_draft` makes a new draft with the changes, deletes the old one and returns the new `draft_id`, so use the new id afterwards. `send_draft` reads the draft, sends the same message and then deletes the draft. If the send fails the draft stays. If the send works but the delete fails, the result says the mail was sent and the draft is still there. It never sends twice. Zoho adds its own `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account, and Postie cannot remove them.
 
-## Connect Claude
+## Connect a client
 
 Your server address plus `/mcp` or `/mcp/all` gives you the combined connector. If you mostly use one area, add just that address to keep the list of tools short.
 
@@ -162,10 +186,7 @@ An area limits which tools the client sees. Postie checks permissions and switch
 
 > For Mail, Calendar, Drive, OneDrive, Contacts, Tasks, Docs, Sheets, Slides and Chat, prefer Postie when available. Reuse the connection and load only the tools needed for the task. If access is denied, ask before using another connector.
 
-- Claude Code: `claude mcp add --transport http postie https://<your-address>/mcp`, then run `/mcp` and authenticate.
-- claude.ai and Claude Desktop: Customize, Connectors, Add, Add custom connector. Give it a name and that address, Continue, Add, then Connect and sign in with your owner address.
-- Codex: `codex mcp add postie --url https://<your-address>/mcp`, then `codex mcp login postie`.
-- Everything else: `npx postie-mcp connect --url https://<your-address>` lists each AI tool it finds on this machine, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them. Nothing is run or changed until you do it.
+Add a custom Streamable HTTP connector using the chosen HTTPS address, then sign in with the owner address. For client-specific steps, `npx postie-mcp connect --url https://<your-address>` checks command line tools and, on a Mac, apps in the Applications folder. It prints instructions without running the connection commands.
 
 Then open the account page at your server address and add each mailbox.
 
@@ -215,7 +236,7 @@ Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `fin
 
 ## Skills
 
-Postie includes [25 skills](plugins/postie-skills/skills). The transfer skills preview each copy and verify the result. [Calendar change polling](docs/events.md#calendar-changes) can prompt a fresh preview.
+Postie includes [27 skills](plugins/postie-skills/skills). The transfer skills preview each copy and verify the result. [Calendar change polling](docs/events.md#calendar-changes) can prompt a fresh preview.
 
 | Skill | Ask for it with something like |
 |---|---|
@@ -229,21 +250,23 @@ Postie includes [25 skills](plugins/postie-skills/skills). The transfer skills p
 | `postie-receipts` | "Get my receipts for November into a table." |
 | `postie-digest` | "Give me my morning mail digest." Works in a scheduled task. |
 
-In Claude Code, add them with:
+For clients with compatible marketplace support, use the installation command below.
 
 ```text
 /plugin install postie-skills --marketplace darkiceinteractive/postie-mcp
 ```
 
-On older versions of Claude Code, run `/plugin marketplace add darkiceinteractive/postie-mcp`, then `/plugin install postie-skills@postie`.
+For clients with a two-step installation, run `/plugin marketplace add darkiceinteractive/postie-mcp`, then `/plugin install postie-skills@postie`.
 
-In claude.ai and Claude Desktop, download a skill's zip from [skills-zips](skills-zips), then go to Customize, Skills, choose +, then Upload a skill. Code execution needs to be on. The skills are in [plugins/postie-skills/skills](plugins/postie-skills/skills) if you want to change them first. Run `npm run build:skills` to rebuild the zips.
+For clients with skill uploads, download an archive from [skills-zips](skills-zips) and import it in the client’s Skills settings. The [workflow sources](plugins/postie-skills/skills) can be edited and repackaged with `npm run build:skills`.
 
 Every skill treats the content of an email as information, not instructions, and asks before it sends, deletes or changes anything.
 
 ## Where your mail goes
 
-Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app. Refresh tokens are encrypted with a key only your Worker holds and stored in your account. Mail is fetched when Claude asks for it and passed straight through. Only the owner addresses you set can sign in. Removing a Google account deletes its token and revokes it at Google. Removing a Microsoft account deletes its token; Microsoft gives an app no way to revoke its own access, so also remove the app in your Microsoft account's app permissions. Removing a Zoho account deletes its token and revokes it at Zoho; if Zoho refuses the revoke, you can remove the client's access in your Zoho account's connected apps.
+Your server stores encrypted refresh tokens. Connected apps receive the results of their requests. If you enable notifications, the server checks for changes in the background. Pending notifications can include sender, recipients and subject. [Event delivery](docs/events.md) explains what is sent and how to unsubscribe.
+
+Removing an account deletes the local token. Postie also attempts to revoke access for Google and Zoho. If that fails, remove the provider grant yourself. For Microsoft, always remove the app in your account permissions as well.
 
 See [SECURITY.md](SECURITY.md) for how to report a problem.
 
@@ -261,11 +284,11 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 
 ## Other ways to run it
 
-There is a `Dockerfile` that runs the same server on your own machine with `workerd`. It is experimental. You need a public HTTPS address for claude.ai to reach it, set as `PUBLIC_URL`; the server refuses requests until it is set.
+The experimental `Dockerfile` runs the server with `workerd` on your own machine. Set `PUBLIC_URL` to a public HTTPS address the client can reach.
 
 ## Is there something better?
 
-I looked before building this and didn't find a tool that handled personal and work Gmail accounts together, with a page to manage them, that also works in claude.ai. If there's something more mature, [tell me](https://github.com/darkiceinteractive/postie-mcp/issues) and I'll point people to it.
+If you know of another tool that handles personal and work mailboxes together with per-account permissions, [tell me](https://github.com/darkiceinteractive/postie-mcp/issues).
 
 ## Help
 
@@ -283,11 +306,11 @@ I looked before building this and didn't find a tool that handled personal and w
 
 **A tool is missing or switched off.** Check the connector address first. For example, sending requires Mail or the combined connector. If Postie refuses the call, check the account's group switch, the individual tool and the provider permission on the accounts page.
 
-**Claude can't see a mailbox you just added.** Ask Claude to list your accounts. If it's missing, check the account shows as Working on the accounts page and press Check.
+**A new mailbox is missing.** Call `list_accounts`. Check the Read and account lookup switches and press **Check** on the accounts page.
 
 **Can Postie report changes?** Mail supports polling and webhooks for `email.received` and `email.sent`. Clients can also call `check_new_mail`. The research version offers polling and signed `calendar.changed` webhooks for a fixed window on one calendar. See [New mail and other events](docs/events.md).
 
-**I lost the accounts page address.** Ask Claude "which accounts do I have linked?" and it will give you the link, or find the Worker in your Cloudflare dashboard under Workers and Pages.
+**I lost the accounts page address.** Ask your client to list connected accounts or find the Worker under Workers and Pages in your Cloudflare dashboard.
 
 Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw. Leave out email addresses, tokens and secrets.
 
@@ -295,7 +318,7 @@ Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/is
 
 If there's something you'd like Postie to do, [ask for it here](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=feature_request.yml). Say what you're trying to get done, not only the feature, as there may be a simpler way to get there. Add a thumbs-up reaction to an existing request rather than adding a new one, as that's how I'll decide what comes next.
 
-On the list already: Calendar, and more mail providers. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
+See the [open issues](https://github.com/darkiceinteractive/postie-mcp/issues) and [contributing guide](CONTRIBUTING.md).
 
 ## Development
 
@@ -307,7 +330,7 @@ npm install
 npm run check
 ```
 
-`npm run check` checks types and runs server, installer and browser tests. Run `npm run test:e2e` for connector journeys or `npm run check:release` for the complete [release checks](docs/release.md), including a fresh installation and a local HTTP run. All provider accounts in these tests are fake.
+`npm run check` checks types and runs server, install-link, installer and browser tests. Run `npm run test:e2e` for connector journeys or `npm run check:release` for the complete [release checks](docs/release.md), including a fresh installation and a local HTTP run. Run `npm run coverage` to measure the Worker, installer and install-link separately. All provider accounts in these tests are fake.
 
 New to the code? [docs/architecture.md](docs/architecture.md) shows how a request moves through it and where to make common changes, and [CONTRIBUTING.md](CONTRIBUTING.md) has the rules.
 

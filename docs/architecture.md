@@ -6,12 +6,12 @@ A map for anyone reading or changing the code. For setting Postie up, see [setup
 
 ```mermaid
 flowchart LR
-  C["MCP client<br/>(Claude, Codex, ...)"] -- "OAuth, then /mcp" --> W["Worker<br/>src/index.ts"]
+  C["MCP client"] -- "OAuth, then /mcp" --> W["Worker<br/>src/index.ts"]
   B["Browser<br/>accounts page"] -- "/api/*, /login" --> W
   W --> H["Hub<br/>Durable Object<br/>src/hub.ts"]
-  H -- "Gmail API" --> G["Google"]
+  H -- "Google APIs" --> G["Google"]
   H -- "Microsoft Graph" --> M["Microsoft"]
-  H -- "Zoho Mail API" --> Z["Zoho"]
+  H -- "Zoho APIs" --> Z["Zoho"]
   H -- "webhooks" --> E["Event subscribers"]
 ```
 
@@ -58,8 +58,8 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 | New mail events | `src/events.ts`, the `events/*` routing in `src/mcp.ts` and the event methods in `src/hub.ts`; see [events.md](events.md) |
 | The accounts page | `public/app.js`, styles in `ui/app.css` (built to `public/style.css` with `npm run build:css`) |
 | The installer | `cli/` (`npx postie-mcp`); every subcommand except the interactive `setup` prints one JSON object |
-| The install link used by agents | `install-link/`, a separate small Worker; the text it serves is `AI-AUTO-SETUP.md` |
-| Skills for Claude | `plugins/postie-skills/skills/`; zips rebuilt with `npm run build:skills` |
+| The install link used by agents | `install-link/`, a separate small Worker that serves the [setup instructions](../AI-AUTO-SETUP.md) |
+| Postie skills | `plugins/postie-skills/skills/`, with ZIP files rebuilt by `npm run build:skills` |
 
 ## Secrets and where they live
 

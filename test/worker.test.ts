@@ -119,7 +119,7 @@ describe("MCP endpoint and sign-in", () => {
       const metadata = /resource_metadata="([^"]+)"/.exec(challenge.headers.get("www-authenticate") ?? "")?.[1];
       expect(metadata).toBe(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`);
       const doc = await (await send(new URL(metadata!).pathname)).json();
-      expect(doc).toMatchObject({ resource: `${ORIGIN}/mcp`, authorization_servers: [ORIGIN] });
+      expect(doc).toMatchObject({ resource: `${ORIGIN}/mcp`, resource_name: "Postie", authorization_servers: [ORIGIN] });
       const token = await bearer(OWNER, path);
       expect((await rpc(token, "tools/list", {}, path)).res.status).toBe(200);
     }
@@ -294,6 +294,36 @@ describe("MCP endpoint and sign-in", () => {
     expect(g.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/login/callback`);
     expect(s.cb.status).toBe(302);
     expect(s.cb.headers.get("location")).toMatch(/^https:\/\/client\.test\/cb\?code=/);
+  });
+
+  it("explains the shared grant and lists the installed areas even without mail", async () => {
+    const vars = env as unknown as Env;
+    const original = vars.POSTIE_AREAS;
+    try {
+      const broad = await mcpSignIn(OWNER, "Test client", "/mcp/mail");
+      expect(broad.html).toContain(AREAS.map(area => area.label).join(", "));
+      expect(broad.html).toContain("all connector addresses");
+      expect(broad.html).toContain("notifications by webhook");
+      vars.POSTIE_AREAS = "sheets";
+      const narrow = await mcpSignIn(OWNER, "Test client", "/mcp/sheets");
+      expect(narrow.html).toContain("Currently installed</strong> Sheets</p>");
+      expect(narrow.html).not.toContain("your mail accounts");
+      expect(narrow.html).not.toContain("webhook");
+    } finally {
+      if (original === undefined) delete vars.POSTIE_AREAS;
+      else vars.POSTIE_AREAS = original;
+    }
+  });
+
+  it("marks replacements as destructive on combined and area connectors", async () => {
+    const token = await bearer();
+    for (const [area, name] of [["docs", "replace_document_text"], ["sheets", "write_range"], ["slides", "replace_slide_text"]]) {
+      for (const path of ["/mcp", `/mcp/${area}`]) {
+        const list = await rpc(token, "tools/list", {}, path);
+        const tool = list.body.result.tools.find((t: { name: string }) => t.name === name);
+        expect(tool.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+      }
+    }
   });
 
   it("escapes a registered client name on the consent page", async () => {
@@ -560,7 +590,7 @@ describe("account UI", () => {
     const csp = res.headers.get("content-security-policy")!;
     expect(csp).toContain("default-src 'none'");
     expect(csp).toContain("frame-ancestors 'none'");
-    expect(await res.text()).toContain("Mail accounts");
+    expect(await res.text()).toContain("<title>Postie accounts</title>");
   });
 
   it("sets a signed __Host- session cookie and protects the API", async () => {

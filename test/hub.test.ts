@@ -26,6 +26,21 @@ beforeEach(async () => {
 });
 
 describe("tool gating, enforced in the Durable Object", () => {
+  it("requires a unique account alias when two providers share an email address", async () => {
+    const email = "shared@example.test";
+    const google = await seed(email);
+    const microsoft = await stub().upsertAccount({ sub: "ms:shared", email, refreshToken: `msrt-${email}`, provider: "microsoft", scopes: ["Mail.ReadWrite"] });
+    expect(microsoft.alias).not.toBe(google.alias);
+    const account = email.toUpperCase();
+    expect((await call("trash", { account, thread_id: "t1" })).ok).toBe(false);
+    await stub().setDefault(microsoft.sub);
+    expect((await call("search", { account, query: "" })).text).toMatch(/alias/i);
+    expect((await call("check_new_mail", { account })).ok).toBe(false);
+    expect(await stub().pollEvents({ name: "email.received", arguments: { account } })).toHaveProperty("error");
+    expect(fake.calls).toHaveLength(0);
+    expect((await call("search", { account: google.alias, query: "" })).ok).toBe(true);
+  });
+
   it("offers compact search results while keeping the existing full shape by default", async () => {
     await seed("a@example.test");
     const message = gmailMessage({ id: "m1", threadId: "t1", from: "b@example.test", to: "a@example.test", subject: "Hello", body: "body", messageId: "<m1@example.test>", labels: Array.from({ length: 30 }, (_, i) => `label-${i}`) });

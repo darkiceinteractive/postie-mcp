@@ -42,6 +42,11 @@ beforeEach(async () => { fake.reset(); msFake.reset(); seedDemoData(); await res
 afterAll(() => { globalThis.fetch = originalFetch; for (const [key, value] of Object.entries(saved)) if (value === undefined) delete vars[key]; else vars[key] = value; });
 
 describe("local demo", () => {
+  it("keeps the release test ports separate from the interactive demo", async () => {
+    expect((await send("http://127.0.0.1:18791/api/state")).status).toBe(403);
+    expect(() => providerFetch(demo, "http://127.0.0.1:18792/graph")).toThrow(/local fake server/);
+  });
+
   it("runs every health check against both fake providers", async () => {
     expect((await send("http://127.0.0.1:8791/__demo/setup", { method: "POST" })).status).toBe(200);
     const lines: string[] = [];

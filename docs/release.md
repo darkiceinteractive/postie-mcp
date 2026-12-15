@@ -2,14 +2,18 @@
 
 ## Local checks
 
-Use a clean checkout with Chrome or Chromium and no real provider configuration. Run `npm ci` once, then `npm run check:release`. The command stops on a failure, including a missing browser. It never stages a package, publishes to npm, deploys a Worker or connects to a real provider account.
+Use a clean checkout with Chrome or Chromium and no real provider configuration. Run `npm ci` once, then `npm run check:release`. The command stops on a failure, including a missing browser or stale help. It never stages a package, publishes to npm, deploys a Worker or connects to a real provider account.
+
+Run `npm run build:help` after changing the version, tool catalogue or [handbook](handbook.md). Review both [the tool reference](tools.md) and the packaged `public/help.html`. The release check compares them to their sources. Keep `help.html`, `help.css` and `help.js` together for offline use.
+
+After the release check, run `npm run coverage`. It reports Worker statements, branches, functions and lines across `src/**/*.ts` in `coverage/index.html` and `coverage/coverage-summary.json`. The installer uses a separate Node coverage report printed in the terminal. The install-link Worker has its own report in `install-link/coverage/`. Browser tests in the release check exercise the interface separately. Check advisories with `npm audit` and `npm audit --omit=dev`. Record failed or skipped tests, and keep provider acceptance separate.
 
 | Command | What a pass means |
 | --- | --- |
-| `npm run check` | Generated Worker types, type checking, Worker tests including the connector journeys, installer tests and browser tests. This shorter command can skip browser tests when no browser is installed. |
+| `npm run check` | Generated Worker types, type checking, Worker tests including the connector journeys, install-link tests, installer tests and browser tests including accessibility checks. This shorter command can skip browser tests when no browser is installed. |
 | `npm run test:e2e` | All connector journeys pass. Each prints its numbered calls and expected refusals. |
 | `npm run test:package` | The npm tarball has the expected contents and SHA-512 digest. It installs in a fresh directory, reports the correct CLI version, loads the project and bundles the installed Worker. |
-| `npm run test:transport` | An isolated demo passes health and HTTP checks on loopback ports 8791 and 8792. Stop any existing demo on those ports first. |
+| `npm run test:transport` | An isolated demo passes health and HTTP checks on loopback ports 18791 and 18792. The interactive preview on 8791 and 8792 can stay open. |
 | `npm run check:release` | Full check, self-hosted build, then the package test with `--transport`. The HTTP tests start the Worker from the fresh npm installation and verify the MCP server version. |
 
 The package installation uses the local npm cache by default. On an empty cache, allow public dependency downloads with `POSTIE_FETCH_DEPENDENCIES=1 npm run check:release`. This is how CI runs the checks. The provider fixtures remain local. Set `CHROME_PATH` if the browser is installed outside the usual locations.

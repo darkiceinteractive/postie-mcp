@@ -150,7 +150,7 @@ test("the setup pages say what connect does", () => {
   const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
   const step7 = read("AI-AUTO-SETUP.md").split(/^## 7\. .*$/m)[1].split(/^## 8\. /m)[0];
   assert.match(step7, /no `add_command` is added by hand: the person does its `manual_steps` first, and you run its `login_command` only after that/);
-  assert.match(step7, /no `clients`.*run the `claude_code` command.*`codex\.command`, then `codex\.login`/);
+  assert.match(step7, /no `clients`.*legacy command.*`command` followed by `login`/);
   assert.match(step7, /Use `clients` and do not run those as well/);
   assert.match(step7, /Apps are only looked for on a Mac/);
   assert.match(step7, /This command only looks/);

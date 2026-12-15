@@ -124,6 +124,42 @@ describe("account page in headless Chrome", { skip }, () => {
     await stop();
   });
 
+  test("help searches local guides, service names and tool inputs without sending the query", async () => {
+    await visit("three", { width: 320, height: 700 });
+    assert.equal(await ev("document.querySelector('a[href=\"/help.html\"]').textContent"), "Help and tool search");
+    await send("Page.navigate", { url: base + "/help.html" });
+    await waitFor("document.querySelector('form[role=search]')?.hidden === false", "help search");
+    const count = await ev("document.querySelectorAll('details').length");
+    const outgoing = [];
+    await send("Network.enable");
+    const unsubscribe = cdp.on(event => {
+      if (event.method === "Network.requestWillBeSent") outgoing.push(event.params.request.url);
+    });
+    const filter = (query, area) => ev(`(() => {
+      document.getElementById("area").value = ${JSON.stringify(area)};
+      const q = document.getElementById("query");
+      q.value = ${JSON.stringify(query)};
+      q.dispatchEvent(new Event("input", {bubbles: true}));
+      return [...document.querySelectorAll("details:not([hidden])")].map(node => node.id);
+    })()`);
+    assert.deepEqual(await filter("", "smart"), ["postie_status", "find_person", "list_accounts"]);
+    assert.deepEqual(await filter("Excel read_range", "sheets"), ["read_range"]);
+    assert.deepEqual(await filter("Zoho append_sheet_end", "sheets"), ["append_rows"]);
+    assert.ok((await filter("OneDrive", "files")).includes("get_file"));
+    assert.ok((await filter("redirect_uri_mismatch", "guide")).length);
+    assert.deepEqual(await filter("unmatched example", ""), []);
+    assert.match(await ev("document.querySelector('[role=status]').textContent"), /No results/);
+    await ev("document.querySelector('button[type=reset]').click()");
+    assert.equal(await ev("document.querySelectorAll('details:not([hidden])').length"), count);
+    await ev("location.hash = 'append_rows'");
+    await waitFor("document.getElementById('append_rows').open", "direct link");
+    assert.equal(await ev("document.documentElement.scrollWidth"), 320);
+    assert.deepEqual(await problems("three"), []);
+    unsubscribe();
+    await send("Network.disable");
+    assert.deepEqual(outgoing, []);
+  });
+
   describe("states", () => {
     test("signed out shows the sign-in control and no account table", async () => {
       await visit("signedout");
@@ -239,6 +275,86 @@ describe("account page in headless Chrome", { skip }, () => {
   });
 
   describe("account and area navigation", () => {
+    test("a Sheets-only server can restore account lookup without changing Sheets or installing Mail", async () => {
+      await visit("sheets", { overview: true });
+      await ev("document.querySelector('button[aria-controls=areas-0]').click()");
+      const lookup = `document.querySelector('input[data-fk$="|t:list_accounts"]')`;
+      const read = "__t.sw('tables','Read')";
+      assert.deepEqual(await ev("[...document.querySelectorAll('[data-area]')].map(b => b.dataset.area)"), ["sheets"]);
+      assert.deepEqual(await ev(`[${read}?.checked, ${lookup}?.checked, __t.sw('tables','Sheets').checked]`), [false, false, true]);
+      await ev(`window.__before = ${read}; __before.click()`);
+      await waitFor(`${read} !== __before && ${read}?.checked`, "Read saved");
+      assert.equal(await ev(`${lookup}.checked`), false);
+      await ev("document.getElementById('account-view').click(); document.querySelector('button[aria-controls=tools-0]').click()");
+      assert.deepEqual(await ev(`[${read}.checked, ${lookup}.checked, ${lookup}.getClientRects().length > 0]`), [true, false, true]);
+      await ev(`window.__before = ${lookup}; __before.click()`);
+      await waitFor(`${lookup} !== __before && ${lookup}?.checked`, "account lookup saved");
+      assert.deepEqual(requests.map(r => r.body), [{ group: "read", on: true }, { tool: "list_accounts", on: true }]);
+      await ev("document.getElementById('account-view').click()");
+      assert.deepEqual(await ev(`[${read}.checked, ${lookup}.checked, __t.sw('tables','Sheets').checked]`), [true, true, true]);
+      assert.equal(await ev(`document.querySelectorAll('input[data-fk$="|t:list_accounts"]').length`), 1);
+    });
+
+    test("the focused skip link is above the sticky header", async () => {
+      await visit("three", { overview: true });
+      for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await waitFor(`(() => {
+        const link = document.querySelector('.skip');
+        const r = link.getBoundingClientRect();
+        return document.activeElement === link && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === link;
+      })()`, "visible keyboard focus on the skip link");
+    });
+
+    test("comparison keeps the address clear of switches and the short name visible while scrolling", async () => {
+      for (const width of [768, 1024, 1440]) {
+        await visit("twelve", { width });
+        const result = await ev(`(() => {
+          const wrap = document.querySelector('.board-wrap');
+          const rows = [...document.querySelectorAll('tr.main')];
+          const readable = rows.every(row => {
+            const account = row.querySelector('.acct').getBoundingClientRect();
+            const address = row.querySelector('.address').getBoundingClientRect();
+            const first = row.querySelector('.sw').getBoundingClientRect();
+            return account.width >= 240 && address.right <= first.left;
+          });
+          const alias = rows[0].querySelector('.berth-input');
+          wrap.scrollLeft = wrap.scrollWidth;
+          return { readable, scrolled: wrap.scrollLeft > 0, visible: alias.getBoundingClientRect().left >= wrap.getBoundingClientRect().left };
+        })()`);
+        assert.deepEqual(result, { readable: true, scrolled: true, visible: true }, "comparison at " + width);
+      }
+    });
+
+    test("area controls stay inside the board at 320px with larger text", async () => {
+      await visit("three", { overview: true, width: 320, height: 740 });
+      await ev("document.querySelector('input[name=pref-text][value=\"2\"]').click()");
+      try {
+        await ev("document.querySelector('button[aria-controls=areas-0]').click()");
+        for (const area of ["mail", "contacts", "calendar"]) {
+          await ev(`document.querySelector('[data-area=${area}]').click()`);
+          const sizing = await ev(`(() => {
+            const wrap = document.querySelector('.board-wrap');
+            return [wrap.scrollWidth, wrap.clientWidth];
+          })()`);
+          assert.equal(sizing[0], sizing[1], area + " must fit without sideways scrolling");
+        }
+      } finally {
+        await ev("document.querySelector('input[name=pref-text][value=\"0\"]').click()");
+      }
+    });
+
+    test("provider-specific permissions appear only for matching accounts in both views", async () => {
+      await visit("providers", { overview: true });
+      for (const [index, provider] of ["google", "microsoft", "zoho"].entries()) {
+        await ev(`document.querySelector('button[aria-controls=areas-${index}]').click(); document.querySelector('#areas-${index} [data-area=calendar]').click()`);
+        const names = await ev(`[...document.querySelectorAll('#areas-${index} .perm-name')].map(n => n.textContent)`);
+        assert.deepEqual(names, provider === "zoho" ? ["Calendar", "Zoho event creation"] : ["Calendar"], provider);
+      }
+      await ev("document.getElementById('account-view').click()");
+      const matching = await ev(`__t.rows().filter(row => row.querySelector('.perms-row').textContent.includes("Zoho event creation")).map(__t.alias)`);
+      assert.deepEqual(matching, ["zoho"]);
+    });
+
     test("opens only the selected account and area, retains selection and focus after saving", async () => {
       await visit("three", { overview: true });
       assert.equal(await ev("document.querySelectorAll('.c-sw').length"), 0);

@@ -527,17 +527,17 @@ function renderSignedOut(setup) {
   setLayout(missing ? "setup" : "solo");
   who.replaceChildren();
   tally.textContent = "";
-  titleEl.textContent = missing ? "Finish setting up" : "Your mail accounts, one connector";
+  titleEl.textContent = missing ? "Finish setting up" : "Your accounts, one connector";
   const signin = el(
     "div",
     { class: "signin" },
     missing ? el("h2", {}, "Then sign in") : "",
-    el("p", { class: "muted" }, "Sign in with the Google account that owns this server to manage linked mailboxes."),
+    el("p", { class: "muted" }, "Sign in with the Google account that owns this server to manage linked accounts and permissions."),
     el("a", { class: "button", href: "/login" }, brand("google"), "Sign in with Google"),
     missing
       ? ""
       : el("ul", { class: "points" }, ["Link personal and work accounts in one place.", "Give each a short name you can say.", "Choose what the assistant may do, account by account."].map((t) => el("li", {}, t))),
-    el("p", { class: "foot" }, el("a", { href: "/privacy.html" }, "How this server handles your mail")),
+    el("p", { class: "foot" }, el("a", { href: "/privacy.html" }, "How this server handles your data")),
   );
   app.replaceChildren(...(missing ? [setupChecklist(setup, false, false), signin] : [signin]));
 }
@@ -821,7 +821,7 @@ function switchControl(state, a, i, g) {
 
 // The per-tool checkboxes, grouped. A tool counts as on unless the server says false. Groups whose switch is off are labelled as switched off.
 function toolGroups(state, a, focused = false) {
-  return state.areas.flatMap((area) => area.groups).filter((g) => state.tools.some((t) => t.group === g.id && (!t.providers || t.providers.includes(a.provider)))).map((g) => {
+  return state.groups.filter((g) => state.tools.some((t) => t.group === g.id && (!t.providers || t.providers.includes(a.provider)))).map((g) => {
     const on = a.groups[g.id];
     const list = state.tools
       .filter((t) => t.group === g.id && (!t.providers || t.providers.includes(a.provider)))
@@ -856,6 +856,8 @@ function serviceDescription(service, provider) {
 
 // What this account may be asked for beyond mail. Allow goes back through the provider's sign-in for this same account, asking for what it already holds plus the service.
 function permissionsPanel(state, a) {
+  // Keep unavailable areas visible, but omit add-on permissions for other providers.
+  const services = state.services.filter((s) => !s.areaId || s.areaId === s.id || !s.providers || s.providers.includes(a.provider));
   const items = [
     ...state.areas.filter((area) => area.included).map((area) => {
       const status = a.areas.find((entry) => entry.id === area.id)?.state;
@@ -864,7 +866,7 @@ function permissionsPanel(state, a) {
         status === "on" ? el("span", { class: "perm-state" }, "Included") :
         el("span", { class: "perm-state" }, "Needs permission; sign in again"));
     }),
-    ...state.services.map((s) => {
+    ...services.map((s) => {
       const area = state.areas.find((entry) => entry.id === (s.areaId ?? s.id));
       const status = s.providers && !s.providers.includes(a.provider) ? "unavailable" : area && a.areas.find((entry) => entry.id === area.id)?.state;
       const granted = area?.id === s.id ? status === "on" : a.services[s.id] === true;
@@ -905,7 +907,7 @@ function accountAreas(state, account, index) {
     selectedAreas.set(account.sub, area.id);
     for (const button of picker.children) button.setAttribute("aria-pressed", String(button.dataset.area === area.id));
     const services = state.services.filter((s) => (s.areaId ?? (s.id === "settings" ? "mail" : s.id)) === area.id);
-    const filtered = { ...state, areas: [area], services };
+    const filtered = { ...state, areas: [area], groups: area.groups, services };
     const groups = area.groups.filter((g) => !g.hidden && state.tools.some((t) => t.group === g.id && (!t.providers || t.providers.includes(account.provider))));
     detail.replaceChildren(
       el("h3", {}, `${area.label} for ${account.alias}`),
@@ -929,6 +931,12 @@ function accountAreas(state, account, index) {
     }, area.label, el("small", {}, unavailable ? "Unavailable" : status === "on" ? (hasEnabledTool ? "Allowed" : "Allowed, switches off") : "Needs permission")));
   }
   if (active || first) choose(active ?? first);
+  if (state.lookupGroup) {
+    body.append(el("div", { class: "area-detail" },
+      el("h3", {}, `Account lookup for ${account.alias}`),
+      el("div", { class: "area-switches" }, switchControl(state, account, index, state.lookupGroup)),
+      el("div", { class: "tool-groups" }, toolGroups({ ...state, groups: [state.lookupGroup] }, account, true))));
+  }
   body.append(el("p", { class: "perm-note" }, "Choose an installed area to review permissions and switches. Allowed means provider access was granted; individual switches can still be off. Use Allow where offered to review additional permissions."), picker, detail);
   return body;
 }
@@ -1107,7 +1115,13 @@ function renderSignedIn(setup, state) {
     el("span", { class: "data" }, state.owner),
     state.demo ? el("span", { class: "default-tag" }, "Local demo") : el("button", { class: "quiet", type: "button", onclick: () => fetch("/logout", { method: "POST" }).then(() => load()).catch(showLoadError) }, "Sign out"),
   );
-  const cols = state.areas.flatMap((area) => area.groups).filter((g) => !g.hidden);
+  const groups = state.areas.flatMap((area) => area.groups);
+  // Account lookup remains available even when the area that owns its group is absent.
+  const lookup = state.tools.find(t => t.name === "list_accounts");
+  const read = state.groups.find(g => g.id === lookup?.group && !groups.some(group => group.id === g.id));
+  const lookupGroup = read && { ...read, description: "Turn on Read and select list_accounts to include this account in lookup, status and person searches." };
+  if (lookupGroup) groups.unshift(lookupGroup);
+  const cols = groups.filter((g) => !g.hidden);
   const servicesFor = (provider) => state.services.filter((service) => {
     const area = state.areas.find((entry) => entry.id === service.id);
     return (!service.providers || service.providers.includes(provider)) && (!area || area.providers.includes(provider));
@@ -1119,7 +1133,7 @@ function renderSignedIn(setup, state) {
   const mainCol = el(
     "div",
     { class: "dash-main" },
-    accountsPanel(state, cols),
+    accountsPanel({ ...state, groups, lookupGroup }, cols),
     state.demo || msReady ? null : microsoftSection(state.microsoft, servicesFor("microsoft")),
     state.demo || zohoReady ? null : zohoSection(state.zoho, servicesFor("zoho"), state.areas.some((area) => area.id === "mail")),
   );

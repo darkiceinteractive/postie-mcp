@@ -6,8 +6,8 @@ Postie can notify an MCP client about incoming mail, sent mail and changes to a 
 
 - Postie offers `email.received` (new mail), `email.sent` (sent mail) and `calendar.changed` (a changed bounded calendar snapshot).
 - All three support polling and signed HTTPS webhooks on the research server. The local synthetic preview disables callbacks.
-- Claude's apps don't receive events yet. ChatGPT (webhook), the MCP Inspector (poll and webhook) and Postman support them today.
-- A client that can't receive events can ask instead. The `check_new_mail` tool returns what arrived since the last check, and a scheduled task can call it on a timer. See [Clients without events](#clients-without-events-claude-claude-duet-and-others).
+- Check whether your client supports polling, webhooks or both. You can try both delivery methods in the MCP Inspector.
+- A client that can't receive events can ask instead. The `check_new_mail` tool returns what arrived since the last check, and a scheduled task can call it on a timer. See [Clients without events](#clients-without-events).
 
 ## Calendar changes
 
@@ -69,15 +69,21 @@ An event only covers accounts whose Read and `search` switches are on and whose 
 
 **Poll.** The client calls `events/poll` about once a minute (Postie suggests 60 seconds). The first poll starts from now, and nothing older is sent. Each answer carries a cursor for the next one.
 
-**Webhook.** The client calls `events/subscribe` with an `https` address and a `whsec_` signing secret. Postie checks a new address for the signed-in owner (it posts a challenge that has to be echoed back), then checks for new mail every minute and posts each event signed the [Standard Webhooks](https://www.standardwebhooks.com/) way. A failed post is retried up to 5 times. A receiver might accept a post even if its acknowledgement is lost, so it must deduplicate retries using `webhook-id`. Subscriptions last a day unless the client asks otherwise, and the client renews them by subscribing again.
+**Webhook.** The client calls `events/subscribe` with an HTTPS address and a `whsec_` signing secret. Postie checks a new address for the signed-in owner with a challenge, then checks for new mail every minute and signs each event using [Standard Webhooks](https://www.standardwebhooks.com/). A receiver might accept a post even if its acknowledgement is lost. Deduplicate retries using `webhook-id`. Subscriptions last a day by default. Renew by subscribing again.
+
+**Recovering missed mail.** After five failed attempts at a retryable delivery, Postie queues a signed `gap` notice with the last confirmed cursor. Call `events/poll` with that cursor and the original arguments. Deduplicate recovered events by `eventId`. A redirect is reported as `http_3xx` and is never followed. Responses 410 and 413 reject that delivery permanently.
+
+**Paused subscriptions.** After five failed gap notices or an hour of continuing delivery failures, mail delivery pauses until the client renews. A 410 or 413 for the gap itself pauses delivery immediately and retains the recovery cursor. A paused subscription sends no further mail. Expiry, removal of the owner and the 24-hour failure limit for subscriptions without an expiry still apply. Check the delivery status and fix the receiver before renewing. Postie checks account access again before resuming.
+
+**Account changes and upgrades.** A mail webhook for an alias, address or default account stays tied to the original provider account. If the selector starts pointing elsewhere, the subscription ends. Create a fresh subscription for the intended mailbox. Older named subscriptions without that identity record also need to be recreated on upgrade. An explicit `all` subscription follows the set of permitted accounts. Requests already dispatched may still arrive.
 
 Push delivery (`events/stream`) isn't offered, because a Cloudflare Worker request doesn't stay open.
 
 Mail events are available on `/mcp`, `/mcp/all` and `/mcp/mail`. Each request requires the normal MCP sign-in. A cursor older than the replay window, or a burst beyond a provider listing limit, can miss mail and is marked as truncated; use search to recover it.
 
-## Clients without events: Claude, Claude Duet and others
+## Clients without events
 
-Claude on the web, Claude Desktop, Claude Code, Claude Duet and the Codex CLI don't seem to receive events yet. That hasn't been confirmed for each of them. For a client without events, Postie has an ordinary tool that does the same job by asking: `check_new_mail`. Any client that can call tools can use it.
+If your client can call tools but doesn't support the MCP Events extension, use `check_new_mail` to check for incoming or sent mail.
 
 - The first call returns no mail, only a cursor that marks now.
 - Each later call takes the cursor from the call before. It returns what arrived since, oldest first, each message once, and a new cursor. With `kind` set to `sent` it does the same for sent mail.
@@ -93,11 +99,10 @@ The limits:
 
 In a chat, ask "check for new mail", then ask again later in the same conversation.
 
-To try it on a timer in Claude Duet or Cowork (neither has been tried yet):
+If your client supports scheduled tasks, you can try an hourly check.
 
-1. Add Postie to Claude as a custom connector (see the [README](../README.md#connect-claude)). Claude Duet should pick up the connectors on your Claude account.
-2. In Claude Duet, ask for a routine: "Every hour, call check_new_mail in Postie with since_minutes 70 and tell me about any new mail. Only report, don't draft or change anything."
-3. In Cowork, a scheduled task with the same instruction should do the same.
+1. [Connect Postie](setup.md#part-6-connect-a-client) and confirm that the scheduled task has access to the connector.
+2. Schedule a task such as "Every hour, call `check_new_mail` in Postie with `since_minutes` set to 70 and tell me about any new mail. Only report, don't draft or change anything."
 
 This hasn't been tested with background runs yet. If a run says Postie isn't available, ask in the chat instead.
 
@@ -112,9 +117,9 @@ This hasn't been tested with background runs yet. If a run says Postie isn't ava
 
 For webhook delivery the Inspector needs a public address. Its README explains how to set one up with a tunnel.
 
-### ChatGPT
+### Clients with webhook support
 
-ChatGPT supports webhook delivery in Work chats. Add Postie as a custom connector, then ask something like:
+If your chat client supports MCP event subscriptions over HTTPS, add Postie as a custom connector and try this request.
 
 ```text
 Watch the email.received event from Postie for mail from my accountant. When one arrives, summarise it here and draft a reply in Postie for me to check.
@@ -122,7 +127,7 @@ Watch the email.received event from Postie for mail from my accountant. When one
 
 ## Help
 
-**Claude didn't notice an email that just arrived.** Claude's apps don't receive events yet. Ask Claude to check, for example "check for new mail in work", which uses `check_new_mail`.
+**My client missed an email that just arrived.** Check whether your client has an active event subscription. To check the last ten minutes without a cursor, call `check_new_mail` with `account` set to the mailbox alias and `since_minutes` set to `10`.
 
 **An event took a minute to arrive.** Postie checks for new mail once a minute, so a delay of up to about a minute is normal.
 

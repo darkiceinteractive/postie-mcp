@@ -43,6 +43,9 @@ try {
     assert.ok(paths.includes(path), `missing package file: ${path}`);
   }
 
+  for (const asset of ["help.html", "help.css", "help.js"]) {
+    assert.ok(paths.includes("public/" + asset), "missing help file: " + asset);
+  }
   const installDir = join(scratch, "install");
   mkdirSync(installDir);
   writeFileSync(join(installDir, "package.json"), JSON.stringify({ name: "package-smoke", private: true, version: "1.0.0" }));

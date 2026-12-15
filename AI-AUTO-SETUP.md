@@ -1,6 +1,6 @@
 # Set up Postie: instructions for a coding agent
 
-You are a coding agent and a person has asked you to set up Postie. Postie is a small mail server they run in their own Cloudflare account. It puts every Gmail, Google Workspace, Outlook.com, Microsoft 365 and Zoho Mail mailbox they have behind one MCP connector. Follow this page from top to bottom. The guide written for people is at https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md.
+Postie is a self-hosted MCP server for Google, Microsoft and Zoho. Check the requested version and installed areas before setup. The standard npm command follows the stable version. For an authorised trial from a local alpha checkout use `node cli/bin.mjs` instead of `npx postie-mcp` throughout. Keep the alpha separate from any existing installation. See [setup](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md).
 
 ## Rules
 
@@ -41,24 +41,25 @@ npx postie-mcp check
 Follow `next_action` until `ok` is true. If `wrangler_login` fails, the person runs `npx wrangler login` and signs in to Cloudflare in the browser.
 
 ```bash
-npx postie-mcp deploy
+npx postie-mcp --version
+npx postie-mcp deploy --help
 ```
 
-Without `--yes` this deploys nothing. It prints `will_do`. Show that to the person and get a clear yes, then run:
+For 0.3, confirm the complete set of areas to keep. Valid names are `mail,calendar,files,contacts,tasks,docs,sheets,slides,chat` or `all`. Omitting an area disables it. Replace the example selection below with the agreed list. Use the same Worker name for all steps, including secrets. For the earlier mail-only installer omit the area flags.
 
 ```bash
-npx postie-mcp deploy --yes
+npx postie-mcp deploy --areas mail,calendar,files
 ```
 
-Keep the `url` it prints. That is their server address. Below it is written `<address>`.
+Without `--yes`, this prints `will_do` and stops. Show the target and selection to the person. Only after approval, repeat the same command with `--yes`. The alpha also requires `--allow-replace` after confirming the separate test target. Keep the returned `url` as `<address>`.
 
 ## 3. Google console
 
 ```bash
-npx postie-mcp google-steps --url <address>
+npx postie-mcp google-steps --url <address> --areas mail,calendar,files
 ```
 
-This prints numbered steps with the exact values for their address, and `human_only_steps`. Read them out one at a time and stop after each. The order matters: project and Gmail API (plus Calendar API, Drive API, People API or Tasks API for those optional services), Google Auth Platform, Branding (all 3 fields), Publish app (status "In production"), scopes, then the Web application client with both redirect URIs. Google shows the client secret once, so they copy the Client ID and secret before leaving the page.
+Use the same selection as deployment. Read the numbered steps one at a time. Enable the APIs for the chosen areas. Check both redirect URIs. The owner keeps the client secret private.
 
 ## 4. Hand over the Google values
 
@@ -106,28 +107,30 @@ npx postie-mcp zoho-steps --url <address>
 
 Read the Zoho API Console steps out one at a time: add a Server-based Application client, set the homepage and the redirect URI `<address>/zoho/callback`, and if the mailboxes are in more than one Zoho data centre, turn on the other data centres in the client's Settings and tick "use the same OAuth credentials for all data centers". They paste the Client ID and Client Secret on their accounts page under **Add a Zoho account**, then add each mailbox. The mailbox's data centre is read from Zoho when they sign in. A data centre outside the list in the steps is refused.
 
-Tell them that on Zoho accounts the filter and send-as tools are not available, and that an edited draft gets a new id.
+In 0.3, Zoho supports sender address lookup with Settings enabled. Filters are unavailable and an edited draft gets a new ID. Review additional services after linking the account.
 
-## 7. Connect every AI tool on this machine
+## 7. Connect the requested clients
 
 ```bash
 npx postie-mcp connect --url <address>
 ```
 
-The connector address is `<address>/mcp`. `clients` has one entry for each AI tool the installer knows, command line tools and apps, with `detected` true for the ones on this machine. Apps are only looked for on a Mac, in `/Applications`, so on Windows and Linux every app shows `detected` false. This command only looks. It runs none of these commands and changes no other tool's settings.
+The connector address is `<address>/mcp`. The `clients` list has an entry for each supported command line client and app. The installer sets `detected` to true for the ones it finds on this machine. Apps are only looked for on a Mac, in `/Applications`, so on Windows and Linux every app shows `detected` false. This command only looks. It runs none of the listed commands and leaves client settings unchanged.
 
 1. Show the person the detected tools and ask which to connect.
 2. For each one they choose, run its `add_command`, then its `login_command` if it has one. An entry with no `add_command` is added by hand: the person does its `manual_steps` first, and you run its `login_command` only after that. `add_args` and `login_args` hold the same commands as argument lists, so nothing has to go through a shell. A command can open the browser, so say so first.
 3. Read out its `manual_steps`. Those are done by hand in the tool or app, as some have no command for adding a connector or for signing in. Edit another tool's settings file only if the person says yes to that edit.
 4. The person does each browser sign-in and picks the owner address again.
 
-`claude_code` and `codex` hold commands for two of the same tools. Use `clients` and do not run those as well, or the connector is added twice. If the output has no `clients`, as with an older release of the installer, or `clients` is empty, as with a local test address, use them instead: run the `claude_code` command, then they run `/mcp` and authenticate, or run `codex.command`, then `codex.login`.
+The installer also prints legacy commands for some of the same clients. Use `clients` and do not run those as well, or the connector is added twice.
 
-For claude.ai on the web, they do the `claude_ai` steps.
+If the output has no `clients` list, as with an older installer, or the list is empty, as with a local test address, use only the legacy command for the chosen client. For a single add command, run it and have the person open `/mcp` in that client to authenticate. For a pair of commands, run `command` followed by `login`. The person completes the browser sign-in.
+
+For a web client, the person follows the manual connector steps in the output and signs in with the owner address.
 
 ## 8. Check it
 
-Call the `list_accounts` tool. Every mailbox should be listed as working. If the tool isn't there, the connector isn't connected in this session yet: start a new session or reconnect, then try again. Search one account by its short name, then `all`.
+Call `list_accounts` and check the expected aliases. On 0.3 the smart and combined connectors also offer `postie_status`, which checks saved settings. Confirm one authorised read in a selected area. Avoid changes or broad searches during setup.
 
 ## When it goes wrong
 
@@ -140,7 +143,7 @@ Call the `list_accounts` tool. Every mailbox should be listed as working. If the
 | "Needs permissions" | A box was left unticked. Add the mailbox again and tick them all. |
 | Zoho says the redirect URI is invalid | The client is not a Server-based Application, or its redirect URI is not exactly `<address>/zoho/callback`. |
 | A work account is refused | Their administrator has to allow the Google or Entra app. Neither of you can work around it. |
-| A tool is missing | It is switched off for every mailbox. They switch it on, then start a new chat. |
+| A tool is missing | Check the installed areas and connector address, then refresh discovery. For a refused call, check provider support, consent and account switches. |
 
 ## Finish
 

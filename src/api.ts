@@ -187,8 +187,8 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
       return "error" in result ? json({ error: result.error }, 400) : json(result.account);
     }
     if (request.method === "POST" && action === "default") {
-      await hub.setDefault(sub);
-      return json({ ok: true });
+      const result = await hub.setDefault(sub);
+      return json(result, "error" in result ? 400 : 200);
     }
     if (request.method === "POST" && action === "check") {
       const result = await hub.checkAccount(sub);

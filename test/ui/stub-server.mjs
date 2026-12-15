@@ -26,7 +26,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "public")
 export const requests = []; // account API calls received, for tests to assert on
 export const starts = []; // /google/start and /microsoft/start requests received: { path, services, account }
 const DEFAULT_SCENARIO = "three";
-const SCENARIOS = ["chat", "signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
+const SCENARIOS = ["chat", "providers", "sheets", "signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
 
 // Fake values for the setup scenario. The right code saves; two others stand in for server refusals.
 export const STUB_SETUP_CODE = "stub-setup-code-0001";
@@ -135,6 +135,15 @@ function makeAccount(n, email, alias, status, extra = {}) {
 }
 
 function fixtures(name) {
+  if (name === "sheets") {
+    const account = makeAccount(1, "tables@example.test", "tables", "ok");
+    return [{ ...account, groups: { read: false, sheets: true }, tools: { list_accounts: false, get_workbook: true },
+      services: { sheets: true }, areas: [{ id: "sheets", state: "on" }] }];
+  }
+  if (name === "providers") {
+    return ["google", "microsoft", "zoho"].map((provider, i) =>
+      makeAccount(i + 1, provider + "@example.test", provider, "ok", { provider, services: ["calendar"] }));
+  }
   if (name === "three" || name === "chat") {
     return [
       makeAccount(1, "morgan.reyes@example.test", "personal", "ok", { isDefault: true, services: ["settings"] }),
@@ -196,7 +205,10 @@ const SAMPLES = {
   consent: () =>
     page(
       "Allow access",
-      `<p><strong>Example Assistant</strong> wants to use your mail accounts.</p>
+      `<p><strong>Example Assistant</strong> wants access to Postie.</p>
+<p><strong>Currently installed</strong> Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides, Chat</p>
+<p>Approval applies to all connector addresses on this server. The app can read and change data across linked accounts as allowed by their permissions and switches, including access you enable later.</p>
+<p>The app can also subscribe to notifications by webhook for permitted accounts.</p>
 <p>Published by <strong>assistant.example.test</strong>. Access will be sent to <strong>assistant.example.test</strong>.</p>
 <p>Next you will sign in with Google to prove you are the owner. Nothing is shared with the app until you do.</p>
 <form method="post"><input type="hidden" name="handle" value="stub">
@@ -265,6 +277,21 @@ async function api(req, res, url, name) {
     const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
     const areas = AREAS.map((area) => ({ ...area, enabled: area.id === "mail", toolCount: area.id === "mail" ? 18 : 1, estimatedTokens: area.id === "mail" ? 3400 : 75, mcpUrl: `http://${req.headers.host}/mcp/${area.id}` }));
     const zoho = { configured: !!st.zohoClientId, fromEnv: false, clientId: st.zohoClientId, redirectUri: `http://${req.headers.host}/zoho/callback`, scopes: ZOHO_SCOPES };
+    if (name === "sheets") {
+      const providers = ["google", "microsoft", "zoho"];
+      const sheets = { id: "sheets", label: "Sheets", description: "Read and export workbooks", defaultOn: true };
+      const area = { id: "sheets", label: "Sheets", description: "Read and edit spreadsheets", groups: [sheets],
+        tools: ["get_workbook"], providers, enabled: true, toolCount: 2, mcpUrl: `http://${req.headers.host}/mcp/sheets` };
+      const lookup = { name: "list_accounts", group: "read", description: "List accounts with lookup enabled", providers };
+      const workbook = { name: "get_workbook", group: "sheets", description: "Get workbook details", providers };
+      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, accounts: st.accounts,
+        areas: [area], services: [{ id: "sheets", label: "Sheets", description: area.description, providers, areaId: "sheets" }],
+        groups: [GROUPS.find(g => g.id === "read"), sheets], tools: [lookup, workbook] });
+    }
+    if (name === "providers") {
+      const services = [...SERVICES, { id: "calendar_zoho_create", areaId: "calendar", label: "Zoho event creation", description: "Create Zoho calendar events", providers: ["zoho"] }];
+      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
+    }
     if (name === "chat") {
       const groups = [{ id: "chat_send", label: "Chat send", description: "Send a message", defaultOn: false }];
       const tool = { name: "send_chat_message", group: "chat_send", description: "Send", providers: ["google", "microsoft"] };

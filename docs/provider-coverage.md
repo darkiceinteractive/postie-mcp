@@ -2,6 +2,8 @@
 
 The same Postie server supports Google, Microsoft and Zoho accounts. The table counts distinct tool names in the local alpha. It includes the two account tools once, under Mail. Every area connector also exposes account lookup. A registered tool can still need a specific account type, file format, permission or switch.
 
+The combined connector adds two shared tools, `postie_status` and `find_person`, to the 82 names in the full area catalogue. The smart connector has just those two plus `list_accounts`. See [all tools and inputs](tools.md) and the [handbook](handbook.md).
+
 | Area | Google | Microsoft | Zoho |
 | --- | --- | --- | --- |
 | Mail and accounts | Gmail · 23 | Outlook · 22 | Mail · 21 |

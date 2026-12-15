@@ -3,6 +3,7 @@
 // Env is resolved first (setup.ts resolveEnv) so values saved on the setup page reach every handler.
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { readCapped } from "./events";
+import { demoOrigin, fakeOrigin } from "./demo-origins";
 import { handleApi } from "./api";
 import { handleAuthorize, handleLoginCallback, handleUiLogin, logout } from "./authorize";
 import type { Env } from "./env";
@@ -70,7 +71,7 @@ function providerFor(origin: string): OAuthProvider<Env> {
       resourceMetadata: {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
-        resource_name: "Gmail accounts",
+        resource_name: "Postie",
       },
     });
     // Without PUBLIC_URL the origin comes from the Host header, which a caller chooses.
@@ -119,16 +120,16 @@ export default {
       const url = new URL(request.url);
       const origin = request.headers.get("origin");
       const host = request.headers.get("host");
-      const allowed = url.origin === "http://127.0.0.1:8791" &&
-        (host === null || host === "127.0.0.1:8791") && (origin === null || origin === "http://127.0.0.1:8791") &&
+      const allowed = url.origin === demoOrigin &&
+        (host === null || host === url.host) && (origin === null || origin === demoOrigin) &&
         request.headers.get("sec-fetch-site") !== "cross-site" &&
-        (!live.PUBLIC_URL || live.PUBLIC_URL === "http://127.0.0.1:8791") &&
+        (!live.PUBLIC_URL || live.PUBLIC_URL === demoOrigin) &&
         live.GOOGLE_CLIENT_ID === "test-client.apps.googleusercontent.com" &&
         live.MICROSOFT_CLIENT_ID === "11111111-2222-3333-4444-555555555555" &&
         !live.ZOHO_CLIENT_ID && live.OWNER_EMAILS === "owner@example.test" &&
         [[live.GMAIL_API_BASE, "gmail"], [live.GOOGLE_API_BASE, "gapi"], [live.GOOGLE_OAUTH_BASE, "oauth"],
           [live.MICROSOFT_LOGIN_BASE, "mslogin"], [live.GRAPH_API_BASE, "graph"], [live.GOOGLE_AUTH_URL, "auth"], [live.CHAT_API_BASE, "chat"]]
-          .every(([value, path]) => value === `http://127.0.0.1:8792/${path}`);
+          .every(([value, path]) => value === `${fakeOrigin}/${path}`);
       if (!allowed) return new Response("Demo requires local fake configuration", { status: 403 });
       const demoConnector = url.pathname === "/mcp" || url.pathname.startsWith("/mcp/");
       if (url.pathname === "/__demo/setup" || demoConnector || url.pathname === "/api/state" || url.pathname.startsWith("/api/accounts/")) {

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Using it | Postie</title>
-<meta name="description" content="Day to day with Postie: adding accounts, short names, the default account, permission switches, quick commands, example requests and connecting each client.">
+<meta name="description" content="Connect Postie to an MCP client, choose accounts and permission switches, try example requests and keep stable and alpha installations separate.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -32,7 +32,7 @@
   <div class="page-head">
     <div class="wrap">
       <h1>Using it</h1>
-      <p class="lede">You manage accounts on the account page, on your own server. Then you talk to Claude as you normally do, and name an account when it matters.</p>
+      <p class="lede">Manage linked accounts on your own server. In your MCP client, use a short name to choose an account. Stable 0.2.1 covers Gmail and Outlook. Zoho and the other services below are part of the opt-in 0.3.0-alpha.1 release.</p>
     </div>
   </div>
 
@@ -41,11 +41,11 @@
       <h2>Adding and managing accounts</h2>
       <div>
         <dl class="board">
-          <div><dt>Add an account</dt><dd>Open your server address in a browser, sign in with your owner address, and add an account. Google, Microsoft or Zoho asks you to approve access. Tick every permission.</dd></div>
-          <div><dt>Short name</dt><dd>Give each account a short name, such as <code>home</code> or <code>work</code>. In Claude you can name an account by its short name.</dd></div>
+          <div><dt>Add an account</dt><dd>Open your server address, sign in with your owner address and add an account. Review the permissions for your selected services at Google, Microsoft or Zoho.</dd></div>
+          <div><dt>Short name</dt><dd>Give each account a distinct name, such as <code>home</code> or <code>work</code>. Use that name in your requests.</dd></div>
           <div><dt>Default account</dt><dd>Choose one account as the default.</dd></div>
-          <div><dt>Check an account</dt><dd>Check that an account is working. If it shows <strong>Needs permissions</strong>, a box was left unticked at the provider: add it again and tick them all. If it shows <strong>Sign in again</strong>, access was revoked or expired: add it again.</dd></div>
-          <div><dt>Remove an account</dt><dd>Removing an account deletes its token and revokes it at Google or Zoho. Microsoft has no way to revoke an app's own access, so a Microsoft account's token is deleted only.</dd></div>
+          <div><dt>Check an account</dt><dd>Choose Check. For <strong>Needs permissions</strong>, link the same mailbox again and approve the permissions needed for the selected services. For <strong>Sign in again</strong>, reconnect to renew access.</dd></div>
+          <div><dt>Remove an account</dt><dd>Postie deletes the stored tokens and requests revocation from Google or Zoho. For Microsoft, <a href="help.html#security">remove the app’s access separately</a>.</dd></div>
         </dl>
       </div>
     </div>
@@ -54,7 +54,7 @@
   <section class="band" id="switches">
     <div class="wrap">
       <h2>Permission switches</h2>
-      <p class="lede">Each account has its own switches, so what Claude may do in one account is separate from the others.</p>
+      <p class="lede">Choose what each client can do with an account using its switches. Clients connected to the same installation share those settings. The examples beyond mail require the alpha and depend on your provider.</p>
       <div class="split">
         <div>
         <dl class="board">
@@ -63,8 +63,9 @@
           <div><dt>Draft</dt><dd>Write, reply and forward as drafts.</dd></div>
           <div><dt>Send</dt><dd>Send a draft. <span class="flag">Off until you switch it on.</span></dd></div>
           <div><dt>Settings</dt><dd>Filters and send-as. <span class="flag">Off by default.</span> This one needs the Mail settings service, an optional permission at the provider.</dd></div>
-          <div><dt>Files</dt><dd>Search, list, open and read files in Google Drive or OneDrive. Needs the Files service.</dd></div>
-          <div><dt>File changes</dt><dd>Make folders, upload, rename, move and trash files. Nothing is deleted for good.</dd></div>
+          <div><dt>Calendar</dt><dd>Read calendars and events. Calendar changes and Invites have separate switches. Invites are off by default.</dd></div>
+          <div><dt>Files</dt><dd>Search, list, open and read files in Google Drive, OneDrive or Zoho WorkDrive. Needs the Files service.</dd></div>
+          <div><dt>File changes</dt><dd>Create folders, upload, rename, move or trash files where supported.</dd></div>
           <div><dt>Share</dt><dd>Share a file with people by email. <span class="flag">Off by default.</span></dd></div>
           <div><dt>Contacts</dt><dd>Search and read contacts, list contact groups. Needs the Contacts service, an optional permission at the provider.</dd></div>
           <div><dt>Contact changes</dt><dd>Create and update contacts, save a suggested contact.</dd></div>
@@ -89,7 +90,7 @@
   <section class="band" id="requests">
     <div class="wrap">
       <h2>Example requests</h2>
-      <p class="lede">Name an account by its short name, or leave it out and search all accounts at once. Results say which account each came from.</p>
+      <p class="lede">Use a short name to choose an account or ask explicitly to search all accounts. Each result names its source.</p>
       <table class="stack">
         <caption>Examples, assuming accounts named home and work</caption>
         <thead><tr><th scope="col">You ask</th><th scope="col">Group it uses</th></tr></thead>
@@ -133,36 +134,36 @@
       <p class="lede">The connector address is your server address with <code>/mcp</code> on the end. One connector covers every account.</p>
       <dl class="board wide">
         <div>
-          <dt>Claude Code</dt>
+          <dt>Command line</dt>
           <dd>
-            <p>Run this, then run <code>/mcp</code> in Claude Code and authenticate.</p>
+            <p>Replace <code>&lt;your address&gt;</code> with your server’s full HTTPS address. Run the command and follow the instructions it prints for your client.</p>
             <ul class="vals">
-              <li><span class="k">Command</span><code class="v">claude mcp add --transport http postie &lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
+              <li><span class="k">Command</span><code class="v">npx postie-mcp connect --url &lt;your address&gt;</code><button class="copy" type="button">Copy</button></li>
             </ul>
           </dd>
         </div>
         <div>
-          <dt>claude.ai and Claude Desktop</dt>
+          <dt>Web or desktop app</dt>
           <dd>
             <ol class="steps compact">
-              <li><p>Open Customize, then Connectors.</p></li>
-              <li><p>Choose Add, then Add custom connector.</p></li>
-              <li><p>Enter a name and the connector address, then choose Continue, then Add.</p></li>
-              <li><p>Choose Connect and sign in with the owner address.</p></li>
+              <li><p>Open the app’s connector or MCP settings.</p></li>
+              <li><p>Add a remote MCP server using Streamable HTTP.</p></li>
+              <li><p>Name it Postie and enter your connector address.</p></li>
+              <li><p>Connect, check the requesting app and sign in with your owner address.</p></li>
             </ol>
             <ul class="vals">
               <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
             </ul>
-            <p class="small muted" style="margin-top:.8rem">Custom connectors are available on Free (one connector), Pro, Max, Team and Enterprise plans.</p>
+            <p class="small muted" style="margin-top:.8rem">Ask the client to list your linked accounts to check the connection.</p>
           </dd>
         </div>
         <div>
-          <dt>Codex</dt>
+          <dt>Alpha connectors</dt>
           <dd>
-            <p>Add the connector, then log in.</p>
+            <p>Use the compact connector for account status and person searches, or choose an installed area such as Sheets. The addresses share authorisation. Control access with the account switches.</p>
             <ul class="vals">
-              <li><span class="k">Add</span><code class="v">codex mcp add postie --url &lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
-              <li><span class="k">Log in</span><code class="v">codex mcp login postie</code><button class="copy" type="button">Copy</button></li>
+              <li><span class="k">Compact</span><code class="v">&lt;your address&gt;/mcp/smart</code><button class="copy" type="button">Copy</button></li>
+              <li><span class="k">Sheets</span><code class="v">&lt;your address&gt;/mcp/sheets</code><button class="copy" type="button">Copy</button></li>
             </ul>
           </dd>
         </div>
@@ -174,7 +175,8 @@
     <div class="wrap margin">
       <h2>Updating</h2>
       <div>
-        <p class="lede">Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</p>
+        <p class="lede">The stable npm release is 0.2.1. To update a command-line installation, run <code>npx postie-mcp@latest</code> in the same Cloudflare account and confirm the existing Worker name. Keep your keys and settings.</p>
+        <p>For GitHub installations, check the version before syncing and use the existing deployment. Try <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">0.3.0-alpha.1</a> on a separate Worker with test accounts.</p>
         <div class="next">
           <p>Something not working? <a href="help.html#troubleshooting">Troubleshooting</a></p>
           <p><a href="help.html">Help and FAQ</a></p>

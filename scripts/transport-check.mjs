@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { gunzipSync } from "node:zlib";
 
 // This checker talks only to the local demo and only invokes read-only tools.
-const origin = "http://127.0.0.1:8791";
+const origin = process.env.POSTIE_TEST_PORTS === "1" ? "http://127.0.0.1:18791" : "http://127.0.0.1:8791";
 const limit = 4_000_000, deadline = 8000, samples = 48, concurrency = 4;
 const agent = new http.Agent({ keepAlive: true, maxSockets: concurrency });
 const sockets = new Set();
