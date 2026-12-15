@@ -1,7 +1,7 @@
 {
   "name": "postie-mcp",
-  "version": "0.2.1",
-  "description": "One Claude connector for all of your Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes. Self-hosted on Cloudflare Workers.",
+  "version": "0.3.0-alpha.1",
+  "description": "Self-hosted MCP for Google, Microsoft and Zoho mail, calendars, files, contacts, tasks, documents, spreadsheets, presentations and chat. Capabilities vary by provider.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -9,11 +9,12 @@
     "gmail",
     "outlook",
     "microsoft-365",
+    "zoho-mail",
     "google-workspace",
     "email",
     "cloudflare-workers",
-    "claude",
-    "codex"
+    "calendar",
+    "drive"
   ],
   "homepage": "https://github.com/darkiceinteractive/postie-mcp#readme",
   "bugs": {
@@ -30,13 +31,25 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "demo": "node scripts/demo.mjs",
+    "health": "node scripts/health.mjs",
     "typecheck": "tsc --noEmit",
     "build:css": "tailwindcss -i ui/app.css -o public/style.css --minify",
     "build:skills": "sh scripts/pack-skills.sh",
+    "build:help": "node scripts/help.mjs",
+    "check:help": "node scripts/help.mjs --check",
+    "coverage": "vitest run --coverage && npm run coverage:cli && npm run coverage:link",
+    "coverage:link": "vitest run --root install-link --coverage --coverage.provider=istanbul --coverage.include=src/**/*.ts --coverage.reporter=text-summary --coverage.reporter=json-summary --coverage.reporter=html",
+    "coverage:cli": "node --experimental-test-coverage --test-coverage-include='cli/**/*.mjs' --test-coverage-exclude='cli/test/**' --test \"cli/test/*.test.mjs\"",
     "test": "vitest run",
+    "test:e2e": "vitest run test/e2e --reporter=verbose",
+    "test:package": "node scripts/package-smoke.mjs",
+    "test:transport": "node scripts/demo.mjs --check",
+    "check:release": "node scripts/check-release.mjs",
     "test:cli": "node --test \"cli/test/*.test.mjs\"",
     "test:ui": "node --test \"test/ui/*.test.mjs\"",
-    "check": "wrangler types && tsc --noEmit && vitest run && node --test \"cli/test/*.test.mjs\" && node --test \"test/ui/*.test.mjs\"",
+    "test:link": "tsc -p install-link/tsconfig.json --noEmit && vitest run --root install-link",
+    "check": "wrangler types && tsc --noEmit && vitest run && npm run test:link && node --test \"cli/test/*.test.mjs\" && node --test \"test/ui/*.test.mjs\"",
     "build:selfhost": "esbuild src/index.ts --bundle --format=esm --platform=neutral --conditions=workerd,worker,browser --main-fields=module,main '--external:cloudflare:*' '--external:node:*' --target=es2022 --outfile=dist/worker.js",
     "selfhost": "npm run build:selfhost && workerd serve workerd.capnp --experimental"
   },
@@ -50,6 +63,8 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",
     "@tailwindcss/cli": "4.3.5",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "axe-core": "4.14.1",
     "esbuild": "0.28.2",
     "msw": "3.0.8",
     "tailwindcss": "4.3.5",

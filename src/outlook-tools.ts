@@ -151,10 +151,18 @@ const when = (m: GMsg) => {
   return Number.isFinite(t) ? t : 0;
 };
 
-export async function search(ctx: ToolCtx, a: { query: string; max_results: number; include_spam_trash: boolean }) {
+export function extraSearchFolders(query: string, includeSpamTrash: boolean) {
+  const parsed = parseQuery(query);
+  return parsed.kql.length > 0 && !parsed.folder && (includeSpamTrash || !!parsed.anywhere);
+}
+
+export async function search(ctx: ToolCtx, a: { query: string; max_results: number; include_spam_trash: boolean; detail?: "full" | "compact" }) {
   const g = graph(ctx);
   const p = parseQuery(a.query);
   const path = p.folder ? `mailFolders/${p.folder}/messages` : "messages";
+  const extraFolders = extraSearchFolders(a.query, a.include_spam_trash);
+  const retryOnThrottle = (ctx.callBudget ?? Infinity) >= (extraFolders ? 8 : 4);
+  if ((ctx.callBudget ?? Infinity) < (extraFolders ? 4 : 2)) throw new ToolError("This Outlook search exceeds its request budget. Search a single account or a specific folder.");
   // Outlook search cannot be combined with a filter, so filters the server cannot apply run on the page fetched here.
   const clientFiltered = p.kql.length ? p.unread !== undefined || p.after !== undefined || p.before !== undefined : false;
   // Fetch extra when the results are filtered here, or grouped into conversations, so the page is likely to hold enough threads.
@@ -164,22 +172,23 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
     // The text is sent as one quoted $search string, so backslash and quote are escaped.
     const text = p.kql.join(" ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const query = { $search: `"${text}"`, $top: top, $select: LIST_FIELDS };
-    res = await g.request<List<GMsg>>("GET", path, { query });
+    res = await g.request<List<GMsg>>("GET", path, { query, retryOnThrottle });
     // A mailbox-wide search skips Deleted Items, so those folders are searched on their own when asked for.
-    if (!p.folder && (a.include_spam_trash || p.anywhere)) {
-      const extra = await Promise.all(["junkemail", "deleteditems"].map((f) => g.request<List<GMsg>>("GET", `mailFolders/${f}/messages`, { query })));
+    if (extraFolders) {
+      const extra = await Promise.all(["junkemail", "deleteditems"].map((f) => g.request<List<GMsg>>("GET", `mailFolders/${f}/messages`, { query, retryOnThrottle })));
       const seen = new Set((res.value ?? []).map((m) => m.id));
       const more = extra.flatMap((r) => r.value ?? []).filter((m) => !seen.has(m.id) && seen.add(m.id));
-      res = { value: [...(res.value ?? []), ...more] };
+      const next = res["@odata.nextLink"] ?? extra.find((page) => page["@odata.nextLink"])?.["@odata.nextLink"];
+      res = { value: [...(res.value ?? []), ...more], ...(next ? { "@odata.nextLink": next } : {}) };
     }
   } else {
     // Outlook requires a property used in $orderby to come first in $filter.
     const filter = [`receivedDateTime ge ${iso(p.after ?? Date.UTC(1900, 0, 1))}`];
     if (p.before !== undefined) filter.push(`receivedDateTime lt ${iso(p.before)}`);
     if (p.unread !== undefined) filter.push(`isRead eq ${!p.unread}`);
-    res = await g.request<List<GMsg>>("GET", path, { query: { $filter: filter.join(" and "), $orderby: "receivedDateTime desc", $top: top, $select: LIST_FIELDS } });
+    res = await g.request<List<GMsg>>("GET", path, { query: { $filter: filter.join(" and "), $orderby: "receivedDateTime desc", $top: top, $select: LIST_FIELDS }, retryOnThrottle });
   }
-  const folders = await g.folders();
+  const folders = await g.folders({ retryOnThrottle });
   // Junk and Deleted Items are left out unless asked for, as Gmail leaves out Spam and Trash.
   const hidden = a.include_spam_trash || p.anywhere || p.folder ? new Set<string>() : new Set([folders.junkemail, folders.deleteditems].filter(Boolean));
   const hits = (res.value ?? []).filter((m) => {
@@ -206,8 +215,8 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
       from: fmtAddress(newest.from),
       date: newest.receivedDateTime ?? "",
       messages: msgs.length,
-      labels: labelsOf(newest, folders),
-      snippet: newest.bodyPreview ?? "",
+      ...(a.detail === "compact" ? {} : { labels: labelsOf(newest, folders) }),
+      snippet: a.detail === "compact" ? (newest.bodyPreview ?? "").slice(0, 100) : (newest.bodyPreview ?? ""),
     };
   });
   const more = byConversation.size > a.max_results || !!res["@odata.nextLink"];

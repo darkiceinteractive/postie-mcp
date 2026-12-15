@@ -1,8 +1,10 @@
+import { providerFetch } from "./provider-fetch";
 // Microsoft identity platform: scopes, the consent URL, token exchange and refresh, and who owns a mailbox (Graph /me).
 // It mirrors google.ts. The mail calls are in graph.ts and the browser flow is in microsoft-link.ts.
 // The app's client id and secret are passed in; hub.ts decides whether they come from env or from the owner's saved values.
 
 import type { Env } from "./env";
+import { FILE_SCOPES } from "./files-tools";
 import type { TokenResponse } from "./google";
 
 export const DEFAULT_LOGIN_BASE = "https://login.microsoftonline.com";
@@ -18,6 +20,11 @@ export const MS_SCOPES = {
   send: "Mail.Send",
   settingsRead: "MailboxSettings.Read",
   settingsWrite: "MailboxSettings.ReadWrite",
+  contactsRead: "Contacts.Read",
+  contactsWrite: "Contacts.ReadWrite",
+  people: "People.Read",
+  tasksRead: "Tasks.Read",
+  tasksWrite: "Tasks.ReadWrite",
 } as const;
 
 // Status "ok" needs all of these. MailboxSettings.Read lists categories (labels) and inbox rules.
@@ -55,8 +62,14 @@ export function normaliseScopes(scope: string | undefined): string[] {
 
 // A write permission includes the matching read permission, so Mail.ReadWrite satisfies a need for Mail.Read.
 const IMPLIED: Record<string, string> = {
+  "files.read": "files.readwrite",
   [MS_SCOPES.read.toLowerCase()]: MS_SCOPES.readWrite.toLowerCase(),
   [MS_SCOPES.settingsRead.toLowerCase()]: MS_SCOPES.settingsWrite.toLowerCase(),
+  // MS_CALENDAR_SCOPES in calendar-tools.ts, written out here because that module imports this one through graph.ts.
+  "calendars.read": "calendars.readwrite",
+  [FILE_SCOPES.microsoft.read.toLowerCase()]: FILE_SCOPES.microsoft.write.toLowerCase(),
+  [MS_SCOPES.contactsRead.toLowerCase()]: MS_SCOPES.contactsWrite.toLowerCase(),
+  [MS_SCOPES.tasksRead.toLowerCase()]: MS_SCOPES.tasksWrite.toLowerCase(),
 };
 
 /** True when `required` was granted, or a permission that includes it was. Compared without case. */
@@ -75,8 +88,9 @@ export function microsoftAuthUrl(env: Env, clientId: string, params: Record<stri
 
 /** Posts to the token endpoint. A refusal throws MicrosoftAuthError carrying only Microsoft's error code. */
 async function tokenRequest(env: Env, client: MicrosoftClient, form: Record<string, string>): Promise<TokenResponse> {
-  const res = await fetch(`${loginBase(env)}/${TENANT}/oauth2/v2.0/token`, {
+  const res = await providerFetch(env, `${loginBase(env)}/${TENANT}/oauth2/v2.0/token`, {
     method: "POST",
+    ...(form.grant_type === "refresh_token" ? { redirect: "manual" as const } : {}),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, ...form }),
   });
@@ -111,7 +125,7 @@ export interface MicrosoftIdentity {
  * `sub` is the Graph user id with an ms: prefix, which isMicrosoftSub uses to tell the providers apart.
  */
 export async function microsoftIdentity(env: Env, accessToken: string): Promise<MicrosoftIdentity> {
-  const res = await fetch(`${graphBase(env)}/v1.0/me?$select=id,mail,userPrincipalName`, { headers: { authorization: `Bearer ${accessToken}` } });
+  const res = await providerFetch(env, `${graphBase(env)}/v1.0/me?$select=id,mail,userPrincipalName`, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!res.ok) throw new MicrosoftAuthError(`Microsoft Graph answered ${res.status} for the signed-in user`, "no_identity");
   const me = (await res.json().catch(() => ({}))) as { id?: string; mail?: string | null; userPrincipalName?: string };
   // A guest's UPN looks like name_domain#EXT#@tenant and is no mailbox address.

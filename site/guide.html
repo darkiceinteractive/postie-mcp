@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Setup guide | Postie</title>
-<meta name="description" content="Step by step setup for Postie, with the exact values to type in the Google Cloud console.">
+<meta name="description" content="Set up Postie for Gmail and Outlook, connect an MCP client and try Zoho Mail on a separate alpha installation.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -32,7 +32,7 @@
   <div class="page-head">
     <div class="wrap">
       <h1>Setup guide</h1>
-      <p class="lede">First setup takes about half an hour, and most of it is in the Google console. Do the steps in order. Every value you need to type has a Copy button.</p>
+      <p class="lede">Allow about half an hour to set up Gmail and Outlook with the stable npm installer, 0.2.1. For Zoho Mail and the other new services, use a separate test installation of <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">0.3.0-alpha.1</a>.</p>
     </div>
   </div>
 
@@ -47,6 +47,7 @@
         <li><a href="#google">The Google console</a></li>
         <li><a href="#finish">Finish</a></li>
         <li><a href="#microsoft">Microsoft mailboxes</a></li>
+        <li><a href="#zoho">Zoho mailboxes (alpha)</a></li>
         <li><a href="#later">Check it, then update later</a></li>
       </ul>
     </nav>
@@ -67,19 +68,19 @@
 
       <section class="part" id="button">
         <h2>Or use the button, no terminal</h2>
-        <p class="lede">If you would rather not use a terminal, the Deploy to Cloudflare button does the same job. You need a GitHub account instead of Node.js.</p>
+        <p class="lede">The Deploy to Cloudflare button uses the version on GitHub, which can differ from npm. You need a GitHub account. For the stable npm release, <a href="#start">use the terminal</a>.</p>
         <ul class="ruled">
           <li>Choose <a href="https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp">Deploy to Cloudflare</a>, and sign in to Cloudflare and GitHub when asked.</li>
           <li>The form asks for one value, <code>SETUP_CODE</code>. Make up a passphrase of 12 characters or more and keep it.</li>
           <li>When the deploy finishes, open your server address. It ends in <code>.workers.dev</code>.</li>
           <li>The page shows the same Google console steps as below, with the values for your address filled in. Do them, then paste the Client ID and secret, the Google address you will sign in with, and your setup code.</li>
-          <li>Sign in, add your mailboxes and connect Claude.</li>
+          <li>Sign in, add your mailboxes and <a href="using.html#connect">connect your MCP client</a>.</li>
         </ul>
         <p class="small muted" style="margin-top:1rem">Changing <code>SETUP_CODE</code> in Cloudflare later resets setup. You would enter the Google values again and add each mailbox again.</p>
       </section>
 
       <section class="part" id="start">
-        <h2>Start the command</h2>
+        <h2>Start the command (stable 0.2.1)</h2>
         <ol class="steps">
           <li>
             <div class="body">
@@ -116,6 +117,11 @@
                 <li>Create a project. Give it a name you will recognise.</li>
                 <li>Go to APIs and Services, then Library.</li>
                 <li>Find the Gmail API and choose Enable.</li>
+                <li>For alpha services, enable only the APIs you will use. Calendar needs the Google Calendar API.</li>
+
+                <li>For Files, enable the Google Drive API.</li>
+                <li>For Contacts, enable the People API.</li>
+                <li>For Tasks, enable the Tasks API. See the <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">alpha handbook</a> for Docs, Sheets, Slides and Chat.</li>
               </ul>
             </div>
           </li>
@@ -173,7 +179,14 @@ https://www.googleapis.com/auth/userinfo.email
 https://www.googleapis.com/auth/gmail.readonly
 https://www.googleapis.com/auth/gmail.modify
 https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="button">Copy</button></li>
-                <li class="wide"><span class="k">Optional, only for the Settings tools</span><code class="v">https://www.googleapis.com/auth/gmail.settings.basic</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Optional, only for the Mail settings service</span><code class="v">https://www.googleapis.com/auth/gmail.settings.basic</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Calendar (optional alpha service)</span><pre class="v">https://www.googleapis.com/auth/calendar.readonly
+https://www.googleapis.com/auth/calendar.events</pre><button class="copy" type="button">Copy</button></li>
+
+                <li class="wide"><span class="k">Files (optional alpha service)</span><code class="v">https://www.googleapis.com/auth/drive</code><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Contacts (optional alpha service)</span><pre class="v">https://www.googleapis.com/auth/contacts
+https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy" type="button">Copy</button></li>
+                <li class="wide"><span class="k">Tasks (optional alpha service)</span><code class="v">https://www.googleapis.com/auth/tasks</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">A "verification required" notice appears. For your own use you do not need to submit for verification.</p>
             </div>
@@ -212,13 +225,13 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
             <div class="body">
               <h3>Sign in and add your first mailbox</h3>
               <p>Open your server address in a browser and sign in with your owner address. Only the owner address, or the addresses you set, can sign in. Then add an account.</p>
-              <p>Google shows "Google hasn't verified this app". That is expected for your own app:</p>
+              <p>If Google shows "Google hasn't verified this app", check the app and account before proceeding.</p>
               <ul>
-                <li>Choose Advanced, then continue.</li>
-                <li>Tick every permission.</li>
+                <li>Continue only if you recognise the app you registered.</li>
+                <li>Review the permissions for the services you selected.</li>
               </ul>
               <div class="attn">
-                <p><span class="lead">Tick every box.</span> If one is left unticked the account shows "Needs permissions". Add it again and tick them all.</p>
+                <p><span class="lead">Missing a permission?</span> If the account shows "Needs permissions", link the same mailbox again and approve the permissions needed for the selected services.</p>
               </div>
               <p>Repeat for each mailbox. You can mix personal Gmail and Google Workspace accounts. An unverified app can be used by up to 100 Google accounts.</p>
               <details>
@@ -231,13 +244,13 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
 
           <li>
             <div class="body">
-              <h3>Connect Claude</h3>
+              <h3>Connect your MCP client</h3>
               <p>The connector address is your server address with <code>/mcp</code> on the end.</p>
               <ul class="vals">
                 <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
               </ul>
-              <p class="hint">The command also prints how to connect. Steps for Claude Code, claude.ai, Claude Desktop and Codex are in <a href="using.html#connect">Using it</a>.</p>
-              <p class="hint">For other AI tools, <code>npx postie-mcp connect --url &lt;your address&gt;</code> lists each one it finds on this computer, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps to connect it. It only prints them, so nothing is run or changed until you do it.</p>
+              <p class="hint">The installer prints connection instructions. See <a href="using.html#connect">Using it</a> for the steps in a terminal or app.</p>
+              <p class="hint">Run <code>npx postie-mcp connect --url &lt;your address&gt;</code> to check for supported command-line clients and, on a Mac, apps in the Applications folder. It prints instructions for each client it finds. You choose which ones to connect.</p>
             </div>
           </li>
         </ol>
@@ -274,7 +287,12 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
               <p class="where">API permissions, Add a permission, Microsoft Graph, Delegated permissions.</p>
               <ul class="vals">
                 <li><span class="k">Permissions</span><code class="v">openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read</code><button class="copy" type="button">Copy</button></li>
-                <li><span class="k">Optional, for the Settings tools</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Mail settings service</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Calendar (optional alpha service)</span><code class="v">Calendars.Read Calendars.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+
+                <li><span class="k">Files (optional alpha service)</span><code class="v">Files.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Contacts (optional alpha service)</span><code class="v">Contacts.ReadWrite People.Read</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Tasks (optional alpha service)</span><code class="v">Tasks.ReadWrite</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
             </div>
@@ -292,11 +310,45 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
         </ol>
       </section>
 
+      <section class="part" id="zoho">
+        <h2>Add Zoho mailboxes (alpha)</h2>
+        <p class="lede">Use the opt-in 0.3.0-alpha.1 installation for Zoho Mail. Register one Zoho app and use your Google owner address to sign in to Postie.</p>
+        <ol class="steps">
+          <li>
+            <div class="body">
+              <h3>Add the client</h3>
+              <p class="where">Zoho API Console, Add Client, then Server-based Applications.</p>
+              <p>Enter any plain name, and set:</p>
+              <ul class="vals">
+                <li><span class="k">Homepage URL</span><code class="v">&lt;your address&gt;</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Authorized Redirect URIs</span><code class="v">&lt;your address&gt;/zoho/callback</code><button class="copy" type="button">Copy</button></li>
+              </ul>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Other data centres</h3>
+              <p>If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers". Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</p>
+            </div>
+          </li>
+          <li>
+            <div class="body">
+              <h3>Paste the ID and secret and add mailboxes</h3>
+              <p>Copy the Client ID and Client Secret into Add a Zoho account on your test server. Choose Add a Zoho account for each mailbox and review the requested permissions. From the alpha checkout, <code>node cli/bin.mjs zoho-steps --url &lt;your address&gt;</code> prints the steps for your server.</p>
+              <details>
+                <summary>How the tools map to Zoho</summary>
+                <p>Threads are Zoho conversations and labels are Zoho tags. Archive moves mail to the Archive folder. Star marks mail as important. The alpha can list configured senders but does not support Zoho filters. Editing a draft gives it a new ID. Sending a draft sends a copy and then removes the draft. If the outcome is unclear, check Sent before trying again. Send stays off until you switch it on.</p>
+              </details>
+            </div>
+          </li>
+        </ol>
+      </section>
+
       <section class="part" id="later">
         <h2>Check it, then update later</h2>
         <dl class="board">
-          <div><dt>Check it</dt><dd>In Claude, ask for your accounts. Results say which account each came from.</dd></div>
-          <div><dt>Update later</dt><dd>Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</dd></div>
+          <div><dt>Check it</dt><dd>Ask your client to list the linked accounts. Confirm that the short names match the accounts page.</dd></div>
+          <div><dt>Update later</dt><dd>Follow the <a href="using.html#update">update steps for your installation</a>. Keep the opt-in alpha separate from the stable Worker.</dd></div>
           <div><dt>Stuck</dt><dd>Try <a href="help.html#troubleshooting">troubleshooting</a>. The common Google problems are there: <a href="help.html#t-weekly">sign-ins stop after a week</a>, <a href="help.html#t-publish">Publish app is greyed out</a> and <a href="help.html#t-redirect">redirect_uri_mismatch</a>.</dd></div>
         </dl>
         <div class="next">

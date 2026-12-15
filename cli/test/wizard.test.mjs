@@ -17,7 +17,7 @@ test("first run: deploys, walks the Google steps, sets secrets, verifies, shows 
     "y", // run claude mcp add
     "n", // open the account page
   ]);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 0, io.transcript);
   assert.equal(r.out, "");
 
@@ -41,7 +41,7 @@ test("first run: deploys, walks the Google steps, sets secrets, verifies, shows 
 test("the wizard deploy keeps stdin for wrangler's prompts (tee mode) and still finds the URL in the captured output", async () => {
   const runner = makeRunner({ existing: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"] });
   const io = fakeIo(["y", "n", "n"]);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 0, io.transcript);
   const deploys = runner.wrangler("deploy");
   assert.equal(deploys.length, 1);
@@ -59,7 +59,7 @@ test("an error printed after the wizard took typed values does not contain them"
     return inner(cmd, o);
   };
   const io = fakeIo(["y", ...googleStepAnswers(), typed[0], typed[1], "a@example.test"]);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 1);
   for (const v of typed) assert.ok(!r.raw.includes(v) && !io.transcript.includes(v), v);
   assert.match(r.err, /put failed for \[redacted\] \(client \[redacted\]\)/);
@@ -68,7 +68,7 @@ test("an error printed after the wizard took typed values does not contain them"
 test("the wizard opens a console page only after being asked, and asks the browser opener once per yes", async () => {
   const runner = makeRunner();
   const answers = ["y", "y", "", ...Array.from({ length: 5 }, () => ["n", ""]).flat(), SECRET_ENV.GOOGLE_CLIENT_ID, SECRET, "a@example.test", "n"];
-  const r = await call([], { runner, io: fakeIo(answers) });
+  const r = await call(["--areas", "mail"], { runner, io: fakeIo(answers) });
   assert.equal(r.code, 0);
   const opens = runner.calls.filter((c) => c.cmd[0] === "open");
   assert.equal(opens.length, 1);
@@ -77,7 +77,7 @@ test("the wizard opens a console page only after being asked, and asks the brows
 
 test("declining the deploy changes nothing", async () => {
   const runner = makeRunner();
-  const r = await call([], { runner, io: fakeIo(["n"]) });
+  const r = await call(["--areas", "mail"], { runner, io: fakeIo(["n"]) });
   assert.equal(r.code, 1);
   assert.equal(runner.wrangler("deploy").length, 0);
   assert.deepEqual(runner.puts, []);
@@ -86,7 +86,7 @@ test("declining the deploy changes nothing", async () => {
 test("not logged in: offers wrangler login and carries on after it", async () => {
   const runner = makeRunner({ loggedIn: false });
   const io = fakeIo(["y", "n"]);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 1);
   const login = runner.wrangler("login");
   assert.equal(login.length, 1);
@@ -96,7 +96,7 @@ test("not logged in: offers wrangler login and carries on after it", async () =>
 
 test("not logged in and login declined stops without deploying", async () => {
   const runner = makeRunner({ loggedIn: false });
-  const r = await call([], { runner, io: fakeIo(["n"]) });
+  const r = await call(["--areas", "mail"], { runner, io: fakeIo(["n"]) });
   assert.equal(r.code, 1);
   assert.equal(runner.wrangler("login").length, 0);
   assert.equal(runner.wrangler("deploy").length, 0);
@@ -105,7 +105,7 @@ test("not logged in and login declined stops without deploying", async () => {
 test("rerun on an existing deployment: Enter keeps secrets, TOKEN_KEY is never touched", async () => {
   const runner = makeRunner({ existing: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"] });
   const io = fakeIo(["y", "n", "n"]); // deploy, do not change Google values, do not open the account page
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 0, io.transcript);
   assert.deepEqual(runner.puts, []);
   assert.equal(runner.wrangler("deploy").length, 1);
@@ -116,7 +116,7 @@ test("rerun where only the secret is replaced: Enter keeps the others, TOKEN_KEY
   const runner = makeRunner({ existing: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"] });
   const answers = ["y", "y", ...googleStepAnswers(), "", "new-secret-9999", "", "n"];
   const io = fakeIo(answers);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 0, io.transcript);
   assert.deepEqual(runner.puts.map((c) => c.cmd[3]), ["GOOGLE_CLIENT_SECRET"]);
   assert.ok(!io.transcript.includes("new-secret-9999"));
@@ -126,7 +126,7 @@ test("invalid answers are re-asked without echoing them", async () => {
   const runner = makeRunner();
   const answers = ["y", ...googleStepAnswers(), SECRET_ENV.GOOGLE_CLIENT_ID, "bad secret", SECRET, "not-an-email", "a@example.test", "n"];
   const io = fakeIo(answers);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 0, io.transcript);
   assert.ok(!io.transcript.includes("bad secret"));
   assert.ok(!io.transcript.includes("not-an-email"));
@@ -137,7 +137,7 @@ test("a failing verification stops the wizard and points at doctor", async () =>
   const runner = makeRunner();
   const answers = ["y", ...googleStepAnswers(), SECRET_ENV.GOOGLE_CLIENT_ID, SECRET, "a@example.test"];
   const io = fakeIo(answers);
-  const r = await call([], { runner, io, fetch: fakeFetch(WORKER_URL, "bad_mcp") });
+  const r = await call(["--areas", "mail"], { runner, io, fetch: fakeFetch(WORKER_URL, "bad_mcp") });
   assert.equal(r.code, 1);
   assert.match(io.transcript, /doctor --url/);
   assert.ok(!io.transcript.includes("Setup complete"));
@@ -160,9 +160,9 @@ test("the browser command is built per platform, with no shell on Windows", () =
 test("a bare Enter does not deploy", async () => {
   const runner = makeRunner();
   const io = fakeIo([""]);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 1);
-  assert.match(io.prompts[0], /Deploy now\? \[y\/N\]/);
+  assert.ok(io.prompts[0].includes("Deploy to gmail-accounts?"));
   assert.equal(runner.wrangler("deploy").length, 0);
   assert.deepEqual(io.events, []);
 });
@@ -171,7 +171,7 @@ test("a bare Enter does not run claude mcp add, but does open a browser page", a
   const runner = makeRunner({ hasClaude: true });
   const answers = ["y", "", "", ...Array.from({ length: 5 }, () => ["n", ""]).flat(), SECRET_ENV.GOOGLE_CLIENT_ID, SECRET, "a@example.test", "", ""];
   const io = fakeIo(answers);
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 0, io.transcript);
   assert.ok(io.prompts.some((p) => /Run that command now\? \[y\/N\]/.test(p)));
   assert.ok(!runner.calls.some((c) => c.cmd[0] === "claude" && c.cmd[1] === "mcp"));
@@ -186,7 +186,7 @@ test("the terminal is handed over around wrangler login and the tee'd deploy, an
     if (cmd[1] === "login" || cmd[1] === "deploy") io.events.push(`run:${cmd[1]}:${o.mode}`);
     return inner(cmd, o);
   };
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 1);
   assert.deepEqual(io.events.slice(0, 6), ["suspend", "run:login:inherit", "resume", "suspend", "run:deploy:tee", "resume"]);
 });
@@ -200,7 +200,7 @@ test("the terminal is taken back even when the child throws", async () => {
     }
     return makeRunner()(cmd);
   };
-  const r = await call([], { runner, io });
+  const r = await call(["--areas", "mail"], { runner, io });
   assert.equal(r.code, 1);
   assert.match(r.err, /spawn failed/);
   assert.deepEqual(io.events, ["suspend", "run:deploy", "resume"]);

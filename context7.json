@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Postie MCP",
+  "description": "Self-hosted connectors for Google, Microsoft and Zoho. Start with setup, check account permissions, then choose an area and a tool.",
+  "folders": ["docs"],
+  "excludeFolders": ["docs/design", "docs/images"],
+  "excludeFiles": ["hosted-plan.md", "release.md", "research-preview.md", "demo.md", "architecture.md"],
+  "rules": [
+    "Check the installed Postie version and selected areas before recommending a tool.",
+    "Distinguish provider support from an account's saved grants and switches. Use postie_status on the smart or combined connector when available.",
+    "Use a named account for changes. Create a draft and obtain approval before calling send_draft."
+  ]
+}
