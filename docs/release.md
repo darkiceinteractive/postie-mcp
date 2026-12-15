@@ -64,7 +64,9 @@ Set up the following controls before the first release with this workflow.
 2. Limit the GitHub environment `npm` to `v*` tags. Set the owner as the only required reviewer. Allow the owner to review their own release and disable administrator bypass. See [environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
 3. Keep one npm maintainer with two-factor authentication. Limit the [trusted publisher](https://docs.npmjs.com/trusted-publishers/) to this repository, `release.yml` and environment `npm`. Allow staging alone. Disable direct publication, dist-tag changes and token publishing, and check for other publishers or maintainers.
 
-For each release, update the package and lockfile together. The Worker and installer use the package version. Review any corresponding plugin changes. Run the full checks and merge the reviewed commit to main. Only publish a GitHub release when ready for it to become public there.
+For each release, update the package and lockfile together. The Worker and installer use the package version. Review any corresponding plugin changes and run the full checks. Stable releases require a reviewed commit on main.
+
+For `0.3.0-alpha.1` only, leave main untouched. After the checks pass, set the repository variable `POSTIE_ALPHA_1_SHA` to the full tested commit at the tip of `release/0.3.0-alpha.1`. Target that exact commit when creating the GitHub prerelease. The tagged commit, event, branch tip and approved commit must agree during verification and again after environment approval. A different alpha version needs separate review. Only publish a GitHub release when ready for it to become public there.
 
 | Intent | Package version | GitHub release | npm after approval |
 | --- | --- | --- | --- |
@@ -73,6 +75,6 @@ For each release, update the package and lockfile together. The Worker and insta
 
 The tag must match the package version and release type. A mismatch or unsupported suffix fails before staging. After npm approval, testers can check the exact build with `npx postie-mcp@0.3.0-alpha.1 --version` or follow the testing channel with `npx postie-mcp@alpha --version`. Check both registry tags after approval. To promote, build and test a new stable version, then follow the owner review again. Never point `latest` at an alpha.
 
-The [workflow](../.github/workflows/release.yml) checks the actor, re-run initiator, tag, main history and package identity. The validation job has no publishing credentials. Review its result and approve the protected environment. A separate job repacks the same commit with lifecycle scripts disabled and compares its SHA-512 digest with the tested package before staging. No npm token is stored in the repository.
+The [workflow](../.github/workflows/release.yml) checks the actor, re-run initiator, tag, release source and package identity. The validation job has no publishing credentials. Review its result and approve the protected environment. A separate job repacks the same commit with lifecycle scripts disabled and compares its SHA-512 digest with the tested package before staging. No npm token is stored in the repository.
 
 Review the staged package, version, source and integrity on npm. Only [approving the stage with two-factor authentication](https://docs.npmjs.com/staged-publishing/) makes this version public on npm. Reject a mismatch. Before retrying a failed job check for an existing stage or published version. After approval, verify the registry version and compare its integrity with the tested digest. Updating an individual Worker remains a separate operation.

@@ -9,3 +9,20 @@ export function releaseChannel(pkg, tag, prerelease) {
   if (match && !match[1] && prerelease === "false") return "stable";
   throw new Error("Expected a stable release or a numbered alpha marked as a GitHub prerelease");
 }
+
+export function verifiedChannel(pkg, env, git) {
+  const channel = releaseChannel(pkg, env.TAG, env.PRERELEASE);
+  const commit = ref => git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}");
+  const head = commit("HEAD");
+  if (!/^[0-9a-f]{40}$/.test(head) || env.GITHUB_SHA !== head ||
+      env.GITHUB_REF !== "refs/tags/" + env.TAG || commit(env.GITHUB_REF) !== head) {
+    throw new Error("The checked-out commit, release event and tag must agree");
+  }
+  if (channel === "stable") {
+    git("merge-base", "--is-ancestor", head, "refs/remotes/origin/main");
+  } else if (env.TAG !== "v0.3.0-alpha.1" || env.POSTIE_ALPHA_1_SHA !== head ||
+             commit("refs/remotes/origin/release/0.3.0-alpha.1") !== head) {
+    throw new Error("The alpha must match the approved commit and the release branch tip");
+  }
+  return channel;
+}
