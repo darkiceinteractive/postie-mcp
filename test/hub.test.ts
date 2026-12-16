@@ -530,7 +530,7 @@ describe("tool behaviour", () => {
     const l = await call("list_accounts", {});
     expect(l.json.accounts[0]).toMatchObject({ alias: "a", email: "a@example.test", isDefault: true, status: "ok" });
     expect(JSON.stringify(l.json)).not.toMatch(/rt-a|refresh/);
-    expect((await call("add_account", {})).json.url).toBe(`${BASE}/`);
+    expect((await call("add_account", {})).json.url).toBe(`${BASE}/?add`);
   });
 
   it("stores the refresh token encrypted, never in clear", async () => {

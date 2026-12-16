@@ -60,7 +60,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 1. Go back to your server address. Paste the Client ID and secret, the Google address you will sign in with (the owner address), and your setup code.
 2. Sign in with the owner address.
-3. Choose **Add a Google account** and sign in to the mailbox. Google shows "Google hasn't verified this app", which is expected as it is your own app. Choose Advanced, then continue, and tick every permission.
+3. Choose **Add an account**, then **Google**, pick what Postie may use, and sign in to the mailbox. Google shows "Google hasn't verified this app", which is expected as it is your own app. Choose Advanced, then continue, and tick every permission.
 4. Give the mailbox a short name, such as `personal` or `work`. Use this name to select the mailbox in your client.
 5. Repeat for each Gmail or Google Workspace mailbox.
 
@@ -136,7 +136,7 @@ The read tools accept the read-only permission or the read and write one, but Po
 
 The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. Read-only task permissions (`tasks.readonly`, `Tasks.Read`) are enough for listing and reading tasks, but not for changes. You can give a service in two ways:
 
-- Tick it under **Add a Google account** or **Add a Microsoft account** before you sign in. For Zoho, link the account first so Postie can check which services are available in that data centre.
+- Tick it on the **Access** step of **Add an account** before you sign in. For Zoho, link the account first so Postie can check which services are available in that data centre.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
 
 If you sign in with a different mailbox than the one you pressed Allow on, nothing is saved and the page says so.
@@ -152,7 +152,7 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
 3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, `Contacts.ReadWrite People.Read` for Contacts, and `Tasks.ReadWrite` for Tasks.
-4. On your accounts page, paste the client ID and secret value under **Add a Microsoft account**, then add each mailbox.
+4. On your accounts page, choose **Add an account**, then **Microsoft**. The steps walk through the app setup above and end with a form for the client ID and secret value. Then add each mailbox the same way.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
 
@@ -164,8 +164,8 @@ Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same conn
    - Homepage URL: `<your address>`
    - Authorized Redirect URIs: `<your address>/zoho/callback`
 2. Copy the Client ID and Client Secret from the client's Client Secret tab.
-3. If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers".
-4. On your accounts page, paste the client ID and secret under **Add a Zoho account**, then add each mailbox and approve the permissions.
+3. Open the client's Settings tab, tick "use the same OAuth credentials for all data centers", and turn on the US data centre (zoho.com) plus any region where your mailboxes live. Sign-in always starts at zoho.com.
+4. On your accounts page, choose **Add an account**, then **Zoho**. The steps end with a form for the client ID and secret. Then add each mailbox the same way and approve the permissions.
 
 Without Mail, linking asks for `ZohoMail.accounts.READ` and `ZohoMail.folders.READ`. With Mail, Postie also asks for `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported regions are the US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.
 

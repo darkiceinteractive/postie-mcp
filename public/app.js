@@ -27,6 +27,10 @@ const rowMsgs = new Map(); // inline message per account
 let seq = 0;
 // True once a view has been drawn. After that a failed load shows a notice instead of replacing the page.
 let rendered = false;
+// The add-account wizard: null when closed, else { step, provider, setupIndex, picked }. Kept in memory only, so a reload starts clean.
+let wizard = null;
+// The last signed-in data, so the wizard can move between steps without a request.
+let lastView = null;
 
 // ---- Wording ----
 const STATUS_TEXT = { ok: "Working", needs_scopes: "Needs permissions", reauth_needed: "Sign in again" };
@@ -236,49 +240,13 @@ function setupChecklist(setup, hasAccounts, withHeading = true) {
     el("li", {}, el("div", {}, "Set the consent screen to External and publish it (In production), so sign-ins do not expire after 7 days.")),
     el("li", {}, el("div", {}, "Add this connector address in your client.", copyField(setup.mcpUrl, "Connector address"))),
   );
-  if (!hasAccounts) steps.push(el("li", {}, el("div", {}, "Add your first mail account below.")));
+  if (!hasAccounts) steps.push(el("li", {}, el("div", {}, "Choose Add an account to link your first mailbox.")));
   const list = el("ol", { class: "steps" }, steps);
   if (!withHeading) return el("section", { class: "checklist", "aria-label": "Setup steps" }, list);
   return el("section", { class: "checklist", "aria-labelledby": "setup-h" }, el("h2", { id: "setup-h" }, "Finish setting up"), list);
 }
 
-// ---- Adding accounts: optional services ----
-// One tick box per service the server lists. Ticks only change the link: it gains ?services=<id>,<id> so sign-in also asks for those permissions.
-function servicePicker(prefix, start, link, services) {
-  if (!services.length) return [];
-  const picked = new Set();
-  const boxes = services.map((s) => {
-    const id = `want-${prefix}-${s.id}`;
-    const box = el("input", { type: "checkbox", id });
-    box.addEventListener("change", () => {
-      if (box.checked) picked.add(s.id);
-      else picked.delete(s.id);
-      const ids = services.filter((x) => picked.has(x.id)).map((x) => encodeURIComponent(x.id));
-      link.setAttribute("href", ids.length ? `${start}?services=${ids.join(",")}` : start);
-    });
-    return el("label", { class: "opt", for: id }, box, el("span", {}, `Also allow ${s.label}`, el("small", {}, s.description)));
-  });
-  return [boxes, el("p", { class: "warn-note" }, "Anything left unticked can be allowed later from the account's Permissions.")];
-}
-
-// ---- Adding accounts: Google ----
-function addSection(count, services) {
-  const link = el("a", { class: "button", href: "/google/start" }, brand("google"), count ? "Add a Google account" : "Add an account");
-  return el(
-    "section",
-    { class: "section", "aria-labelledby": "add-h" },
-    el("div", {}, el("h2", { id: "add-h" }, "Add a Google account"), el("p", { class: "aside" }, "Personal Gmail and Google Workspace accounts both work.")),
-    el(
-      "div",
-      { class: "add-form" },
-      link,
-      servicePicker("google", "/google/start", link, services),
-      el("p", { class: "warn-note" }, "Google will warn that the app is unverified: choose Advanced, then continue."),
-    ),
-  );
-}
-
-// ---- Adding accounts: Microsoft and Zoho ----
+// ---- Provider apps: Microsoft and Zoho ----
 // Each provider needs an app the owner registers once. Both save through the same form shape: POST <endpoint> { clientId, clientSecret }.
 // Error codes from the endpoint are mapped to [field, text]. A null field means a message for the whole form.
 const MS_APP = {
@@ -310,7 +278,8 @@ const ZOHO_APP = {
   ],
 };
 
-function clientForm(app, replacing) {
+// onSaved, when given, runs after a good save in place of the page reload and notice (the wizard moves on instead).
+function clientForm(app, replacing, onSaved) {
   const fields = app.fields;
   const inputs = {};
   const errors = {};
@@ -350,6 +319,7 @@ function clientForm(app, replacing) {
     submit.disabled = true;
     try {
       await call("POST", app.endpoint, body);
+      if (onSaved) return await onSaved();
       await load();
       say(`${app.name} app saved. You can now add ${app.name} accounts.`);
     } catch (err) {
@@ -372,120 +342,79 @@ function clientForm(app, replacing) {
   return form;
 }
 
-function microsoftSteps(ms) {
-  return el(
-    "ol",
-    { class: "steps" },
-    setupStep(
+// Each step is [title, ...content]. The wizard shows one at a time; the Provider apps card lists them all.
+function microsoftStepDefs(ms) {
+  return [
+    [
       "Sign in to the Microsoft Entra admin center, open Entra ID, then App registrations, and choose New registration.",
       copyField("https://entra.microsoft.com", "Entra admin center"),
       stepNote("You need a Microsoft Entra tenant. Any work account has one, and a free Azure account creates one for a personal Microsoft account."),
-    ),
-    setupStep(
+    ],
+    [
       "Enter any plain name. Under Supported account types choose Accounts in any organizational directory and personal Microsoft accounts. Under Redirect URI pick Web and paste this address, then Register.",
       copyField(ms.redirectUri, "Redirect URI"),
-    ),
-    setupStep("Copy the Application (client) ID from the Overview page into the form below."),
-    setupStep(
-      "Open Certificates and secrets, choose New client secret, and copy its Value into the form below.",
-      stepNote("Microsoft shows the value only once, and secrets expire (24 months at most). Come back here with a new one before it does."),
-    ),
-    setupStep(
+    ],
+    ["On the app's Overview page, find the Application (client) ID. You will paste it at the end."],
+    [
+      "Open Certificates and secrets, choose New client secret, and copy its Value. You will paste it at the end.",
+      stepNote("Microsoft shows the value only once, and secrets expire (24 months at most). Come back to Provider apps with a new one before it does."),
+    ],
+    [
       "Open API permissions, choose Add a permission, Microsoft Graph, Delegated permissions, and add these.",
       copyField(ms.scopes.required.join(" "), "Permissions"),
       ...ms.scopes.optional.map((scope) => copyField(scope, "Optional permission for services")),
       stepNote("Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first."),
-    ),
-  );
+    ],
+  ];
 }
 
-function microsoftSection(ms, services) {
-  if (!ms) return "";
-  const head = el("div", {}, el("h2", { id: "ms-h" }, "Add a Microsoft account"), el("p", { class: "aside" }, "Outlook.com, Hotmail, and Microsoft 365 work or school mailboxes."));
-  if (!ms.configured) {
-    return el(
-      "section",
-      { class: "section", "aria-labelledby": "ms-h" },
-      head,
-      el("div", {}, el("p", { class: "lede" }, "First register an app in Microsoft Entra, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Microsoft Entra steps" }, microsoftSteps(ms)), clientForm(MS_APP, false)),
-    );
-  }
-  const link = el("a", { class: "button", href: "/microsoft/start" }, brand("microsoft"), "Add a Microsoft account");
-  const change = ms.fromEnv
-    ? el("p", { class: "aside muted" }, "The Microsoft app is set by server secrets.")
-    : el(
-        "details",
-        { class: "ms-change" },
-        el("summary", {}, "Change the Microsoft app or its secret"),
-        stepNote("A new secret for the same app keeps every Microsoft account working. A different client ID does not: each Microsoft account must then be added again."),
-        microsoftSteps(ms),
-        clientForm(MS_APP, true),
-      );
-  return el(
-    "section",
-    { class: "section", "aria-labelledby": "ms-h" },
-    head,
-    el(
-      "div",
-      { class: "add-form" },
-      link,
-      servicePicker("microsoft", "/microsoft/start", link, services),
-      change,
-    ),
-  );
-}
-
-// ---- Adding accounts: Zoho ----
 // state.zoho.scopes may be a list or { required, optional }.
 const zohoScopes = (z) => (Array.isArray(z.scopes) ? z.scopes : z.scopes?.required || []);
 
-function zohoSteps(z) {
-  return el(
-    "ol",
-    { class: "steps" },
-    setupStep(
+function zohoStepDefs(z) {
+  return [
+    [
       "Sign in to the Zoho API Console with the Zoho account that will own the app, and choose Add Client.",
       copyField("https://api-console.zoho.com", "API Console"),
       stepNote("Zoho keeps each region separate. If your mail is in another region, use that region's console instead, for example api-console.zoho.eu or api-console.zoho.com.au."),
-    ),
-    setupStep("Choose Server-based Applications, then enter any plain client name."),
-    setupStep(
+    ],
+    ["Choose Server-based Applications, then enter any plain client name, for example Postie."],
+    [
       "Paste this address as the Homepage URL, and this one as the Authorized Redirect URI, then create the client.",
       copyField(location.origin, "Homepage URL"),
       copyField(z.redirectUri, "Authorized Redirect URI"),
-    ),
-    setupStep("Open the client's Client Secret tab and copy the Client ID and Client secret into the form below."),
-    setupStep(
-      "To use mailboxes in other Zoho regions, open the client's Settings tab, turn on those data centres, and tick Use the same OAuth credentials for all data centers.",
-      stepNote("Without this, only mailboxes in the region where you made the client can be linked."),
-    ),
-    setupStep("This server asks for these permissions when you add an account. There is nothing to enter for them in Zoho.", copyField(zohoScopes(z).join(" "), "Permissions")),
-  );
+    ],
+    ["Open the client's Client Secret tab. Its Client ID and Client secret are pasted at the end."],
+    [
+      "Open the client's Settings tab and tick Use the same OAuth credentials for all data centers. Turn on the US data centre (zoho.com) and any region where your mailboxes live.",
+      stepNote("Sign-in always starts at zoho.com, which then sends you to your own region."),
+    ],
+    ["This server asks for these permissions when you add an account. There is nothing to enter for them in Zoho.", copyField(zohoScopes(z).join(" "), "Permissions")],
+  ];
 }
 
-function zohoSection(z, services, hasMail) {
-  if (!z) return "";
-  const head = el("div", {}, el("h2", { id: "zoho-h" }, "Add a Zoho account"), el("p", { class: "aside" }, "Zoho accounts, personal or for an organisation."), services.length ? el("p", { class: "aside" }, `${hasMail ? "Mail is installed. " : "Mail is not installed on this server. "}After linking, choose Areas on the account and select Allow for ${services.map((s) => s.label).join(" or ")} where available for that account's region. Each area lists the tools available to that account.`) : "");
-  if (!z.configured) {
-    return el(
-      "section",
-      { class: "section", "aria-labelledby": "zoho-h" },
-      head,
-      el("div", {}, el("p", { class: "lede" }, "First register a client in the Zoho API Console, once. This takes about 10 minutes."), el("section", { class: "checklist", "aria-label": "Zoho API Console steps" }, zohoSteps(z)), clientForm(ZOHO_APP, false)),
-    );
+const stepList = (defs) => el("ol", { class: "steps" }, defs.map((d) => setupStep(...d)));
+
+// Change details for a provider app that is already saved, or a note when it is set by server secrets or not set up yet.
+function providerAppsSection(state) {
+  const rows = [];
+  for (const [info, form, name, word, defs] of [
+    [state.microsoft, MS_APP, "Microsoft", "app", microsoftStepDefs],
+    [state.zoho, ZOHO_APP, "Zoho", "client", zohoStepDefs],
+  ]) {
+    if (!info) continue;
+    rows.push(el("h3", {}, el("span", { class: "provider-tag" }, brand(name.toLowerCase()), name)));
+    if (info.fromEnv) rows.push(el("p", { class: "aside" }, `The ${name} ${word} is set by server secrets.`));
+    else if (!info.configured) rows.push(el("p", { class: "aside" }, `Not set up yet. Choose Add an account, then ${name}, and the wizard walks you through it.`));
+    else
+      rows.push(el("details", { class: "ms-change" },
+        el("summary", {}, `Change the ${name} ${word} or its secret`),
+        stepNote(`A new secret for the same ${word} keeps every ${name} account working. A different client ID does not: each ${name} account must then be added again.`),
+        stepList(defs(info)),
+        clientForm(form, true)));
   }
-  const link = el("a", { class: "button", href: "/zoho/start" }, brand("zoho"), "Add a Zoho account");
-  const change = z.fromEnv
-    ? el("p", { class: "aside muted" }, "The Zoho client is set by server secrets.")
-    : el(
-        "details",
-        { class: "ms-change" },
-        el("summary", {}, "Change the Zoho client or its secret"),
-        stepNote("A new secret for the same client keeps every Zoho account working. A different client ID does not: each Zoho account must then be added again."),
-        zohoSteps(z),
-        clientForm(ZOHO_APP, true),
-      );
-  return el("section", { class: "section", "aria-labelledby": "zoho-h" }, head, el("div", { class: "add-form" }, link, change));
+  if (!rows.length) return null;
+  return el("section", { class: "section", "aria-labelledby": "apps-h" }, el("h2", { id: "apps-h" }, "Provider apps"), el("p", { class: "aside" }, "Microsoft and Zoho need an app you register once. Google uses the client set up with this server."), rows);
 }
 
 // ---- Connecting a client ----
@@ -959,7 +888,7 @@ function accountsPanel(state, cols) {
   const intro = el("p", { class: "lede" });
   function draw() {
     view.textContent = showAllSwitches ? "View by account" : "Show all switches";
-    intro.textContent = !state.accounts.length ? "" : showAllSwitches ? "Compare switches across accounts. Amber marks sensitive actions." :
+    if (state.accounts.length) intro.textContent = showAllSwitches ? "Compare switches across accounts. Amber marks sensitive actions." :
       "Choose Areas on an account to manage permissions, switches and individual tools.";
     content.replaceChildren(el("div", { class: "board-wrap" }, board(state, showAllSwitches ? cols : [])));
     if (showAllSwitches) content.append(legend(cols));
@@ -969,8 +898,10 @@ function accountsPanel(state, cols) {
     try { sessionStorage.setItem("postie-show-all", String(showAllSwitches)); } catch {}
     draw();
   });
+  const add = state.demo ? null : el("button", { type: "button", class: "add-account", "data-fk": "add-account", onclick: () => openWizard() }, el("span", { "aria-hidden": "true" }, "+"), "Add an account");
+  if (!state.accounts.length) intro.textContent = state.demo ? "" : "Add a Google, Microsoft or Zoho account to get started. It takes a minute once the provider is set up.";
   section.append(el("div", { class: "panel-head" }, el("div", { class: "account-heading" },
-    el("h2", { id: "board-h" }, "Linked accounts"), state.accounts.length ? view : null), intro), content);
+    el("h2", { id: "board-h" }, "Linked accounts"), el("div", { class: "account-tools" }, state.accounts.length ? view : null, add)), intro), content);
   draw();
   return section;
 }
@@ -1090,7 +1021,7 @@ function board(state, cols) {
   ];
   const thead = role("rowgroup", el("thead", {}, role("row", el("tr", {}, heads))));
   const bodies = state.accounts.map((a, i) => berthBody(state, a, i, cols));
-  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Add a Google, Microsoft or Zoho account on this page and it will appear here.")))));
+  const empty = el("tbody", { class: "none" }, role("row", el("tr", {}, role("cell", el("td", { colspan: cols.length + 3, class: "empty-row" }, "No accounts yet. Choose Add an account and it will appear here.")))));
   return role("table", el("table", { class: "board" }, el("caption", {}, "Linked accounts and what the assistant may do with each"), thead, state.accounts.length ? bodies : role("rowgroup", empty)));
 }
 
@@ -1103,18 +1034,28 @@ function legend(cols) {
   );
 }
 
+// The services an account of this provider can be asked for when it is added.
+function servicesFor(state, provider) {
+  return state.services.filter((service) => {
+    const area = state.areas.find((entry) => entry.id === service.id);
+    return (!service.providers || service.providers.includes(provider)) && (!area || area.providers.includes(provider));
+  }).map((service) => ({ ...service, description: serviceDescription(service, provider) }));
+}
+
 // Every group except `accounts` gets a switch column. While secrets are missing the setup checklist comes first; once all is set but no account is linked it comes last.
-// The Microsoft and Zoho sections sit under the board until their app is set up, then move to the side column.
+// The board runs the full width. Adding an account is the wizard (renderWizard), which replaces the board while it is open.
 function renderSignedIn(setup, state) {
   setLayout("app");
-  titleEl.textContent = "Accounts";
-  const n = state.accounts.length;
-  const attention = state.accounts.filter((a) => a.status !== "ok").length;
-  tally.replaceChildren(n ? `${n} linked` : "None linked yet", attention ? ", " : "", attention ? el("span", { class: "attn" }, `${attention} need${attention === 1 ? "s" : ""} attention`) : "");
+  lastView = { setup, state };
   who.replaceChildren(
     el("span", { class: "data" }, state.owner),
     state.demo ? el("span", { class: "default-tag" }, "Local demo") : el("button", { class: "quiet", type: "button", onclick: () => fetch("/logout", { method: "POST" }).then(() => load()).catch(showLoadError) }, "Sign out"),
   );
+  if (wizard && !state.demo) return renderWizard(state);
+  titleEl.textContent = "Accounts";
+  const n = state.accounts.length;
+  const attention = state.accounts.filter((a) => a.status !== "ok").length;
+  tally.replaceChildren(n ? `${n} linked` : "None linked yet", attention ? ", " : "", attention ? el("span", { class: "attn" }, `${attention} need${attention === 1 ? "s" : ""} attention`) : "");
   const groups = state.areas.flatMap((area) => area.groups);
   // Account lookup remains available even when the area that owns its group is absent.
   const lookup = state.tools.find(t => t.name === "list_accounts");
@@ -1122,30 +1063,200 @@ function renderSignedIn(setup, state) {
   const lookupGroup = read && { ...read, description: "Turn on Read and select list_accounts to include this account in lookup, status and person searches." };
   if (lookupGroup) groups.unshift(lookupGroup);
   const cols = groups.filter((g) => !g.hidden);
-  const servicesFor = (provider) => state.services.filter((service) => {
-    const area = state.areas.find((entry) => entry.id === service.id);
-    return (!service.providers || service.providers.includes(provider)) && (!area || area.providers.includes(provider));
-  }).map((service) => ({ ...service, description: serviceDescription(service, provider) }));
   const parts = [];
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
-  const msReady = !!state.microsoft?.configured;
-  const zohoReady = !!state.zoho?.configured;
-  const mainCol = el(
-    "div",
-    { class: "dash-main" },
-    accountsPanel({ ...state, groups, lookupGroup }, cols),
-    state.demo || msReady ? null : microsoftSection(state.microsoft, servicesFor("microsoft")),
-    state.demo || zohoReady ? null : zohoSection(state.zoho, servicesFor("zoho"), state.areas.some((area) => area.id === "mail")),
-  );
-  const side = el("div", { class: "dash-side" },
-    state.demo ? el("section", { class: "section" }, el("h2", {}, "Local demo"), el("p", {}, "Both accounts use sample data. Account sign-in and webhooks are disabled.")) :
-      [addSection(n, servicesFor("google")), msReady ? microsoftSection(state.microsoft, servicesFor("microsoft")) : null, zohoReady ? zohoSection(state.zoho, servicesFor("zoho"), state.areas.some((area) => area.id === "mail")) : null],
-    installedAreasSection(state.areas),
+  const cards = el("div", { class: "dash-cards" },
     connectSection(state.mcpUrl, state.areas),
+    state.demo ? el("section", { class: "section" }, el("h2", {}, "Local demo"), el("p", {}, "Both accounts use sample data. Account sign-in and webhooks are disabled.")) : null,
+    installedAreasSection(state.areas),
+    state.demo ? null : providerAppsSection(state),
   );
-  parts.push(el("div", { class: "dash" }, mainCol, side));
+  parts.push(el("div", { class: "dash" }, accountsPanel({ ...state, groups, lookupGroup }, cols), cards));
   if (!state.demo && !setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
   app.replaceChildren(...parts);
+}
+
+// ---- The add-account wizard ----
+// Steps: account type, then the provider's one-time app setup when it is not saved yet, then the access to ask for, then sign in.
+// It only builds the same /<provider>/start?services= link the account page always used; the server still decides what is allowed.
+const PROVIDER_BLURB = {
+  google: "Gmail and Google Workspace accounts.",
+  microsoft: "Outlook.com, Hotmail and Microsoft 365 work or school accounts.",
+  zoho: "Zoho Mail and Zoho Workplace accounts, personal or for an organisation.",
+};
+const SIGNIN_TIPS = {
+  google: [
+    "Sign in with the Google account you want to add. It does not have to be the owner account.",
+    "Google warns that the app is unverified, because it is your own app. Choose Advanced, then continue.",
+    "Tick every box on Google's permission screen, or some tools will not work.",
+  ],
+  microsoft: [
+    "Sign in with the Microsoft account you want to add.",
+    "Choose Accept on Microsoft's permission screen.",
+    "A work or school organisation may need its administrator to approve the app first.",
+  ],
+  zoho: [
+    "Sign in with the Zoho account you want to add. Zoho signs you in at zoho.com, then sends you to your own region.",
+    "Choose Accept on Zoho's permission screen.",
+    "Zoho offers only what your plan and region include, so some areas may show as unavailable afterwards.",
+  ],
+};
+
+const providersOn = (state) => ["google", ...(state.microsoft ? ["microsoft"] : []), ...(state.zoho ? ["zoho"] : [])];
+const needsSetup = (state, p) => (p === "microsoft" ? !state.microsoft?.configured : p === "zoho" ? !state.zoho?.configured : false);
+
+function openWizard(provider) {
+  wizard = { step: "provider", provider: null, setupIndex: 0, picked: [] };
+  if (provider) wizard = { ...wizard, provider, step: "access" };
+  say("");
+  wizardGo({});
+}
+
+function closeWizard() {
+  wizard = null;
+  if (lastView) renderSignedIn(lastView.setup, lastView.state);
+  document.querySelector('[data-fk="add-account"]')?.focus();
+}
+
+// Moves the wizard and redraws it from the last loaded state, then puts focus on the new step's heading.
+function wizardGo(patch) {
+  if (!wizard) return;
+  wizard = { ...wizard, ...patch };
+  if (!lastView) return;
+  renderSignedIn(lastView.setup, lastView.state);
+  scrollTo({ top: 0 });
+  document.getElementById("wiz-h")?.focus({ preventScroll: true });
+}
+
+const wizHeading = (text) => el("h2", { id: "wiz-h", tabindex: "-1" }, text);
+const wizNav = (...kids) => el("div", { class: "wiz-nav" }, kids);
+const backButton = (onclick) => el("button", { class: "secondary", type: "button", "data-fk": "wiz-back", onclick }, "Back");
+
+function renderWizard(state) {
+  const available = providersOn(state);
+  if (wizard.provider && !available.includes(wizard.provider)) wizard = { ...wizard, provider: null, step: "provider" };
+  const p = wizard.provider;
+  // Keep the step honest about the provider app: skip setup once it is saved, and go back to it if it is not.
+  if (p && wizard.step === "setup" && !needsSetup(state, p)) wizard = { ...wizard, step: "access" };
+  if (p && (wizard.step === "access" || wizard.step === "signin") && needsSetup(state, p)) wizard = { ...wizard, step: "setup", setupIndex: 0 };
+  titleEl.textContent = "Add an account";
+  tally.textContent = "";
+  const labels = [["provider", "Account type"], ...(p && (needsSetup(state, p) || wizard.step === "setup") ? [["setup", "One-time setup"]] : []), ["access", "Access"], ["signin", "Sign in"]];
+  const current = labels.findIndex(([id]) => id === wizard.step);
+  const progress = el("ol", { class: "wiz-steps", "aria-label": "Progress" }, labels.map(([, label], i) =>
+    el("li", { class: i < current ? "done" : i === current ? "current" : "", "aria-current": i === current ? "step" : null },
+      el("span", { class: "wiz-num", "aria-hidden": "true" }, i < current ? "✓" : String(i + 1)), label, i < current ? vh(" (done)") : "")));
+  const cancel = el("button", { class: "quiet", type: "button", "data-fk": "wiz-cancel", onclick: closeWizard }, "Cancel");
+  const body = wizard.step === "setup" ? wizSetup(state) : wizard.step === "access" ? wizAccess(state) : wizard.step === "signin" ? wizSignin(state) : wizProvider(state, available);
+  app.replaceChildren(el("section", { class: "wizard", "aria-labelledby": "wiz-h" }, el("div", { class: "wiz-top" }, progress, cancel), el("div", { class: "wiz-body" }, body)));
+}
+
+function wizProvider(state, available) {
+  const card = (p) => {
+    const ready = !needsSetup(state, p);
+    return el("button", { class: "choice", type: "button", "data-fk": `wiz-p:${p}`, onclick: () => wizardGo({ provider: p, step: ready ? "access" : "setup", setupIndex: 0, picked: [] }) },
+      el("span", { class: "choice-head" }, el("img", { class: "choice-icon", src: `/icons/${p}.svg`, alt: "", width: 28, height: 28 }), providerName(p)),
+      el("span", { class: "choice-desc" }, PROVIDER_BLURB[p]),
+      el("span", { class: `chip${ready ? " ok" : ""}` }, ready ? "Ready to add" : "Setup first, about 10 min"));
+  };
+  return [
+    wizHeading("Which kind of account?"),
+    el("p", { class: "lede" }, "Pick where the mailbox lives. Add as many accounts as you like, one at a time."),
+    el("div", { class: "choice-grid" }, available.map(card)),
+  ];
+}
+
+function wizSetup(state) {
+  const p = wizard.provider;
+  const ms = p === "microsoft";
+  const defs = ms ? microsoftStepDefs(state.microsoft) : zohoStepDefs(state.zoho);
+  const total = defs.length + 1;
+  const i = Math.min(wizard.setupIndex || 0, defs.length);
+  const head = [
+    wizHeading(`Set up ${providerName(p)} once`),
+    el("p", { class: "lede" }, `${providerName(p)} needs an app registered in ${ms ? "Microsoft Entra" : "the Zoho API Console"} before Postie can add accounts. You do this once, and it covers every ${providerName(p)} account. Keep this page open beside it.`),
+    el("div", { class: "wiz-progress" }, el("span", {}, `Part ${i + 1} of ${total}`), el("progress", { max: String(total), value: String(i + 1), "aria-hidden": "true" })),
+  ];
+  const back = backButton(() => (i === 0 ? wizardGo({ step: "provider", provider: null }) : wizardGo({ setupIndex: i - 1 })));
+  if (i < defs.length) {
+    const [title, ...rest] = defs[i];
+    const next = el("button", { type: "button", "data-fk": "wiz-next", onclick: () => wizardGo({ setupIndex: i + 1 }) }, i === defs.length - 1 ? "Next: paste the details" : "Next");
+    return [...head, el("div", { class: "wiz-card" }, el("p", { class: "wiz-step-title" }, title), rest), wizNav(back, next)];
+  }
+  const form = clientForm(ms ? MS_APP : ZOHO_APP, false, async () => {
+    if (wizard) wizard = { ...wizard, step: "access" };
+    await load();
+    document.getElementById("wiz-h")?.focus();
+    announce(`${providerName(p)} app saved.`);
+  });
+  return [...head, el("div", { class: "wiz-card" }, el("p", { class: "wiz-step-title" }, `Paste the ${ms ? "application (client) ID and secret value" : "client ID and client secret"} you copied.`), form), wizNav(back)];
+}
+
+function wizAccess(state) {
+  const p = wizard.provider;
+  const services = servicesFor(state, p);
+  const picked = new Set(wizard.picked || []);
+  const keep = () => (wizard = { ...wizard, picked: services.filter((s) => picked.has(s.id)).map((s) => s.id) });
+  const boxes = services.map((s) => {
+    const id = `wiz-svc-${s.id}`;
+    const box = el("input", { type: "checkbox", id, checked: picked.has(s.id), "data-fk": `wiz-svc:${s.id}` });
+    box.addEventListener("change", () => {
+      if (box.checked) picked.add(s.id);
+      else picked.delete(s.id);
+      keep();
+    });
+    return el("label", { class: "opt-card", for: id }, box, el("span", {}, el("span", { class: "opt-name" }, s.label), el("small", {}, s.description)));
+  });
+  const setAll = (on) => {
+    for (const s of services) on ? picked.add(s.id) : picked.delete(s.id);
+    keep();
+    for (const b of app.querySelectorAll(".opt-card input")) b.checked = on;
+  };
+  const mail = state.areas.find((a) => a.id === "mail");
+  const back = backButton(() => wizardGo({ step: "provider", provider: null }));
+  const next = el("button", { type: "button", "data-fk": "wiz-next", onclick: () => wizardGo({ step: "signin" }) }, "Continue");
+  const mailCard = mail ? el("div", { class: "opt-card locked" }, el("span", { class: "tick", "aria-hidden": "true" }, "✓"), el("span", {}, el("span", { class: "opt-name" }, "Mail"), el("small", {}, `${mail.description}. Always included.`))) : "";
+  // Zoho services depend on the account's region, which is only known once it is linked, so they are allowed afterwards from Areas.
+  if (p === "zoho") {
+    const later = [...new Set(state.areas.filter((a) => a.id !== "mail" && a.providers.includes("zoho")).map((a) => a.label))];
+    return [
+      wizHeading("What Postie gets for this Zoho account"),
+      el("p", { class: "lede" }, "Zoho is linked with mail first. Which other areas work depends on the account's region and plan, so Postie checks once it is linked."),
+      mailCard,
+      later.length ? el("div", { class: "opt-card locked later" }, el("span", { class: "tick", "aria-hidden": "true" }, "→"), el("span", {}, el("span", { class: "opt-name" }, "After linking"), el("small", {}, `Open Areas on the account and choose Allow for ${later.join(", ")} where the region offers them.`))) : "",
+      wizNav(back, next),
+    ];
+  }
+  return [
+    wizHeading(`What may Postie use for this ${providerName(p)} account?`),
+    el("p", { class: "lede" }, `Postie asks ${providerName(p)} only for what you tick. Anything left out can be allowed later from the account's Areas.`),
+    mailCard,
+    services.length
+      ? [el("div", { class: "opt-tools" }, el("button", { class: "quiet", type: "button", onclick: () => setAll(true) }, "Select all"), el("button", { class: "quiet", type: "button", onclick: () => setAll(false) }, "Clear")),
+        el("div", { class: "opt-grid", role: "group", "aria-label": "Also allow" }, boxes)]
+      : el("p", { class: "aside" }, "This server has no other areas for this kind of account."),
+    wizNav(back, next),
+  ];
+}
+
+function wizSignin(state) {
+  const p = wizard.provider;
+  const services = servicesFor(state, p);
+  const chosen = p === "zoho" ? [] : services.filter((s) => (wizard.picked || []).includes(s.id));
+  const ids = chosen.map((s) => encodeURIComponent(s.id));
+  const href = `/${p}/start${ids.length ? `?services=${ids.join(",")}` : ""}`;
+  const access = [...(state.areas.some((a) => a.id === "mail") ? ["Mail"] : []), ...chosen.map((s) => s.label)];
+  // The provider redirects back to a fresh page load, which starts with the wizard closed and shows the result notice.
+  const go = el("a", { class: "button big", href, "data-fk": "wiz-go" }, brand(p), `Continue to ${providerName(p)} sign-in`);
+  return [
+    wizHeading("Ready to sign in"),
+    el("p", { class: "lede" }, `You go to ${providerName(p)} to sign in and approve access, then come straight back here.`),
+    el("dl", { class: "wiz-summary" },
+      el("div", {}, el("dt", {}, "Account type"), el("dd", {}, providerName(p))),
+      el("div", {}, el("dt", {}, "Access"), el("dd", {}, access.length ? access.join(", ") : "Account lookup only"))),
+    el("ol", { class: "wiz-tips" }, SIGNIN_TIPS[p].map((t) => el("li", {}, t))),
+    wizNav(backButton(() => wizardGo({ step: "access" })), go),
+  ];
 }
 
 // ---- Start up ----
@@ -1162,9 +1273,16 @@ const linked = plainToken(params.get("linked"));
 const linkError = params.has("link_error") ? plainToken(params.get("link_error")) ?? "failed" : null;
 if (linked) say(["Account added as ", el("code", {}, linked), "."]);
 if (linkError) say((Object.hasOwn(LINK_ERRORS, linkError) && LINK_ERRORS[linkError]) || ["Could not add the account (", el("code", {}, linkError), ")."], "error");
-if (params.has("linked") || params.has("link_error")) {
+// ?add opens the add-account wizard, and ?add=google|microsoft|zoho starts it on that kind of account.
+if (params.has("add")) {
+  const want = params.get("add");
+  wizard = { step: "provider", provider: null, setupIndex: 0, picked: [] };
+  if (Object.hasOwn(PROVIDER_NAMES, want)) wizard = { ...wizard, provider: want, step: "access" };
+}
+if (params.has("linked") || params.has("link_error") || params.has("add")) {
   params.delete("linked");
   params.delete("link_error");
+  params.delete("add");
   const rest = params.toString();
   // Remove the one-off parameters so a reload does not show the notice again.
   history.replaceState(null, "", location.pathname + (rest ? `?${rest}` : ""));
