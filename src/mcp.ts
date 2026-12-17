@@ -1,9 +1,11 @@
 // The MCP endpoint behind /mcp. Registers the tools hub.listEnabledTools() returns and sends every tool call to hub.callTool.
-// Nothing here decides whether a tool may run; that is gate() in hub.ts. events/* requests are answered in handleEvents because the SDK does not know them.
+// The Hub enforces permissions. Event requests are answered here because the SDK does not know them.
 // index.ts mounts this behind the OAuth provider, which checks the access token first.
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import { version } from "../package.json";
+import { describeOnce, discoveryResponse } from "./mcp-discovery";
 import { hubStub, ownerEmails, publicOrigin, type Env } from "./env";
 import { EVENTS_EXT, EVENT_TYPES } from "./events";
 import { TOOL_BY_NAME } from "./tools";
@@ -48,19 +50,30 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     }
     const hub = hubStub(env);
     const baseUrl = publicOrigin(env, request);
-    const events = await handleEvents(request, hub, email.toLowerCase());
-    if (events) return events;
+    const special = await inspectRequest(request, hub, email.toLowerCase());
+    if (special instanceof Response) return special;
     const handler = createMcpHandler(
       async () => {
         const server = new McpServer(
-          { name: "postie", title: "Postie", version: "0.2.1", websiteUrl: `${baseUrl}/`, icons: [{ src: `${baseUrl}/icons/postie.svg`, mimeType: "image/svg+xml" }, { src: `${baseUrl}/icons/postie-192.png`, mimeType: "image/png", sizes: ["192x192"] }] },
+          { name: "postie", title: "Postie", version, websiteUrl: `${baseUrl}/`, icons: [{ src: `${baseUrl}/icons/postie.svg`, mimeType: "image/svg+xml" }, { src: `${baseUrl}/icons/postie-192.png`, mimeType: "image/png", sizes: ["192x192"] }] },
           {
             capabilities: { extensions: { [EVENTS_EXT]: {} } },
             instructions: `Postie gives access to every mail account the user has linked, Gmail and Microsoft, through this one connector. Call list_accounts to see them, and use account "all" to search every account at once. Accounts are added, removed and given permissions on the accounts page at ${baseUrl}/ and not in this chat. When the user wants to add another account, change what is allowed for an account, or fix one that needs signing in again, give them that link.`,
           },
         );
         // Only tools some account allows are registered. That shapes what clients see; hub.callTool checks again on every call.
-        for (const name of await hub.listEnabledTools()) {
+        const enabled = await hub.listEnabledTools();
+        if (special === "tools/list" && enabled.length) {
+          server.server.registerCapabilities({ tools: { listChanged: true } });
+          server.server.setRequestHandler("tools/list", () => ({
+            tools: enabled.flatMap(name => {
+              const def = TOOL_BY_NAME.get(name);
+              return def ? [describeOnce(def)] : [];
+            }),
+          }));
+          return server;
+        }
+        for (const name of enabled) {
           const def = TOOL_BY_NAME.get(name);
           if (!def) continue;
           server.registerTool(
@@ -82,24 +95,47 @@ export const mcpApiHandler: ExportedHandler<Env> = {
       },
       { route: "/mcp" },
     );
-    return handler(request, env, ctx);
+    const response = await handler(request, env, ctx);
+    return special === "tools/list" ? discoveryResponse(request, response) : response;
   },
 };
 
-// events/* requests are answered here: the SDK does not know them. Anything else goes on to the SDK.
-async function handleEvents(request: Request, hub: ReturnType<typeof hubStub>, principal: string): Promise<Response | null> {
-  if (request.method !== "POST") return null;
-  const headerMethod = request.headers.get("mcp-method");
-  if (headerMethod && !headerMethod.startsWith("events/")) return null;
-  // events/* bodies are small; a large body is a tool call and is left to the SDK unread.
-  if (Number(request.headers.get("content-length") ?? 0) > 65_536) return null;
-  let msg: { jsonrpc?: string; id?: string | number; method?: unknown; params?: Record<string, unknown> };
+type Envelope = { jsonrpc?: string; id?: string | number; method?: unknown; params?: Record<string, unknown> };
+const INSPECTION_LIMIT = 65_536;
+
+// Leave the original stream available to the SDK even when a request has no declared length.
+export async function peekEnvelope(request: Request): Promise<Envelope | null> {
+  if (!request.body || Number(request.headers.get("content-length")) > INSPECTION_LIMIT) return null;
+  const reader = request.clone().body!.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let text = "";
   try {
-    msg = await request.clone().json();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      size += value.byteLength;
+      if (size > INSPECTION_LIMIT) {
+        // Waiting for a tee cancellation here can block until the SDK consumes the other branch.
+        void reader.cancel().catch(() => {});
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
   } catch {
     return null;
+  } finally {
+    reader.releaseLock();
   }
-  if (!msg || typeof msg.method !== "string" || !msg.method.startsWith("events/")) return null;
+}
+
+async function inspectRequest(request: Request, hub: ReturnType<typeof hubStub>, principal: string): Promise<Response | "tools/list" | null> {
+  if (request.method !== "POST") return null;
+  const headerMethod = request.headers.get("mcp-method");
+  if (headerMethod && headerMethod !== "tools/list" && !headerMethod.startsWith("events/")) return null;
+  const msg = await peekEnvelope(request);
+  if (msg?.method === "tools/list" && (!headerMethod || headerMethod === "tools/list")) return "tools/list";
+  if (headerMethod === "tools/list" || !msg || typeof msg.method !== "string" || !msg.method.startsWith("events/")) return null;
   const params = msg.params && typeof msg.params === "object" ? msg.params : {};
   const reply = (body: Record<string, unknown>, status = 200) =>
     new Response(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, ...body }), { status, headers: { "content-type": "application/json" } });
