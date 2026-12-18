@@ -67,6 +67,30 @@ const providerName = (p) => PROVIDER_NAMES[p] || "Google";
 const vh = (text) => el("span", { class: "vh" }, text);
 const brand = (name) => el("img", { class: "brand-icon", src: `/icons/${name}.svg`, alt: "", width: 16, height: 16 });
 
+// Simple stroke glyphs on a 24 by 24 grid, one per known area. Any other area id gets the generic one.
+const SVG_NS = "http://www.w3.org/2000/svg";
+const AREA_ICONS = {
+  mail: "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M3 7l9 6 9-6",
+  calendar: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M3 10h18 M8 3v4 M16 3v4",
+  files: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  contacts: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M4 20c0-4 3.6-6 8-6s8 2 8 6",
+  tasks: "M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z M8 12l3 3 5-6",
+  docs: "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6",
+  sheets: "M4 4h16v16H4z M4 10h16 M4 15h16 M10 4v16",
+  slides: "M3 4h18v12H3z M12 16v4 M8 20h8",
+  chat: "M4 5h16v11h-9l-4 4v-4H4z",
+  generic: "M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5",
+};
+function areaIcon(id) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  const attrs = { class: "area-icon", viewBox: "0 0 24 24", width: "16", height: "16", fill: "none", stroke: "currentColor", "stroke-width": "1.75", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false" };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", AREA_ICONS[Object.hasOwn(AREA_ICONS, id) ? id : "generic"]);
+  svg.append(path);
+  return svg;
+}
+
 // Text nodes and <wbr> only: lets long addresses wrap at separators before falling back to mid-word.
 const breakable = (text) => String(text).split(/([@.\-+_])/).flatMap((p) => (/^[@.\-+_]$/.test(p) ? [p, document.createElement("wbr")] : [p]));
 const acct = (sub, tail) => `/api/accounts/${encodeURIComponent(sub)}${tail || ""}`;
@@ -686,7 +710,146 @@ function avatar(a) {
   return box;
 }
 
-function accountCell(a) {
+// "on", "unavailable" or "needs_permission". Anything the server has not said is on or unavailable counts as needing permission.
+function areaStatus(a, id) {
+  const s = a.areas.find((entry) => entry.id === id)?.state;
+  return s === "on" || s === "unavailable" ? s : "needs_permission";
+}
+
+// True when at least one tool in the area is switched on for this account.
+const areaHasEnabledTool = (state, account, area) =>
+  area.groups.some((g) => account.groups[g.id] && state.tools.some((t) => t.group === g.id && (!t.providers || t.providers.includes(account.provider)) && account.tools[t.name] !== false));
+
+// One fixed slot per area, in server order, so an area sits in the same place on every row. State shows in the border and fill as well as the colour.
+function areaStrip(state, a) {
+  const slots = state.areas.map((area) => {
+    const status = areaStatus(a, area.id);
+    const [cls, name] =
+      status === "unavailable" ? ["na", `${area.label}: not available for this account`] :
+      status === "needs_permission" ? ["needs", `${area.label}: needs permission`] :
+      areaHasEnabledTool(state, a, area) ? ["on", `${area.label}: on`] : ["off", `${area.label}: allowed, switched off`];
+    return el("li", { class: `area-slot ${cls}`, title: name }, areaIcon(area.id), vh(name));
+  });
+  return el("ul", { class: "area-strip", "aria-label": `Areas for ${a.alias}` }, slots);
+}
+
+// Everything this account could be asked for, and the rest shown for context. Item ids are service ids.
+function requestPlan(state, a) {
+  const ask = [];
+  const rest = [];
+  const NA = "Not available for this account";
+  const seen = new Set();
+  for (const area of state.areas.filter((x) => x.included)) {
+    const status = areaStatus(a, area.id);
+    seen.add(area.id);
+    rest.push({ id: area.id, icon: area.id, label: area.label, note: status === "unavailable" ? NA : status === "needs_permission" ? "Asked for again" : "Included" });
+  }
+  const includedNeeds = state.areas.some((x) => x.included && areaStatus(a, x.id) === "needs_permission");
+  for (const s of state.services) {
+    const area = state.areas.find((x) => x.id === s.id);
+    if (area?.included) continue;
+    const isArea = !!area && (s.areaId ?? s.id) === s.id;
+    if (!isArea && s.providers && !s.providers.includes(a.provider)) continue;
+    const parent = isArea ? area : state.areas.find((x) => x.id === (s.areaId ?? (s.id === "settings" ? "mail" : s.id)));
+    const parentStatus = parent ? areaStatus(a, parent.id) : null;
+    if (isArea) seen.add(area.id);
+    const unavailable = parentStatus === "unavailable" || (isArea && s.providers && !s.providers.includes(a.provider));
+    const granted = isArea ? parentStatus === "on" : a.services[s.id] === true;
+    const areaTools = isArea ? state.tools.filter((t) => area.groups.some((g) => g.id === t.group)) : [];
+    const applicable = areaTools.filter((t) => !t.providers || t.providers.includes(a.provider));
+    const description = s.id === "docs" && a.provider === "zoho" ? serviceDescription(s, a.provider)
+      : applicable.length && applicable.length < areaTools.length ? applicable.map((t) => t.name).join(", ") : s.description;
+    const item = { id: s.id, icon: parent?.id ?? s.id, label: s.label, description };
+    if (unavailable) rest.push({ ...item, note: NA });
+    else if (granted) rest.push({ ...item, note: "Allowed" });
+    else ask.push({ ...item, checked: isArea });
+  }
+  for (const area of state.areas) {
+    if (!seen.has(area.id) && areaStatus(a, area.id) === "unavailable") rest.push({ id: area.id, icon: area.id, label: area.label, note: NA });
+  }
+  return { ask, rest, includedNeeds };
+}
+
+// The dialog lives on <body>, outside #app, so a redraw does not remove it. The page's own redraws replace the opener, so focus goes back to it by its data-fk.
+function openRequestDialog(state, a, fk) {
+  document.querySelector("dialog.request-dialog")?.close();
+  const { ask, rest, includedNeeds } = requestPlan(state, a);
+  const provider = Object.hasOwn(PROVIDER_NAMES, a.provider) ? a.provider : "google";
+  const pname = providerName(a.provider);
+  const picked = new Set(ask.filter((i) => i.checked).map((i) => i.id));
+  const go = el("a", { class: "button", "data-fk": `${a.sub}|req-go` }, brand(provider), `Continue to ${pname}`);
+  const sync = () => {
+    const ids = ask.filter((i) => picked.has(i.id)).map((i) => encodeURIComponent(i.id));
+    if (ids.length || includedNeeds) {
+      go.href = `/${provider}/start?account=${encodeURIComponent(a.sub)}${ids.length ? `&services=${ids.join(",")}` : ""}`;
+      go.removeAttribute("aria-disabled");
+    } else {
+      go.removeAttribute("href");
+      go.setAttribute("aria-disabled", "true");
+    }
+  };
+  go.addEventListener("click", (e) => {
+    if (go.getAttribute("aria-disabled") === "true") return e.preventDefault();
+    try { sessionStorage.setItem("postie-requested", a.alias); } catch {}
+  });
+  const boxes = ask.map((item) => {
+    const box = el("input", { type: "checkbox", checked: picked.has(item.id), "data-fk": `${a.sub}|req:${item.id}` });
+    box.addEventListener("change", () => {
+      if (box.checked) picked.add(item.id);
+      else picked.delete(item.id);
+      sync();
+    });
+    return el("label", { class: "opt-card", title: item.label }, box, el("span", { class: "opt-icon" }, areaIcon(item.icon)), el("span", {}, el("span", { class: "opt-name" }, item.label), el("small", {}, item.description)));
+  });
+  const setAll = (on) => {
+    for (const item of ask) on ? picked.add(item.id) : picked.delete(item.id);
+    for (const box of boxes) box.querySelector("input").checked = on;
+    sync();
+  };
+  const hid = "req-h";
+  const cancel = el("button", { class: "secondary", type: "button", "data-fk": `${a.sub}|req-cancel`, onclick: () => dlg.close() }, "Cancel");
+  const dlg = el("dialog", { class: "request-dialog", "aria-labelledby": hid },
+    el("div", { class: "req-box" },
+      el("h2", { id: hid }, `Request permissions for ${a.alias}`),
+      el("p", { class: "req-who" }, el("span", { class: "address" }, breakable(a.email)), el("span", { class: "provider-tag" }, brand(provider), pname)),
+      el("p", { class: "lede" }, `Tick what Postie may use for this account. ${pname} then asks you to approve it. Nothing already allowed is removed.`),
+      ask.length
+        ? [el("div", { class: "opt-tools" },
+            el("button", { class: "quiet", type: "button", "data-fk": `${a.sub}|req-all`, onclick: () => setAll(true) }, "Select all"),
+            el("button", { class: "quiet", type: "button", "data-fk": `${a.sub}|req-none`, onclick: () => setAll(false) }, "Clear")),
+          el("div", { class: "opt-grid", role: "group", "aria-label": `Permissions to request for ${a.alias}` }, boxes)]
+        : el("p", { class: "aside" }, `Nothing else can be added. Continue to ask ${pname} for mail access again.`),
+      rest.length ? [el("h3", { class: "req-rest-h" }, "Other areas"),
+        el("ul", { class: "perms req-rest", "aria-label": "Areas that cannot be selected" }, rest.map((r) =>
+          el("li", {}, el("div", {}, el("span", { class: "perm-name" }, areaIcon(r.icon), r.label)), el("span", { class: "perm-state" }, r.note))))] : null,
+      el("p", { class: "perm-note" }, `You can leave things out on ${pname}'s own screen too. To withdraw a permission later, revoke it with the provider.`),
+      el("div", { class: "req-foot" }, cancel, go)));
+  // Close only when the press began on the backdrop too, so a text selection dragged out of the box does not close it.
+  let downOnBackdrop = false;
+  dlg.addEventListener("pointerdown", (e) => { downOnBackdrop = e.target === dlg; });
+  dlg.addEventListener("click", (e) => { if (e.target === dlg && downOnBackdrop) dlg.close(); });
+  dlg.addEventListener("close", () => {
+    dlg.remove();
+    [...document.querySelectorAll("[data-fk]")].find((n) => n.dataset.fk === fk)?.focus();
+  });
+  sync();
+  document.body.append(dlg);
+  dlg.showModal();
+}
+
+// A quiet button that opens the dialog, with the number of areas still waiting for permission. Nothing in the local demo, which cannot sign in.
+function requestButton(state, a) {
+  if (state.demo) return null;
+  const { ask, includedNeeds } = requestPlan(state, a);
+  if (!ask.length && !includedNeeds) return null;
+  const waiting = state.areas.filter((x) => areaStatus(a, x.id) === "needs_permission").length;
+  const fk = `${a.sub}|request`;
+  return el("button", { class: "quiet request-btn", type: "button", "data-fk": fk, onclick: () => openRequestDialog(state, a, fk) },
+    "Request permissions", vh(` for ${a.alias}`),
+    waiting ? el("span", { class: "count-chip" }, vh(", "), String(waiting), vh(waiting === 1 ? " area needs permission" : " areas need permission")) : null);
+}
+
+function accountCell(state, a) {
   const msg = el("span", { class: "row-msg", "data-msg": a.sub });
   fillMsg(msg, a.sub);
   return role(
@@ -709,6 +872,7 @@ function accountCell(a) {
             el("span", { class: "provider-tag" }, brand(Object.hasOwn(PROVIDER_NAMES, a.provider) ? a.provider : "google"), providerName(a.provider)),
             a.isDefault ? el("span", { class: "default-tag" }, "Default") : quiet("Make default", `for ${a.alias}`, `${a.sub}|default`, () => act(() => call("POST", acct(a.sub, "/default"), {}), a.sub)),
           ),
+          el("div", { class: "acct-areas" }, areaStrip(state, a), requestButton(state, a)),
           msg,
         ),
       ),
@@ -849,7 +1013,7 @@ function accountAreas(state, account, index) {
   for (const area of state.areas) {
     const status = account.areas.find((entry) => entry.id === area.id)?.state;
     const unavailable = status === "unavailable";
-    const hasEnabledTool = area.groups.some((g) => account.groups[g.id] && state.tools.some((t) => t.group === g.id && (!t.providers || t.providers.includes(account.provider)) && account.tools[t.name] !== false));
+    const hasEnabledTool = areaHasEnabledTool(state, account, area);
     if (!unavailable) {
       first ??= area;
       if (selectedAreas.get(account.sub) === area.id) active = area;
@@ -949,7 +1113,7 @@ function berthBody(state, a, i, cols) {
   const check = el("button", { class: "quiet", type: "button", "data-fk": `${a.sub}|check` }, "Check", vh(` ${a.alias}`));
   check.addEventListener("click", () => runCheck(a, check));
   const actions = role("cell", el("td", { class: "act" }, el("div", { class: "acts" }, showAllSwitches ? [toggle, permsToggle] : areas, check, quiet("Remove", a.email, `${a.sub}|remove`, () => removeAccount(a), "danger"))));
-  const main = role("row", el("tr", { class: "main" }, berthCell(a, i), accountCell(a), cols.map((g) => switchCell(state, a, i, g)), actions));
+  const main = role("row", el("tr", { class: "main" }, berthCell(a, i), accountCell(state, a), cols.map((g) => switchCell(state, a, i, g)), actions));
   const rows = [main];
   if (a.status !== "ok") {
     const again = el("a", { href: `/${Object.hasOwn(PROVIDER_NAMES, a.provider) ? a.provider : "google"}/start` }, "Add it again");
@@ -1271,7 +1435,12 @@ const LINK_ERRORS = {
 const plainToken = (v) => (v && /^[\w.-]{1,40}$/.test(v) ? v : null);
 const linked = plainToken(params.get("linked"));
 const linkError = params.has("link_error") ? plainToken(params.get("link_error")) ?? "failed" : null;
-if (linked) say(["Account added as ", el("code", {}, linked), "."]);
+// postie-requested holds the alias of an account the request dialog sent to the provider, so the return says permissions were updated, not that an account was added.
+let requested = null;
+try { requested = sessionStorage.getItem("postie-requested"); } catch {}
+if (linked) say([requested === linked ? "Permissions updated for " : "Account added as ", el("code", {}, linked), "."]);
+// Cleared on every load, so a request abandoned at the provider cannot relabel a later add.
+try { sessionStorage.removeItem("postie-requested"); } catch {}
 if (linkError) say((Object.hasOwn(LINK_ERRORS, linkError) && LINK_ERRORS[linkError]) || ["Could not add the account (", el("code", {}, linkError), ")."], "error");
 // ?add opens the add-account wizard, and ?add=google|microsoft|zoho starts it on that kind of account.
 if (params.has("add")) {
