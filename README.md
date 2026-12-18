@@ -228,7 +228,7 @@ Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/is
 
 If there's something you'd like Postie to do, [ask for it here](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=feature_request.yml). Say what you're trying to get done, not only the feature, as there may be a simpler way to get there. Add a thumbs-up reaction to an existing request rather than adding a new one, as that's how I'll decide what comes next.
 
-On the list already: Calendar, and more mail providers. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Available as a preview (0.3.0-alpha.1, the `alpha` tag on npm and a GitHub prerelease): calendar, files, contacts, tasks, documents, spreadsheets, slides and chat for Google and Microsoft accounts, and Zoho as a third provider. It has been tested against simulated providers only, not yet against live accounts, and Zoho is the least proven part. Still planned: telling Claude when new mail arrives without it asking. Pull requests are welcome too: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Development
 
