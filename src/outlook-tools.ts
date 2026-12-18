@@ -170,7 +170,8 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
       const extra = await Promise.all(["junkemail", "deleteditems"].map((f) => g.request<List<GMsg>>("GET", `mailFolders/${f}/messages`, { query })));
       const seen = new Set((res.value ?? []).map((m) => m.id));
       const more = extra.flatMap((r) => r.value ?? []).filter((m) => !seen.has(m.id) && seen.add(m.id));
-      res = { value: [...(res.value ?? []), ...more] };
+      const next = res["@odata.nextLink"] || extra.find((page) => page["@odata.nextLink"])?.["@odata.nextLink"];
+      res = { value: [...(res.value ?? []), ...more], ...(next ? { "@odata.nextLink": next } : {}) };
     }
   } else {
     // Outlook requires a property used in $orderby to come first in $filter.

@@ -526,15 +526,15 @@ export class Hub extends DurableObject<Env> {
     return new GraphClient(env, this.tokenCache(r, env), folders, retryOn401);
   }
 
-  private summaries(): AccountSummary[] {
-    return this.listAccounts().map((a) => ({ alias: a.alias, email: a.email, provider: a.provider, isDefault: a.isDefault, status: a.status }));
-  }
-
   private resolve(ref: string): Row | undefined {
     const all = this.rows();
-    if (ref.toLowerCase() === "default") return all.find((r) => r.is_default === 1);
     const q = ref.toLowerCase();
-    return all.find((r) => r.alias.toLowerCase() === q) ?? all.find((r) => r.email.toLowerCase() === q);
+    if (q === "default") return all.find((r) => r.is_default === 1);
+    const alias = all.find((r) => r.alias.toLowerCase() === q);
+    if (alias) return alias;
+    // Two providers can share an address. Changing the default must never break a tie.
+    const matches = all.filter((r) => r.email.toLowerCase() === q);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
@@ -551,7 +551,7 @@ export class Hub extends DurableObject<Env> {
       provider: r.provider,
       alias: r.alias,
       email: r.email,
-      accounts: this.summaries(),
+      accounts: [],
       baseUrl,
     };
     try {
@@ -576,16 +576,20 @@ export class Hub extends DurableObject<Env> {
       if (def.name === "check_new_mail") return await this.checkNewMail(def, parsed.data as unknown as NewMailInput);
       if (def.noAccount) {
         const accounts = this.listAccounts();
-        if (accounts.length > 0 && !accounts.some((a) => this.toolOn(a, def))) return fail(`${name} is switched off`);
+        const enabled = accounts.filter((a) => this.toolOn(a, def));
+        if (accounts.length > 0 && !enabled.length) return fail(`${name} is switched off`);
+        const summaries: AccountSummary[] = name === "list_accounts"
+          ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status }))
+          : [];
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
-        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: this.summaries(), baseUrl }, input)) };
+        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: summaries, baseUrl }, input)) };
       }
       if (input.account?.toLowerCase() === "all") {
         if (!def.allowAll) return fail(`${name} does not accept account "all"`);
         return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl)) };
       }
       const r = this.resolve(input.account ?? "");
-      if (!r) return fail(`No account matches "${input.account}". Call list_accounts for the aliases.`);
+      if (!r) return fail(`No account matches "${input.account}" uniquely. Call list_accounts and use an alias.`);
       return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl)) };
     } catch (e) {
       return fail(this.describe(e));
@@ -719,7 +723,7 @@ export class Hub extends DurableObject<Env> {
     const all = this.rows().filter((r) => r.status !== "reauth_needed" && this.gate(this.view(r), def) === null);
     if (args.account.toLowerCase() === "all") return all;
     const r = this.resolve(args.account);
-    if (!r) throw new EventError(ERR.InvalidParams, `No account matches "${args.account}"`);
+    if (!r) throw new EventError(ERR.InvalidParams, `No account matches "${args.account}" uniquely. Use an alias.`);
     const ok = all.filter((x) => x.sub === r.sub);
     if (!ok.length && strict) throw new EventError(ERR.Forbidden, `Reading mail is off or needs signing in again for ${r.alias}`);
     return ok;
@@ -877,7 +881,8 @@ export class Hub extends DurableObject<Env> {
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
     let gap = false;
-    const times = new Map<string, number>();
+    // Provider message IDs are scoped to the mailbox, including while trimming the overlap window.
+    const times = new Map<string, Map<string, number>>();
     settled.forEach((s, i) => {
       const r = rows[i];
       if (s.status === "rejected") {
@@ -886,9 +891,11 @@ export class Hub extends DurableObject<Env> {
         return;
       }
       const seen = new Set(start.a[r.sub].s);
+      const accountTimes = new Map<string, number>();
+      times.set(r.sub, accountTimes);
       const from = start.a[r.sub].f ?? 0;
       for (const item of s.value.items) {
-        if (item.account) times.set(item.id, item.t);
+        if (item.account) accountTimes.set(item.id, item.t);
         if (!seen.has(item.id) && item.t >= from) fresh.push({ r, item });
       }
       if (s.value.more) hasMore = true;
@@ -911,7 +918,8 @@ export class Hub extends DurableObject<Env> {
     // Keep only ids still inside the overlap window of the new position.
     for (const r of rows) {
       const p = next.a[r.sub];
-      p.s = [...new Set(p.s)].filter((id) => (times.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
+      const accountTimes = times.get(r.sub);
+      p.s = [...new Set(p.s)].filter((id) => (accountTimes?.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
     }
     return { events, cursor: next, hasMore, gap, failed };
   }
@@ -949,7 +957,7 @@ export class Hub extends DurableObject<Env> {
       }
     } else {
       const r = this.resolve(a.account);
-      if (!r) return fail(`No account matches "${a.account}". Call list_accounts for the aliases.`);
+      if (!r) return fail(`No account matches "${a.account}" uniquely. Call list_accounts and use an alias.`);
       const reason = this.gate(this.view(r), def);
       if (reason) return fail(`Refused for ${r.alias}: ${reason}`);
     }

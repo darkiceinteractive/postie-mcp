@@ -64,6 +64,7 @@ export class GraphClient {
       const res = await fetch(url, { method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined });
       if (res.status === 401 && !refreshed && mayRetry) {
         refreshed = true;
+        await res.body?.cancel().catch(() => {});
         continue;
       }
       // Graph throttles bursts on one mailbox; wait as told, once, then give up. A throttled (429) request was not

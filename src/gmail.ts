@@ -129,7 +129,10 @@ export class GmailClient {
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       });
-      if (res.status === 401 && attempt === 0 && mayRetry) continue;
+      if (res.status === 401 && attempt === 0 && mayRetry) {
+        await res.body?.cancel().catch(() => {});
+        continue;
+      }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
         throw new GmailError(res.status, data?.error?.message ?? `Gmail API ${res.status}`);
@@ -142,6 +145,15 @@ export class GmailClient {
   searchThreads(q: string, maxResults: number, includeSpamTrash = false) {
     return this.request<{ threads?: { id: string }[]; nextPageToken?: string }>("GET", "threads", {
       query: { q, maxResults, includeSpamTrash: includeSpamTrash ? "true" : undefined },
+    });
+  }
+  getSearchThread(id: string) {
+    return this.request("GET", `threads/${encodeURIComponent(id)}`, {
+      query: {
+        format: "metadata",
+        metadataHeaders: ["Subject", "From", "Date"],
+        fields: "messages(id,labelIds,snippet,payload(headers(name,value)))",
+      },
     });
   }
   getThread(id: string, format: "full" | "metadata" = "full") {

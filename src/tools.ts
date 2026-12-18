@@ -234,7 +234,7 @@ export const TOOLS: ToolDef[] = [
       const { threads = [], nextPageToken } = await ctx.gmail.searchThreads(a.query, a.max_results, a.include_spam_trash);
       const items = await Promise.all(
         threads.map(async (t) => {
-          const full = (await ctx.gmail.getThread(t.id, "metadata")) as { messages?: Msg[] };
+          const full = (await ctx.gmail.getSearchThread(t.id)) as { messages?: Msg[] };
           const msgs = full.messages ?? [];
           const first = msgs[0];
           const last = msgs[msgs.length - 1];
