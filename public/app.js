@@ -759,7 +759,7 @@ function requestPlan(state, a) {
     const applicable = areaTools.filter((t) => !t.providers || t.providers.includes(a.provider));
     const description = s.id === "docs" && a.provider === "zoho" ? serviceDescription(s, a.provider)
       : applicable.length && applicable.length < areaTools.length ? applicable.map((t) => t.name).join(", ") : s.description;
-    const item = { id: s.id, icon: parent?.id ?? s.id, label: s.label, description };
+    const item = { id: s.id, icon: parent?.id ?? s.id, label: s.label, description, parent: isArea ? null : parent?.id ?? null };
     if (unavailable) rest.push({ ...item, note: NA });
     else if (granted) rest.push({ ...item, note: "Allowed" });
     else ask.push({ ...item, checked: isArea });
@@ -792,11 +792,20 @@ function openRequestDialog(state, a, fk) {
     if (go.getAttribute("aria-disabled") === "true") return e.preventDefault();
     try { sessionStorage.setItem("postie-requested", a.alias); } catch {}
   });
+  const inputs = new Map();
+  const parentOf = (item) => (item.parent && ask.some((i) => i.id === item.parent) ? item.parent : null);
+  const setPicked = (id, on) => {
+    if (on) picked.add(id); else picked.delete(id);
+    inputs.get(id).checked = on;
+  };
   const boxes = ask.map((item) => {
     const box = el("input", { type: "checkbox", checked: picked.has(item.id), "data-fk": `${a.sub}|req:${item.id}` });
+    inputs.set(item.id, box);
     box.addEventListener("change", () => {
-      if (box.checked) picked.add(item.id);
-      else picked.delete(item.id);
+      setPicked(item.id, box.checked);
+      const parent = parentOf(item);
+      if (box.checked && parent) setPicked(parent, true);
+      if (!box.checked) for (const child of ask) if (parentOf(child) === item.id) setPicked(child.id, false);
       sync();
     });
     return el("label", { class: "opt-card", title: item.label }, box, el("span", { class: "opt-icon" }, areaIcon(item.icon)), el("span", {}, el("span", { class: "opt-name" }, item.label), el("small", {}, item.description)));

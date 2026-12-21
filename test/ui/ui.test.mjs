@@ -88,6 +88,36 @@ describe("account page in headless Chrome", { skip }, () => {
   const info = () => ev("JSON.stringify(__t.info())").then(JSON.parse);
   const bodyText = () => ev("document.body.innerText");
   const settle = () => sleep(250);
+  const click = (selector) => ev(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const fkSel = (value) => `[data-fk="${value}"]`;
+
+  // Opens the add-account wizard and picks a kind of account.
+  async function startWizard(provider) {
+    await click(fkSel("add-account"));
+    await waitFor("document.getElementById('wiz-h')?.textContent === 'Which kind of account?'", "the account type step");
+    await click(fkSel(`wiz-p:${provider}`));
+  }
+
+  // Presses Next through the one-time setup parts until the form shows, and returns the code and text seen on the way.
+  async function walkSetup() {
+    const codes = [];
+    const text = [];
+    for (let i = 0; i < 12; i++) {
+      const r = await ev(`JSON.stringify({ form: !!document.querySelector('.wizard form.setup-form'), codes: [...document.querySelectorAll('.wiz-card code')].map((c) => c.textContent), text: document.querySelector('.wiz-card').textContent })`).then(JSON.parse);
+      codes.push(...r.codes);
+      text.push(r.text);
+      if (r.form) return { codes, text: text.join("\n") };
+      await click(fkSel("wiz-next"));
+    }
+    throw new Error("the setup steps never reached the form");
+  }
+
+  // Moves from the access step to the sign-in step and returns the sign-in link.
+  async function signinHref() {
+    await click(fkSel("wiz-next"));
+    await waitFor("document.getElementById('wiz-h')?.textContent === 'Ready to sign in'", "the sign-in step");
+    return ev(`document.querySelector('a[data-fk="wiz-go"]').getAttribute('href')`);
+  }
 
   async function problems(scenario) {
     await settle();
@@ -171,11 +201,14 @@ describe("account page in headless Chrome", { skip }, () => {
 
     test("zero accounts shows the empty state and an Add account control", async () => {
       await visit("zero");
-      const r = await ev(`JSON.stringify({ empty: document.querySelector('.empty-row')?.textContent, add: document.querySelector('#app a.button[href="/google/start"]')?.textContent, rows: __t.rows().length, tally: document.getElementById('tally').textContent })`).then(JSON.parse);
+      const r = await ev(`JSON.stringify({ empty: document.querySelector('.empty-row')?.textContent, add: document.querySelector('button[data-fk="add-account"]')?.textContent, rows: __t.rows().length, tally: document.getElementById('tally').textContent })`).then(JSON.parse);
       assert.match(r.empty, /No accounts yet/);
-      assert.equal(r.add, "Add an account");
+      assert.match(r.add, /Add an account/);
       assert.equal(r.rows, 0);
       assert.equal(r.tally, "None linked yet");
+      await click(fkSel("add-account"));
+      await waitFor("document.getElementById('wiz-h')?.textContent === 'Which kind of account?'", "the wizard");
+      assert.deepEqual(await ev("JSON.stringify([...document.querySelectorAll('.choice')].map((c) => c.dataset.fk))").then(JSON.parse), ["wiz-p:google", "wiz-p:microsoft", "wiz-p:zoho"]);
     });
 
     test("three accounts render with addresses, status, default badge and switches", async () => {
@@ -689,30 +722,29 @@ describe("account page in headless Chrome", { skip }, () => {
 
     test("before the app is saved, shows the Entra steps with the redirect URI and the form", async () => {
       await visit("zero");
-      const r = await ev(`JSON.stringify({
-        heading: document.getElementById('ms-h')?.textContent,
-        codes: [...document.querySelectorAll('section[aria-labelledby="ms-h"] code')].map((c) => c.textContent),
-        add: !!document.querySelector('#app a.button[href="/microsoft/start"]'),
-        fields: !!document.getElementById('ms-clientId') && document.getElementById('ms-clientSecret').type,
-      })`).then(JSON.parse);
-      assert.equal(r.heading, "Add a Microsoft account");
+      await startWizard("microsoft");
+      await waitFor("document.getElementById('wiz-h')?.textContent === 'Set up Microsoft once'", "the Microsoft setup step");
+      const r = await walkSetup();
       assert.ok(r.codes.some((c) => c.endsWith("/microsoft/callback")), r.codes.join(" | "));
       assert.ok(r.codes.some((c) => c.includes("offline_access") && c.includes("Mail.Send")));
       assert.ok(r.codes.includes("MailboxSettings.ReadWrite"));
-      assert.equal(r.add, false);
-      assert.equal(r.fields, "password");
+      assert.equal(await ev("!!document.querySelector('#app a.button[href=\"/microsoft/start\"]')"), false);
+      assert.equal(await ev("!!document.getElementById('ms-clientId') && document.getElementById('ms-clientSecret').type"), "password");
       assert.deepEqual(await problems("zero"), []);
     });
 
-    test("a wrong client ID is flagged on its field; a good one turns the form into an Add button", async () => {
+    test("a wrong client ID is flagged on its field; a good one moves on to the access step", async () => {
       await visit("zero");
+      await startWizard("microsoft");
+      await walkSetup();
       await fillMs({ clientId: "not-a-guid", clientSecret: "fake-secret-value-0001" });
       await waitFor("document.getElementById('ms-clientId-error').hidden === false", "client id error");
       assert.match(await ev("document.getElementById('ms-clientId-error').textContent"), /client\) ID/);
       assert.equal(await ev("document.getElementById('ms-clientId').getAttribute('aria-invalid')"), "true");
       await fillMs({ clientId: "11111111-2222-3333-4444-555555555555", clientSecret: "fake-secret-value-0001" });
-      await waitFor("!!document.querySelector('#app a.button[href=\"/microsoft/start\"]')", "Add a Microsoft account button");
-      assert.match(await ev("document.getElementById('notice').textContent"), /Microsoft app saved/);
+      await waitFor("document.getElementById('wiz-h')?.textContent === 'What may Postie use for this Microsoft account?'", "the access step");
+      await waitFor("/Microsoft app saved/.test(document.getElementById('sr').textContent)", "the saved announcement");
+      assert.equal(await signinHref(), "/microsoft/start");
       assert.ok(!requests.some((r) => JSON.stringify(r).includes("fake-secret-value-0001")), "stub never records the secret");
     });
 
@@ -740,36 +772,33 @@ describe("account page in headless Chrome", { skip }, () => {
 
     test("before the client is saved, shows the API Console steps with homepage, redirect URI, scopes and the form", async () => {
       await visit("zero");
-      const r = await ev(`JSON.stringify({
-        heading: document.getElementById('zoho-h')?.textContent,
-        codes: [...document.querySelectorAll('section[aria-labelledby="zoho-h"] code')].map((c) => c.textContent),
-        text: document.querySelector('section[aria-labelledby="zoho-h"]').textContent,
-        add: !!document.querySelector('#app a.button[href="/zoho/start"]'),
-        boxes: document.querySelectorAll('section[aria-labelledby="zoho-h"] input[type="checkbox"]').length,
-        fields: !!document.getElementById('zoho-clientId') && document.getElementById('zoho-clientSecret').type,
-      })`).then(JSON.parse);
-      assert.equal(r.heading, "Add a Zoho account");
+      await startWizard("zoho");
+      await waitFor("document.getElementById('wiz-h')?.textContent === 'Set up Zoho once'", "the Zoho setup step");
+      const r = await walkSetup();
       assert.ok(r.codes.some((c) => c.endsWith("/zoho/callback")), r.codes.join(" | "));
       assert.ok(r.codes.some((c) => c.startsWith("http://127.0.0.1")), "homepage URL is shown");
       assert.ok(r.codes.some((c) => c.includes("ZohoMail.messages.READ") && c.includes("ZohoMail.messages.DELETE")));
       assert.match(r.text, /Server-based Applications/);
       assert.match(r.text, /same OAuth credentials for all data centers/);
-      assert.equal(r.add, false);
-      assert.equal(r.boxes, 0);
-      assert.equal(r.fields, "password");
+      assert.equal(await ev("!!document.querySelector('#app a.button[href=\"/zoho/start\"]')"), false);
+      assert.equal(await ev("document.querySelectorAll('.wizard input[type=\"checkbox\"]').length"), 0);
+      assert.equal(await ev("!!document.getElementById('zoho-clientId') && document.getElementById('zoho-clientSecret').type"), "password");
       assert.deepEqual(await problems("zero"), []);
     });
 
-    test("a wrong client ID is flagged on its field; a good one turns the form into an Add button without tick boxes", async () => {
+    test("a wrong client ID is flagged on its field; a good one moves on to an access step without tick boxes", async () => {
       await visit("zero");
+      await startWizard("zoho");
+      await walkSetup();
       await fillZoho({ clientId: "not-a-zoho-id", clientSecret: "fake-secret-value-0002" });
       await waitFor("document.getElementById('zoho-clientId-error').hidden === false", "client id error");
       assert.equal(await ev("document.getElementById('zoho-clientId').getAttribute('aria-invalid')"), "true");
       await fillZoho({ clientId: "1000.FAKECLIENTID0000000000001", clientSecret: "fake-secret-value-0002" });
-      await waitFor("!!document.querySelector('#app a.button[href=\"/zoho/start\"]')", "Add a Zoho account button");
-      assert.match(await ev("document.getElementById('notice').textContent"), /Zoho app saved/);
-      assert.equal(await ev("document.querySelector('a.button[href=\"/zoho/start\"]').closest('.add-form').querySelectorAll('input[type=\"checkbox\"]').length"), 0);
-      assert.match(await ev("document.querySelector('section[aria-labelledby=zoho-h]').textContent"), /After linking.*Allow for Calendar or Contacts/);
+      await waitFor("document.getElementById('wiz-h')?.textContent === 'What Postie gets for this Zoho account'", "the access step");
+      await waitFor("/Zoho app saved/.test(document.getElementById('sr').textContent)", "the saved announcement");
+      assert.equal(await ev("document.querySelectorAll('.wizard input[type=\"checkbox\"]').length"), 0);
+      assert.match(await ev("document.querySelector('.wizard').textContent"), /After linking.*Allow for Calendar, Contacts where the region offers them/);
+      assert.equal(await signinHref(), "/zoho/start");
       assert.ok(!requests.some((r) => JSON.stringify(r).includes("fake-secret-value-0002")), "stub never records the secret");
     });
 
@@ -819,8 +848,6 @@ describe("account page in headless Chrome", { skip }, () => {
   });
 
   describe("services and permissions", () => {
-    const hrefOf = (selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('href') ?? null`);
-    const tick = (id) => ev(`document.getElementById(${JSON.stringify(id)}).click()`);
     // One entry per permission in the account's panel: its name, and either "Allowed" or the Allow link's address.
     const perms = (alias) =>
       ev(`JSON.stringify((() => {
@@ -830,33 +857,47 @@ describe("account page in headless Chrome", { skip }, () => {
     const openPerms = (alias) => ev(`__t.row(${JSON.stringify(alias)}).querySelector('button[aria-controls^="perms-"]').click()`);
     const subOf = async (alias) => (await ev("fetch('/api/state').then((r) => r.json())")).accounts.find((a) => a.alias === alias).sub;
 
-    test("each add control lists one tick box per service the server offers, and ticks only change the link", async () => {
+    const wizTick = (id) => click(`#wiz-svc-${id}`);
+
+    test("each provider lists one tick box per service the server offers, and ticks only change the link", async () => {
       await visit("three");
-      assert.equal(await ev("!!document.getElementById('want-settings') || !!document.getElementById('want-ms-settings')"), false);
-      const boxes = await ev(`JSON.stringify([...document.querySelectorAll('.add-form .opt')].map((l) => ({ id: l.querySelector('input').id, text: l.querySelector('span').firstChild.textContent, hint: l.querySelector('small').textContent, inLabel: l.getAttribute('for') === l.querySelector('input').id })))`).then(JSON.parse);
-      for (const [id, text] of [["want-google-settings", "Also allow Mail settings"], ["want-google-calendar", "Also allow Calendar"], ["want-google-files", "Also allow Files"], ["want-microsoft-settings", "Also allow Mail settings"], ["want-microsoft-calendar", "Also allow Calendar"], ["want-microsoft-files", "Also allow Files"]]) {
-        assert.deepEqual(boxes.find((b) => b.id === id), { id, text, hint: boxes.find((b) => b.id === id)?.hint, inLabel: true });
-      }
-      assert.ok(boxes.every((b) => b.hint.length > 0));
-      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start");
-      await tick("want-google-settings");
-      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start?services=settings");
-      await tick("want-google-calendar");
-      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start?services=settings,calendar");
-      await tick("want-google-settings");
-      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start?services=calendar");
-      await tick("want-google-calendar");
-      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start");
-      await tick("want-microsoft-calendar");
-      assert.equal(await hrefOf('.add-form a.button[href^="/microsoft/start"]'), "/microsoft/start?services=calendar");
-      assert.equal(await hrefOf('.add-form a.button[href^="/google/start"]'), "/google/start", "the Google link is not affected by Microsoft ticks");
+      await startWizard("google");
+      await waitFor("document.getElementById('wiz-h')?.textContent === 'What may Postie use for this Google account?'", "the access step");
+      const boxes = await ev(`JSON.stringify([...document.querySelectorAll('.wizard .opt-card:not(.locked)')].map((l) => ({ id: l.querySelector('input').dataset.fk, name: l.querySelector('.opt-name').textContent, hint: l.querySelector('small').textContent, inLabel: l.getAttribute('for') === l.querySelector('input').id, checked: l.querySelector('input').checked })))`).then(JSON.parse);
+      assert.deepEqual(boxes.map((b) => [b.id, b.name]), [["wiz-svc:settings", "Mail settings"], ["wiz-svc:calendar", "Calendar"], ["wiz-svc:files", "Files"], ["wiz-svc:contacts", "Contacts"], ["wiz-svc:tasks", "Tasks"]]);
+      assert.ok(boxes.every((b) => b.hint.length > 0 && b.inLabel && !b.checked));
+      assert.match(await ev("document.querySelector('.opt-card.locked').textContent"), /Mail.*Always included/);
+      assert.equal(await signinHref(), "/google/start");
+      await click(fkSel("wiz-back"));
+      await wizTick("settings");
+      assert.equal(await signinHref(), "/google/start?services=settings");
+      await click(fkSel("wiz-back"));
+      assert.equal(await ev("document.getElementById('wiz-svc-settings').checked"), true, "a tick survives going back");
+      await wizTick("calendar");
+      assert.equal(await signinHref(), "/google/start?services=settings,calendar");
+      await click(fkSel("wiz-back"));
+      await wizTick("settings");
+      assert.equal(await signinHref(), "/google/start?services=calendar");
+      await click(fkSel("wiz-back"));
+      await wizTick("calendar");
+      assert.equal(await signinHref(), "/google/start");
+      await click(fkSel("wiz-back"));
+      await click(fkSel("wiz-back"));
+      await click(fkSel("wiz-p:microsoft"));
+      assert.equal(await ev("[...document.querySelectorAll('.wizard .opt-card input')].filter((i) => i.checked).length"), 0, "ticks do not carry over to another provider");
+      assert.deepEqual(await ev("JSON.stringify([...document.querySelectorAll('.wizard .opt-card:not(.locked) input')].map((i) => i.dataset.fk))").then(JSON.parse), ["wiz-svc:settings", "wiz-svc:calendar", "wiz-svc:files", "wiz-svc:contacts", "wiz-svc:tasks"]);
+      await wizTick("calendar");
+      assert.equal(await signinHref(), "/microsoft/start?services=calendar");
       assert.equal(requests.length + starts.length, 0, "ticking sends nothing");
     });
 
     test("an account added with a tick shows that service as allowed", async () => {
       await visit("three");
-      await tick("want-google-calendar");
-      await send("Page.navigate", { url: `${base}${await hrefOf('.add-form a.button[href^="/google/start"]')}` });
+      await startWizard("google");
+      await wizTick("calendar");
+      const href = await signinHref();
+      assert.equal(href, "/google/start?services=calendar");
+      await send("Page.navigate", { url: `${base}${href}` });
       await waitFor("location.pathname === '/' && !!document.querySelector('tbody.berth .address') && [...document.querySelectorAll('tbody.berth')].length === 4", "added account row");
       await ev(PAGE_HELPERS);
       assert.deepEqual(starts, [{ path: "/google/start", services: ["calendar"], account: null }]);
@@ -1021,6 +1062,209 @@ describe("account page in headless Chrome", { skip }, () => {
       await ev(`for (const r of __t.rows()) r.querySelector('button[aria-controls^="perms-"]').click()`);
       assert.doesNotMatch(await bodyText(), /\[object|undefined|NaN/);
       assert.deepEqual(await problems("three"), []);
+    });
+  });
+
+  describe("area strip and permission request", () => {
+    const subOf = async (alias) => (await ev("fetch('/api/state').then((r) => r.json())")).accounts.find((a) => a.alias === alias).sub;
+    const strip = (alias) =>
+      ev(`JSON.stringify({ label: __t.row(${JSON.stringify(alias)}).querySelector('.area-strip').getAttribute('aria-label'), slots: [...__t.row(${JSON.stringify(alias)}).querySelectorAll('.area-strip .area-slot')].map((li) => ({ cls: li.className, name: li.textContent.trim() })) })`).then(JSON.parse);
+    const requestButtonText = (alias) => ev(`__t.row(${JSON.stringify(alias)}).querySelector('button.request-btn')?.textContent ?? null`);
+    const AREAS = ["Mail", "Calendar", "Files", "Contacts", "Tasks"];
+    const slot = (state, name) => ({ cls: `area-slot ${{ "on": "on", "needs permission": "needs", "allowed, switched off": "off", "not available for this account": "na" }[state]}`, name: `${name}: ${state}` });
+    const row = (...states) => states.map((state, i) => slot(state, AREAS[i]));
+
+    async function openRequest(alias) {
+      await ev(`__t.row(${JSON.stringify(alias)}).querySelector('button.request-btn').click()`);
+      await waitFor("!!document.querySelector('dialog.request-dialog[open]')", "the request dialog");
+    }
+    // Box state in page order, the Continue link, and whether the two agree.
+    const dialog = () =>
+      ev(`JSON.stringify((() => {
+        const d = document.querySelector('dialog.request-dialog');
+        const go = d.querySelector('[data-fk$="|req-go"]');
+        const boxes = [...d.querySelectorAll('input[type="checkbox"]')].map((i) => ({ id: i.dataset.fk.split('|req:')[1], checked: i.checked }));
+        return { heading: d.querySelector('h2').textContent, boxes, href: go.getAttribute('href'), disabled: go.getAttribute('aria-disabled') };
+      })())`).then(JSON.parse);
+    const ticked = (d) => d.boxes.filter((b) => b.checked).map((b) => b.id);
+    const tickReq = (sub, id) => ev(`document.querySelector('[data-fk="${sub}|req:${id}"]').click()`);
+    const press = (sub, name) => ev(`document.querySelector('[data-fk="${sub}|${name}"]').click()`);
+    // The link must be exactly what the ticked boxes say, or none and aria-disabled when nothing is ticked.
+    function assertLink(d, sub) {
+      const ids = ticked(d);
+      if (ids.length) {
+        assert.equal(d.href, `/google/start?account=${sub}&services=${ids.join(",")}`);
+        assert.equal(d.disabled, null);
+      } else {
+        assert.equal(d.href, null);
+        assert.equal(d.disabled, "true");
+      }
+    }
+
+    test("every row has one slot per area, in the same order, with a state class and an accessible name", async () => {
+      await visit("three");
+      for (const alias of ["personal", "studio", "work"]) {
+        const r = await strip(alias);
+        assert.equal(r.label, `Areas for ${alias}`);
+        assert.deepEqual(r.slots, row("on", "needs permission", "needs permission", "needs permission", "needs permission"), alias);
+      }
+    });
+
+    test("slots tell on, needs permission and not available apart for each provider", async () => {
+      await visit("providers");
+      assert.deepEqual((await strip("google")).slots, row("on", "on", "needs permission", "needs permission", "needs permission"));
+      assert.deepEqual((await strip("microsoft")).slots, row("on", "on", "needs permission", "needs permission", "needs permission"));
+      assert.deepEqual((await strip("zoho")).slots, row("on", "on", "not available for this account", "needs permission", "not available for this account"));
+    });
+
+    test("an area that is allowed but has every switch off reads allowed, switched off", async () => {
+      await visit("requests");
+      assert.deepEqual((await strip("dimmed")).slots, row("on", "allowed, switched off", "on", "on", "on"));
+      assert.deepEqual((await strip("ready")).slots, row("on", "on", "on", "on", "on"));
+    });
+
+    test("the request button shows how many areas wait, and is absent when nothing can be requested", async () => {
+      await visit("three");
+      assert.equal(await requestButtonText("personal"), "Request permissions for personal, 4 areas need permission");
+      await visit("requests");
+      assert.equal(await requestButtonText("fresh"), "Request permissions for fresh, 4 areas need permission");
+      assert.equal(await requestButtonText("partial"), "Request permissions for partial, 3 areas need permission");
+      assert.equal(await requestButtonText("ready"), null);
+    });
+
+    test("the dialog starts with the areas ticked and add-ons not, and ticks change the link exactly", async () => {
+      await visit("requests");
+      const sub = await subOf("fresh");
+      await openRequest("fresh");
+      let d = await dialog();
+      assert.equal(d.heading, "Request permissions for fresh");
+      assert.deepEqual(d.boxes, [["settings", false], ["calendar", true], ["files", true], ["contacts", true], ["tasks", true], ["calendar_invites", false]].map(([id, checked]) => ({ id, checked })));
+      assert.equal(d.href, `/google/start?account=${sub}&services=calendar,files,contacts,tasks`);
+      assertLink(d, sub);
+      await tickReq(sub, "settings");
+      d = await dialog();
+      assert.equal(d.href, `/google/start?account=${sub}&services=settings,calendar,files,contacts,tasks`);
+      await tickReq(sub, "files");
+      d = await dialog();
+      assert.equal(d.href, `/google/start?account=${sub}&services=settings,calendar,contacts,tasks`);
+      assertLink(d, sub);
+      assert.equal(requests.length + starts.length, 0, "ticking sends nothing");
+    });
+
+    test("Clear leaves Continue with no link and aria-disabled, and Select all ticks everything", async () => {
+      await visit("requests");
+      const sub = await subOf("fresh");
+      await openRequest("fresh");
+      await press(sub, "req-none");
+      let d = await dialog();
+      assert.deepEqual(ticked(d), []);
+      assert.equal(d.href, null);
+      assert.equal(d.disabled, "true");
+      const before = await ev("location.href");
+      await ev(`document.querySelector('[data-fk="${sub}|req-go"]').click()`);
+      await settle();
+      assert.equal(await ev("location.href"), before, "a disabled Continue goes nowhere");
+      assert.equal(await ev("!!document.querySelector('dialog.request-dialog[open]')"), true);
+      await press(sub, "req-all");
+      d = await dialog();
+      assert.deepEqual(ticked(d), ["settings", "calendar", "files", "contacts", "tasks", "calendar_invites"]);
+      assertLink(d, sub);
+      await press(sub, "req-none");
+      assertLink(await dialog(), sub);
+    });
+
+    test("ticking an add-on ticks its area, and unticking the area unticks its add-ons", async () => {
+      await visit("requests");
+      const sub = await subOf("fresh");
+      await openRequest("fresh");
+      await press(sub, "req-none");
+      await tickReq(sub, "calendar_invites");
+      let d = await dialog();
+      assert.deepEqual(ticked(d), ["calendar", "calendar_invites"]);
+      assert.equal(d.href, `/google/start?account=${sub}&services=calendar,calendar_invites`);
+      assertLink(d, sub);
+      await tickReq(sub, "calendar");
+      d = await dialog();
+      assert.deepEqual(ticked(d), []);
+      assertLink(d, sub);
+      await press(sub, "req-all");
+      await tickReq(sub, "calendar");
+      d = await dialog();
+      assert.deepEqual(ticked(d), ["settings", "files", "contacts", "tasks"]);
+      assertLink(d, sub);
+      await tickReq(sub, "calendar_invites");
+      d = await dialog();
+      assert.deepEqual(ticked(d), ["settings", "calendar", "files", "contacts", "tasks", "calendar_invites"]);
+      assertLink(d, sub);
+    });
+
+    test("an add-on stays independent when its area is already included or allowed", async () => {
+      await visit("requests");
+      const sub = await subOf("fresh");
+      await openRequest("fresh");
+      await press(sub, "req-none");
+      await tickReq(sub, "settings");
+      let d = await dialog();
+      assert.deepEqual(ticked(d), ["settings"], "Mail settings sits under Mail, which is always included");
+      await tickReq(sub, "settings");
+      assert.deepEqual(ticked(await dialog()), []);
+      await press(sub, "req-cancel");
+      await waitFor("!document.querySelector('dialog.request-dialog')", "the dialog to close");
+      const partial = await subOf("partial");
+      await openRequest("partial");
+      d = await dialog();
+      assert.ok(!d.boxes.some((b) => b.id === "calendar"), "Calendar is allowed, so it is not offered");
+      assert.deepEqual(ticked(d), ["files", "contacts", "tasks"]);
+      await tickReq(partial, "calendar_invites");
+      d = await dialog();
+      assert.deepEqual(ticked(d), ["files", "contacts", "tasks", "calendar_invites"]);
+      assertLink(d, partial);
+      await tickReq(partial, "files");
+      assert.deepEqual(ticked(await dialog()), ["contacts", "tasks", "calendar_invites"], "unticking another area leaves the add-on");
+    });
+
+    test("Escape closes the dialog, removes it, and puts focus back on the opener", async () => {
+      await visit("requests");
+      const sub = await subOf("fresh");
+      await openRequest("fresh");
+      assert.equal(await ev("document.querySelector('dialog.request-dialog').matches(':modal')"), true);
+      for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await waitFor("!document.querySelector('dialog.request-dialog')", "the dialog to go");
+      assert.equal(await ev("document.activeElement?.dataset.fk"), `${sub}|request`);
+      assert.deepEqual(await problems("requests"), []);
+    });
+
+    test("following Continue grants the areas and says permissions were updated, while a normal add says account added", async () => {
+      await visit("requests");
+      const sub = await subOf("fresh");
+      await openRequest("fresh");
+      await ev(`document.querySelector('[data-fk="${sub}|req-go"]').click()`);
+      await waitFor("document.getElementById('notice')?.hidden === false && /Permissions updated for/.test(document.getElementById('notice').textContent)", "the permissions notice");
+      await ev(PAGE_HELPERS);
+      assert.equal(await ev("document.getElementById('notice').textContent.replace('Dismiss', '')"), "Permissions updated for fresh.");
+      assert.deepEqual(starts, [{ path: "/google/start", services: ["calendar", "files", "contacts", "tasks"], account: sub }]);
+      assert.deepEqual((await strip("fresh")).slots, row("on", "on", "on", "on", "on"));
+      assert.equal(await requestButtonText("fresh"), "Request permissions for fresh", "no areas wait now, but add-ons can still be asked for");
+      await visit("requests");
+      await startWizard("google");
+      const href = await signinHref();
+      await send("Page.navigate", { url: `${base}${href}` });
+      await waitFor("document.getElementById('notice')?.hidden === false", "the added notice");
+      assert.equal(await ev("document.getElementById('notice').textContent.replace('Dismiss', '')"), "Account added as added-1.");
+    });
+
+    test("the dialog fits a 320px screen without sideways scrolling", async () => {
+      await visit("requests", { width: 320, height: 640 });
+      await openRequest("fresh");
+      const m = await ev(`JSON.stringify((() => {
+        const d = document.querySelector('dialog.request-dialog');
+        const r = d.getBoundingClientRect();
+        return { iw: innerWidth, page: document.documentElement.scrollWidth, left: r.left, right: r.right, inner: d.scrollWidth, client: d.clientWidth };
+      })())`).then(JSON.parse);
+      assert.equal(m.iw, 320);
+      assert.ok(m.page <= m.iw, `page is ${m.page}px wide`);
+      assert.ok(m.left >= 0 && m.right <= m.iw, `dialog spans ${m.left} to ${m.right}`);
+      assert.ok(m.inner <= m.client, `dialog content is ${m.inner}px in ${m.client}px`);
     });
   });
 

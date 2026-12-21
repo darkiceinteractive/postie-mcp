@@ -139,6 +139,12 @@ The "other" and People permissions are only used to find people you have written
 - Tick it on the **Access** step of **Add an account** before you sign in. For Zoho, link the account first so Postie can check which services are available in that data centre.
 - On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
 
+To ask for several services at once, use **Request permissions** beside the row of area icons on the account.
+
+The row shows small icons, one for each installed area, always in the same order: Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. A filled icon means the area is on. A plain outline means it is allowed but every switch for it is off. A grey icon with a dashed outline means it needs permission. A faint icon means it is not available for that account.
+
+Beside the icons, **Request permissions** shows how many areas need permission. It opens a pop-up for that one account with every permission that can be asked for as a tick box. Areas that need permission start ticked. Add-ons such as Mail settings start unticked, and ticking one also ticks its area when that area still needs permission. Unticking the area unticks its add-ons. Use **Select all** or **Clear**, then **Continue to Google**, **Continue to Microsoft** or **Continue to Zoho**. Postie sends one permission request for everything ticked. Nothing already allowed is removed, and you can still leave things out on the provider's own screen. When you return, the page says "Permissions updated for" and the account's short name. The per-area **Allow** button in the Areas panel still works.
+
 If you sign in with a different mailbox than the one you pressed Allow on, nothing is saved and the page says so.
 
 To withdraw a service, switch the tools off on the accounts page, or remove the mailbox and add it again without that tick. Postie does not drop a permission at the provider by itself.
@@ -169,7 +175,7 @@ Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same conn
 
 Without Mail, linking asks for `ZohoMail.accounts.READ` and `ZohoMail.folders.READ`. With Mail, Postie also asks for `ZohoMail.tags.READ`, `ZohoMail.tags.CREATE`, `ZohoMail.messages.READ`, `ZohoMail.messages.UPDATE`, `ZohoMail.messages.CREATE` and `ZohoMail.messages.DELETE`. It reads the mailbox's data centre from Zoho when you sign in. Supported regions are the US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.
 
-To add permissions, open the linked account, choose the area and select **Allow**. Each request includes the permissions the account already holds. Leave every optional service off to use Mail on its own. [Provider coverage](provider-coverage.md) lists limits by area.
+To add permissions, open the linked account, choose the area and select **Allow**, or use **Request permissions** to ask for several at once. Each request includes the permissions the account already holds. Leave every optional service off to use Mail on its own. [Provider coverage](provider-coverage.md) lists limits by area.
 
 | Optional area | Reading | Additional permissions for changes |
 | --- | --- | --- |

@@ -6,6 +6,7 @@
 //   missing    signed out, secrets missing (setup checklist)
 //   zero       signed in, no accounts
 //   three      signed in, 3 accounts: working default, needs permissions, sign in again
+//   requests   signed in, 4 google accounts for the strip and request dialog: nothing to request, an area allowed but switched off, an add-on whose area needs permission, an add-on whose area is allowed
 //   twelve     signed in, 12 accounts with long addresses (one recovers on Check, one fails Check)
 //   error      signed in is unknown: /api/state answers 500
 //   setup      first run with SETUP_CODE set: setup page; a good POST /api/setup turns it ready
@@ -26,7 +27,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "public")
 export const requests = []; // account API calls received, for tests to assert on
 export const starts = []; // /google/start and /microsoft/start requests received: { path, services, account }
 const DEFAULT_SCENARIO = "three";
-const SCENARIOS = ["chat", "providers", "sheets", "signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
+const SCENARIOS = ["chat", "providers", "requests", "sheets", "signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
 
 // Fake values for the setup scenario. The right code saves; two others stand in for server refusals.
 export const STUB_SETUP_CODE = "stub-setup-code-0001";
@@ -143,6 +144,16 @@ function fixtures(name) {
   if (name === "providers") {
     return ["google", "microsoft", "zoho"].map((provider, i) =>
       makeAccount(i + 1, provider + "@example.test", provider, "ok", { provider, services: ["calendar"] }));
+  }
+  if (name === "requests") {
+    const ready = makeAccount(1, "ready@example.test", "ready", "ok", { isDefault: true, services: ["settings", "calendar", "files", "contacts", "tasks"] });
+    ready.services.calendar_invites = true;
+    return [
+      ready,
+      makeAccount(2, "dimmed@example.test", "dimmed", "ok", { services: ["calendar", "files", "contacts", "tasks"], groups: { calendar: false, calendar_edit: false, invite: false } }),
+      makeAccount(3, "fresh@example.test", "fresh", "ok"),
+      makeAccount(4, "partial@example.test", "partial", "ok", { services: ["calendar"] }),
+    ];
   }
   if (name === "three" || name === "chat") {
     return [
@@ -290,6 +301,10 @@ async function api(req, res, url, name) {
     }
     if (name === "providers") {
       const services = [...SERVICES, { id: "calendar_zoho_create", areaId: "calendar", label: "Zoho event creation", description: "Create Zoho calendar events", providers: ["zoho"] }];
+      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
+    }
+    if (name === "requests") {
+      const services = [...SERVICES, { id: "calendar_invites", areaId: "calendar", label: "Calendar invites", description: "Reply to invitations", providers: ["google", "microsoft"] }];
       return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
     }
     if (name === "chat") {
