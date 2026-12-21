@@ -792,11 +792,11 @@ export class Hub extends DurableObject<Env> {
 
   private resolve(ref: string): Row | undefined {
     const all = this.rows();
-    if (ref.toLowerCase() === "default") return all.find((r) => r.is_default === 1);
     const q = ref.toLowerCase();
+    if (q === "default") return all.find((r) => r.is_default === 1);
     const alias = all.find((r) => r.alias.toLowerCase() === q);
     if (alias) return alias;
-    // Different providers can share an address. The default and sort order must never break a tie.
+    // Two providers can share an address. Changing the default must never break a tie.
     const matches = all.filter((r) => r.email.toLowerCase() === q);
     return matches.length === 1 ? matches[0] : undefined;
   }
@@ -1339,6 +1339,7 @@ export class Hub extends DurableObject<Env> {
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
     let gap = false;
+    // Provider message IDs are scoped to the mailbox, including while trimming the overlap window.
     const times = new Map<string, Map<string, number>>();
     settled.forEach((s, i) => {
       const r = rows[i];

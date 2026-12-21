@@ -15,6 +15,7 @@ import { CHAT_SCOPES } from "../src/chat-tools";
 import { encodeCursor } from "../src/events";
 import { MCP_BODY_LIMIT, mcpResponse, prepareMcp } from "../src/mcp-transport";
 import { AREAS } from "../src/areas";
+import { version } from "../package.json";
 import type { Env } from "../src/env";
 import { resolveEnv } from "../src/setup";
 
@@ -424,10 +425,67 @@ describe("MCP endpoint and sign-in", () => {
     }
   });
 
+  it("serves a finite gzip catalogue without caching permissions or compressing calls", async () => {
+    const a = await seed("reader@example.test");
+    const token = await bearer();
+    const post = (method: string, params: object = {}, encoding = "gzip") => send("/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream", "accept-encoding": encoding },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 12, method, params }),
+    });
+    const list = async () => {
+      const res = await post("tools/list");
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      expect(res.headers.get("vary")).toMatch(/accept-encoding/i);
+      expect(res.headers.get("content-encoding")).toBe("gzip");
+      // The Worker test client's fetch already decodes the negotiated body.
+      const text = await res.text();
+      return JSON.parse(text.split("\n").find(s => s.startsWith("data:"))?.slice(5) ?? text).result.tools;
+    };
+    const original = (await rpc(token, "tools/list")).body.result.tools;
+    expect(await list()).toEqual(original);
+    // The catalogue is the installed tools, so a switch never needs rediscovery; the Hub refuses the call instead.
+    await stub().setSwitch(a.sub, { group: "read" }, false);
+    expect(await list()).toEqual(original);
+    const refused = await rpc(token, "tools/call", { name: "search", arguments: { account: a.alias, query: "x" } });
+    expect(refused.body.error ?? refused.body.result?.isError).toBeTruthy();
+    await stub().setSwitch(a.sub, { group: "read" }, true);
+    expect(await list()).toEqual(original);
+    for (const res of [
+      await post("tools/list", {}, "gzip;q=0, *"),
+      await post("tools/call", { name: "list_accounts", arguments: {} }),
+      await post("events/list"),
+    ]) {
+      expect(res.headers.get("content-encoding")).toBeNull();
+      expect(await res.text()).toContain("result");
+    }
+  });
+
+  it("returns the same enabled catalogue for modern JSON and legacy discovery", async () => {
+    await seed("reader@example.test");
+    const token = await bearer();
+    const expected = (await rpc(token, "tools/list")).body.result.tools;
+    const response = await send("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream",
+        "mcp-method": "tools/list", "mcp-protocol-version": "2026-07-28", "accept-encoding": "gzip",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/list", params: { _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "t", version: "1" },
+        "io.modelcontextprotocol/clientCapabilities": {},
+      } } }),
+    });
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    expect(await response.json()).toMatchObject({ id: 7, result: { tools: expected } });
+  });
+
   it("advertises the events extension and answers events/list and events/poll", async () => {
     await seed("a@example.test");
     const token = await bearer();
     const init = await rpc(token, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(init.body.result.serverInfo.version).toBe(version);
     expect(init.body.result.capabilities.extensions).toEqual({ "io.modelcontextprotocol/events": {} });
     const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "t", version: "1" }, "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/events": {} } } };
     const discover = await send("/mcp", {

@@ -167,7 +167,7 @@ export class GmailClient {
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       });
       if (res.status === 401 && attempt === 0 && mayRetry) {
-        await res.body?.cancel();
+        await res.body?.cancel().catch(() => {});
         continue;
       }
       if (!res.ok) {

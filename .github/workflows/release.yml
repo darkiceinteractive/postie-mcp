@@ -43,6 +43,7 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
           POSTIE_ALPHA_1_SHA: ${{ vars.POSTIE_ALPHA_1_SHA }}
+          POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
         run: |
           channel="$(node scripts/verify-release.mjs)"
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
@@ -86,6 +87,7 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
           PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
           POSTIE_ALPHA_1_SHA: ${{ vars.POSTIE_ALPHA_1_SHA }}
+          POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
         run: |
           test "$(node scripts/verify-release.mjs)" = "$CHANNEL"
           archive="$(npm pack --ignore-scripts --offline --silent)"
@@ -93,6 +95,6 @@ jobs:
           test "$actual" = "$EXPECTED"
           case "$CHANNEL" in
             alpha) npm stage publish --ignore-scripts --access public --tag alpha "./$archive" ;;
-            stable) npm stage publish --ignore-scripts --access public "./$archive" ;;
+            stable) npm stage publish --ignore-scripts --access public --tag latest "./$archive" ;;
             *) exit 1 ;;
           esac

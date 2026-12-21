@@ -41,15 +41,20 @@ export async function prepareMcp(request: Request): Promise<Response | { request
 function acceptsGzip(request: Request) {
   const offered = request.cf?.clientAcceptEncoding ?? request.headers.get("accept-encoding");
   if (typeof offered !== "string") return false;
-  let wildcard = false;
+  let wildcard = 0;
+  let gzip: number | undefined;
+  let identity = 0;
   for (const part of offered.toLowerCase().split(",")) {
     const [encoding, ...params] = part.trim().split(/\s*;\s*/);
-    const q = params.find((p) => p.startsWith("q="));
-    const weight = q ? Number(q.slice(2)) : 1;
-    if (encoding === "gzip") return weight > 0 && weight <= 1;
-    if (encoding === "*") wildcard = weight > 0 && weight <= 1;
+    const q = params.find((p) => /^q\s*=/.test(p));
+    const raw = q ? Number(q.slice(q.indexOf("=") + 1)) : 1;
+    const weight = raw > 0 && raw <= 1 ? raw : 0;
+    if (encoding === "gzip") gzip = weight;
+    if (encoding === "identity") identity = weight;
+    if (encoding === "*") wildcard = weight;
   }
-  return wildcard;
+  const supported = gzip ?? wildcard;
+  return supported > 0 && supported >= identity;
 }
 
 // Discovery returns one finite catalog, even when the legacy transport wraps it in an SSE event.
