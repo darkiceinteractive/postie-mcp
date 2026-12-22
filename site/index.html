@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Postie | One MCP connector for Gmail, Outlook and Zoho Mail</title>
-<meta name="description" content="Search and organise Gmail and Outlook accounts with one self-hosted MCP connector. Try Zoho Mail, calendars, files, contacts and more in the opt-in alpha.">
+<meta name="description" content="Connect Google, Microsoft and Zoho accounts to one self-hosted MCP connector for mail, calendars, files, contacts, tasks, documents and chat.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -33,10 +33,10 @@
     <div class="wrap hero">
       <div>
         <h1>One connector for all your mailboxes</h1>
-        <p class="lede">Search Gmail and Outlook together or choose one account by name. Postie runs in your own Cloudflare account. The opt-in <a href="#contribute">0.3.0-alpha.1 preview</a> adds Zoho Mail and eight more areas.</p>
+        <p class="lede">Search Gmail, Outlook and Zoho Mail together or choose one account by name. Postie runs in your own Cloudflare account and also works with calendars, files, contacts, tasks, documents and chat.</p>
 
         <div class="notice">
-          <p class="notice-head"><span>Stable on npm · 0.2.1</span><span>Run in a terminal</span></p>
+          <p class="notice-head"><span>On npm · 0.3.0</span><span>Run in a terminal</span></p>
           <div class="notice-cmd">
             <code>npx postie-mcp</code>
             <button class="copy primary" type="button">Copy</button>
@@ -169,7 +169,7 @@
   <section class="band" id="permissions">
     <div class="wrap">
       <h2>Permissions for each account</h2>
-      <p class="lede">Choose what your client can do in each account. The first five groups cover mail on stable 0.2.1. The remaining examples require the opt-in alpha and vary by provider.</p>
+      <p class="lede">Choose what your client can do in each account. The first five groups cover mail. The other areas need extra permissions at the provider, and what each provider supports differs.</p>
 
       <div class="split">
         <div>
@@ -264,7 +264,7 @@
         </div>
       </div>
       <dl class="board">
-        <div><dt>Which accounts</dt><dd>Stable 0.2.1 supports personal Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes. Zoho Mail requires the opt-in alpha. Register a separate app for each provider you use.</dd></div>
+        <div><dt>Which accounts</dt><dd>Personal Gmail, Google Workspace, Outlook.com, Microsoft 365 and Zoho Mail. Register a separate app for each provider you use.</dd></div>
         <div><dt>Docker</dt><dd>A Docker image is included for running it on your own machine instead of Cloudflare. It is experimental.</dd></div>
       </dl>
     </div>
@@ -315,18 +315,17 @@
 
   <section class="band" id="contribute">
     <div class="wrap">
-      <h2>Contribute and try the alpha</h2>
+      <h2>Contribute and check</h2>
       <div class="cols">
         <div>
           <h3>Contribute</h3>
           <p>It is free, under the AGPL-3.0 licence, and contributions are welcome. The code and the issue list are at <a href="https://github.com/darkiceinteractive/postie-mcp">https://github.com/darkiceinteractive/postie-mcp</a>.</p>
         </div>
         <div>
-          <h3>Opt-in testing · 0.3.0-alpha.1</h3>
+          <h3>What has been checked</h3>
           <ul class="ruled">
-            <li>Try Zoho Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat.</li>
-            <li>Use a separate test installation and disposable accounts. Keep your stable installation on 0.2.1.</li>
-            <li>See the <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">alpha handbook</a> and <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/provider-coverage.md">provider differences</a>.</li>
+            <li>The automated checks use synthetic providers. Live provider acceptance is separate.</li>
+            <li>See the <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">handbook</a> and <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/provider-coverage.md">provider differences</a>.</li>
           </ul>
         </div>
       </div>
@@ -339,7 +338,7 @@
       <div>
         <p class="lede">One command, about half an hour.</p>
         <div class="notice">
-          <p class="notice-head"><span>Stable on npm · 0.2.1</span><span>Run in a terminal</span></p>
+          <p class="notice-head"><span>On npm · 0.3.0</span><span>Run in a terminal</span></p>
           <div class="notice-cmd">
             <code>npx postie-mcp</code>
             <button class="copy primary" type="button">Copy</button>

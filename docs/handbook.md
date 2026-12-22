@@ -2,9 +2,9 @@
 
 ## Start with a test account
 
-This guide covers the 0.3 alpha. The default installer follows the stable release. For a local trial from the alpha checkout, run `npm ci` and `node scripts/research-preview.mjs`. Open `http://127.0.0.1:8791/`. The preview needs ports 8791 and 8792. It uses synthetic Google and Microsoft accounts. Zoho, external delivery, sharing and calendar changes are outside this preview. Stop it with Ctrl+C.
+This guide covers 0.3.0. The automated checks use synthetic providers. Live provider acceptance is separate. For a local trial from a source checkout, run `npm ci` and `node scripts/research-preview.mjs`. Open `http://127.0.0.1:8791/`. The preview needs ports 8791 and 8792. It uses synthetic Google and Microsoft accounts. Zoho, external delivery, sharing and calendar changes are outside this preview. Stop it with Ctrl+C.
 
-For a separate test installation, check the version before you begin. The wizard starts with Mail. Choose the full set you intend to keep. For a command-line plan, use `node cli/bin.mjs deploy --areas mail,calendar,files` from the alpha checkout. Without `--yes` it prints the plan and stops. Using an existing Worker name can replace it. Missing areas are disabled. A server with no `POSTIE_AREAS` setting exposes all areas for compatibility. An invalid selection enables none.
+For a separate test installation, check the version before you begin. The wizard starts with Mail. Choose the full set you intend to keep. For a command-line plan, use `node cli/bin.mjs deploy --areas mail,calendar,files` from a source checkout. Without `--yes` it prints the plan and stops. Using an existing Worker name can replace it. Missing areas are disabled. A server with no `POSTIE_AREAS` setting exposes all areas for compatibility. An invalid selection enables none.
 
 The supplied standalone `workerd.capnp` does not bind `POSTIE_AREAS` or `CALENDAR_PUSH`. It offers all areas subject to account permissions and switches, with calendar polling only. Setting a container environment variable alone will not change this configuration.
 

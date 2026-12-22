@@ -1,0 +1,31 @@
+# Postie
+
+> Postie is an open-source (AGPL-3.0), self-hosted MCP server for many Google, Microsoft and Zoho accounts. You run it in your own Cloudflare account and connect MCP clients to it. Version 0.3.0 has 84 tools across nine areas: mail, calendar, files, contacts, tasks, docs, sheets, slides and chat. What each provider supports differs.
+
+The npm package `postie-mcp` is an installer and setup command line tool that deploys the server to your own Cloudflare account. It is not a local stdio server, and there is no shared hosted address: your server's connector address is your own server address plus `/mcp`.
+
+`npx postie-mcp` installs 0.3.0. You choose which of the nine areas to install. The automated checks use synthetic providers. Live provider acceptance is separate. Sending, sharing, invitations and text or cell replacement have switches that start off.
+
+## Site
+
+- [Product](https://postie-mcp.darkice.app/): what Postie does, per-account permissions, what you need, cost and limits
+- [Setup guide](https://postie-mcp.darkice.app/guide.html): install with the command or the deploy button, then add Google, Microsoft and Zoho mailboxes
+- [Using it](https://postie-mcp.darkice.app/using.html): accounts, permission switches, example requests, connecting clients, updating
+- [Help](https://postie-mcp.darkice.app/help.html): troubleshooting, questions, security and privacy, removal
+
+## Documentation
+
+- [README](https://github.com/darkiceinteractive/postie-mcp/blob/main/README.md): overview, setup, connector addresses and tool groups
+- [Handbook](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md): how to use the nine areas
+- [Setup](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md): provider scopes and regional restrictions
+- [All tools and inputs](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/tools.md): reference for every tool
+- [Provider differences](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/provider-coverage.md): what Google, Microsoft and Zoho each support
+- [Notifications](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/events.md): new mail polling, webhooks and calendar changes
+- [Setup instructions for coding agents](https://github.com/darkiceinteractive/postie-mcp/blob/main/AI-AUTO-SETUP.md): step by step, stopping where a person is needed
+
+## Optional
+
+- [Architecture](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/architecture.md): how a request moves through the server
+- [Security policy](https://github.com/darkiceinteractive/postie-mcp/blob/main/SECURITY.md): how to report a problem
+- [Contributing](https://github.com/darkiceinteractive/postie-mcp/blob/main/CONTRIBUTING.md): rules for changes
+- [Licence](https://github.com/darkiceinteractive/postie-mcp/blob/main/LICENSE): GNU Affero General Public License v3.0 only

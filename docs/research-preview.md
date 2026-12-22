@@ -10,7 +10,7 @@ Open [http://127.0.0.1:8791/](http://127.0.0.1:8791/). The combined MCP endpoint
 
 The preview creates fresh local state for each run and removes it on normal shutdown. It uses synthetic Google and Microsoft accounts and fake providers, with no real account credentials. It checks the accounts page, area catalog, MCP tools and one synthetic read for each of mail, calendar, files, contacts, tasks, chat, sheets, slides and docs on both fake accounts before reporting success. A passing check does not establish that every operation or provider is implemented. Zoho is not included in this preview.
 
-Delivery, sharing and calendar changes are disabled in this preview. Other supported changes affect only disposable synthetic data. The preview is local research software, separate from the stable installation. A forced termination may leave a `.wrangler/research-preview-*` directory behind. Do not connect it to real accounts or expose it beyond loopback.
+Delivery, sharing and calendar changes are disabled in this preview. Other supported changes affect only disposable synthetic data. The preview is local software, separate from any installation. A forced termination may leave a `.wrangler/research-preview-*` directory behind. Do not connect it to real accounts or expose it beyond loopback.
 
 ## Choose how much the client sees
 
@@ -28,6 +28,6 @@ A broad search checks contact matches first. If it finds several plausible addre
 
 **Check access.** Use `postie_status` with no arguments for an overview or with `{"account":"google","area":"calendar"}` for individual switches. It uses saved state without contacting a provider. A linked account can still need a new sign-in. The server can distinguish a missing area, provider setup, account link, missing consent, disabled switch and an unsupported provider or region. It cannot see which other connectors a client has installed. The connection-check skill can offer the relevant address if the client has no Postie tools.
 
-The research wizard starts with Mail and lets the owner review the full selection. Noninteractive deployment requires explicit `--areas` (for example `mail,contacts,calendar` or `all`). The setting `POSTIE_AREAS` controls server availability. An existing research installation without a value keeps all areas. Invalid selections fail closed. The release installer is separate. Never point a research deployment at the stable Worker.
+The setup wizard starts with Mail and lets the owner review the full selection. Noninteractive deployment requires explicit `--areas` (for example `mail,contacts,calendar` or `all`). The setting `POSTIE_AREAS` controls server availability. An existing installation without a value keeps all areas. Invalid selections fail closed.
 
 The preview does not register watches, link accounts or make external deliveries. See [calendar changes](events.md#calendar-changes) for server behaviour outside the synthetic preview.

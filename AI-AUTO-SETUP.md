@@ -1,6 +1,6 @@
 # Set up Postie: instructions for a coding agent
 
-Postie is a self-hosted MCP server for Google, Microsoft and Zoho. Check the requested version and installed areas before setup. The standard npm command follows the stable version. For an authorised trial from a local alpha checkout use `node cli/bin.mjs` instead of `npx postie-mcp` throughout. Keep the alpha separate from any existing installation. See [setup](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md).
+Postie is a self-hosted MCP server for Google, Microsoft and Zoho. Check the requested version and installed areas before setup. The standard npm command follows the current release. See [setup](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md).
 
 ## Rules
 
@@ -45,13 +45,13 @@ npx postie-mcp --version
 npx postie-mcp deploy --help
 ```
 
-For 0.3, confirm the complete set of areas to keep. Valid names are `mail,calendar,files,contacts,tasks,docs,sheets,slides,chat` or `all`. Omitting an area disables it. Replace the example selection below with the agreed list. Use the same Worker name for all steps, including secrets. For the earlier mail-only installer omit the area flags.
+Confirm the complete set of areas to keep. Valid names are `mail,calendar,files,contacts,tasks,docs,sheets,slides,chat` or `all`. Omitting an area disables it. Replace the example selection below with the agreed list. Use the same Worker name for all steps, including secrets.
 
 ```bash
 npx postie-mcp deploy --areas mail,calendar,files
 ```
 
-Without `--yes`, this prints `will_do` and stops. Show the target and selection to the person. Only after approval, repeat the same command with `--yes`. The alpha also requires `--allow-replace` after confirming the separate test target. Keep the returned `url` as `<address>`.
+Without `--yes`, this prints `will_do` and stops. Show the target and selection to the person. Only after approval, repeat the same command with `--yes`. Keep the returned `url` as `<address>`.
 
 ## 3. Google console
 
@@ -107,7 +107,7 @@ npx postie-mcp zoho-steps --url <address>
 
 Read the Zoho API Console steps out one at a time: add a Server-based Application client, set the homepage and the redirect URI `<address>/zoho/callback`, and if the mailboxes are in more than one Zoho data centre, turn on the other data centres in the client's Settings and tick "use the same OAuth credentials for all data centers". They paste the Client ID and Client Secret on their accounts page under **Add a Zoho account**, then add each mailbox. The mailbox's data centre is read from Zoho when they sign in. A data centre outside the list in the steps is refused.
 
-In 0.3, Zoho supports sender address lookup with Settings enabled. Filters are unavailable and an edited draft gets a new ID. Review additional services after linking the account.
+Zoho supports sender address lookup with Settings enabled. Filters are unavailable and an edited draft gets a new ID. Review additional services after linking the account.
 
 ## 7. Connect the requested clients
 
@@ -130,7 +130,7 @@ For a web client, the person follows the manual connector steps in the output an
 
 ## 8. Check it
 
-Call `list_accounts` and check the expected aliases. On 0.3 the smart and combined connectors also offer `postie_status`, which checks saved settings. Confirm one authorised read in a selected area. Avoid changes or broad searches during setup.
+Call `list_accounts` and check the expected aliases. The smart and combined connectors also offer `postie_status`, which checks saved settings. Confirm one authorised read in a selected area. Avoid changes or broad searches during setup.
 
 ## When it goes wrong
 

@@ -5,7 +5,7 @@ Postie can notify an MCP client about incoming mail, sent mail and changes to a 
 ## Short version
 
 - Postie offers `email.received` (new mail), `email.sent` (sent mail) and `calendar.changed` (a changed bounded calendar snapshot).
-- All three support polling and signed HTTPS webhooks on the research server. The local synthetic preview disables callbacks.
+- All three support polling and signed HTTPS webhooks on a deployed server. The local synthetic preview disables callbacks.
 - Check whether your client supports polling, webhooks or both. You can try both delivery methods in the MCP Inspector.
 - A client that can't receive events can ask instead. The `check_new_mail` tool returns what arrived since the last check, and a scheduled task can call it on a timer. See [Clients without events](#clients-without-events).
 

@@ -1,6 +1,6 @@
 {
   "name": "postie-mcp",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0",
   "description": "Self-hosted MCP for Google, Microsoft and Zoho mail, calendars, files, contacts, tasks, documents, spreadsheets, presentations and chat. Capabilities vary by provider.",
   "keywords": [
     "mcp",
@@ -43,6 +43,8 @@
     "coverage:cli": "node --experimental-test-coverage --test-coverage-include='cli/**/*.mjs' --test-coverage-exclude='cli/test/**' --test \"cli/test/*.test.mjs\"",
     "test": "vitest run",
     "test:e2e": "vitest run test/e2e --reporter=verbose",
+    "test:live": "node test/live/run.mjs",
+    "test:live:local": "node test/live/local.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "test:transport": "node scripts/demo.mjs --check",
     "check:release": "node scripts/check-release.mjs",

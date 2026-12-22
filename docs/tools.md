@@ -1,4 +1,4 @@
-# Tool reference for Postie 0.3.0-alpha.1
+# Tool reference for Postie 0.3.0
 
 This reference lists the full installation. Provider support indicates which tools have handlers. Grants, switches, account type, region and file format can limit access. Use postie_status for saved permissions and tools/list for exact input schemas.
 

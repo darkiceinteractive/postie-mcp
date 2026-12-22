@@ -1,6 +1,6 @@
 # Set up Postie
 
-This walkthrough starts with Mail. For the 0.3 alpha, see the [handbook](handbook.md) first. It covers separate test installations, the nine areas, provider differences, troubleshooting and updates. The Deploy button and unversioned installer follow the public project and package respectively.
+This walkthrough starts with Mail. The [handbook](handbook.md) covers the nine areas, provider differences, troubleshooting and updates. The Deploy button and unversioned installer follow the public project and package respectively.
 
 <p align="center"><img src="images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from several pigeonholes into one inbox" width="700"></p>
 
@@ -207,7 +207,7 @@ WorkDrive lists **My Folders** when one team is available. For multiple teams, s
 
 ## Part 6: Connect a client
 
-The combined connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button. The alpha also offers `/mcp/smart` for discovery and individual addresses such as `/mcp/sheets`. These share a single authorisation across the installation. See [the tool reference](tools.md) for each address.
+The combined connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button. Postie also offers `/mcp/smart` for discovery and individual addresses such as `/mcp/sheets`. These share a single authorisation across the installation. See [the tool reference](tools.md) for each address.
 
 **Web and desktop apps**
 
@@ -252,3 +252,5 @@ More in the [README](../README.md#help). Still stuck? [Open an issue](https://gi
 ## Updating later
 
 Sync your copy of the repository on GitHub and Cloudflare redeploys it. Your settings and linked mailboxes stay.
+
+For a command-line installation, run `npx postie-mcp@latest` and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off.

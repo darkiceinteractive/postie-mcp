@@ -1,6 +1,6 @@
 {
   "name": "postie-skills",
-  "version": "0.3.0-alpha.1",
+  "version": "0.3.0",
   "description": "Postie workflows for mail, contacts, files, tasks and calendars, including document text copies, worksheet value copies and one-way calendar reconciliation across accounts.",
   "author": { "name": "Dark Ice Interactive" },
   "homepage": "https://github.com/darkiceinteractive/postie-mcp",

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Using it | Postie</title>
-<meta name="description" content="Connect Postie to an MCP client, choose accounts and permission switches, try example requests and keep stable and alpha installations separate.">
+<meta name="description" content="Connect Postie to an MCP client, choose accounts and permission switches, try example requests and update your installation.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -32,7 +32,7 @@
   <div class="page-head">
     <div class="wrap">
       <h1>Using it</h1>
-      <p class="lede">Manage linked accounts on your own server. In your MCP client, use a short name to choose an account. Stable 0.2.1 covers Gmail and Outlook. Zoho and the other services below are part of the opt-in 0.3.0-alpha.1 release.</p>
+      <p class="lede">Manage linked accounts on your own server. In your MCP client, use a short name to choose an account. Version 0.3.0 covers Google, Microsoft and Zoho across nine areas.</p>
     </div>
   </div>
 
@@ -54,7 +54,7 @@
   <section class="band" id="switches">
     <div class="wrap">
       <h2>Permission switches</h2>
-      <p class="lede">Choose what each client can do with an account using its switches. Clients connected to the same installation share those settings. The examples beyond mail require the alpha and depend on your provider.</p>
+      <p class="lede">Choose what each client can do with an account using its switches. Clients connected to the same installation share those settings. The examples beyond mail need extra permissions and depend on your provider.</p>
       <div class="split">
         <div>
         <dl class="board">
@@ -158,7 +158,7 @@
           </dd>
         </div>
         <div>
-          <dt>Alpha connectors</dt>
+          <dt>Area connectors</dt>
           <dd>
             <p>Use the compact connector for account status and person searches, or choose an installed area such as Sheets. The addresses share authorisation. Control access with the account switches.</p>
             <ul class="vals">
@@ -175,8 +175,8 @@
     <div class="wrap margin">
       <h2>Updating</h2>
       <div>
-        <p class="lede">The stable npm release is 0.2.1. To update a command-line installation, run <code>npx postie-mcp@latest</code> in the same Cloudflare account and confirm the existing Worker name. Keep your keys and settings.</p>
-        <p>For GitHub installations, check the version before syncing and use the existing deployment. Try <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">0.3.0-alpha.1</a> on a separate Worker with test accounts.</p>
+        <p class="lede">The current npm release is 0.3.0. To update a command-line installation, run <code>npx postie-mcp@latest</code> in the same Cloudflare account and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. Keep your keys and settings.</p>
+        <p>For GitHub installations, check the version before syncing and use the existing deployment. The <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/CHANGELOG.md">changelog</a> lists what changed.</p>
         <div class="next">
           <p>Something not working? <a href="help.html#troubleshooting">Troubleshooting</a></p>
           <p><a href="help.html">Help and FAQ</a></p>

@@ -4,26 +4,9 @@
 
 [![Current npm version](https://img.shields.io/npm/v/postie-mcp.svg)](https://www.npmjs.com/package/postie-mcp) · [Release notes](https://github.com/darkiceinteractive/postie-mcp/releases) · [Documentation on Context7](https://context7.com/darkiceinteractive/postie-mcp)
 
-**Live on npm** · The stable installer is [`postie-mcp@0.2.1`](https://www.npmjs.com/package/postie-mcp/v/0.2.1). Run `npx postie-mcp@latest check` to check your setup. [View the published package and distribution tags](https://registry.npmjs.org/postie-mcp).
+**On npm** · [`postie-mcp@0.3.0`](https://www.npmjs.com/package/postie-mcp/v/0.3.0) covers nine areas across Google, Microsoft and Zoho. Run `npx postie-mcp@latest check` to check your setup. [View the published package and distribution tags](https://registry.npmjs.org/postie-mcp). [Changelog](CHANGELOG.md).
 
-<details>
-<summary>Release report · 15 December 2026</summary>
-
-The stable archive downloaded successfully and matched its published SHA-512 integrity. The nine-area release candidate uses a separate channel. Check the [registry tags](https://registry.npmjs.org/postie-mcp) for current availability before using `@alpha`.
-
-| Local checks on 0.3.0-alpha.1 | Result |
-| --- | --- |
-| Worker | 1,328 passed across 89 test files |
-| Worker coverage | 98.88% of lines and 90.95% of branches |
-| Installer and installation link | 120 and 13 passed |
-| Interface, accessibility and preview | 92 passed |
-| Permission checks | 27 provider and service combinations |
-| Account isolation | 18 two-mailbox cases across Google, Microsoft and Zoho |
-| Dependency audits | No known advisories reported |
-
-The permission and isolation checks are included in the Worker count. The tests used simulated providers and local installations. Live sign-in, token renewal, physical devices and upgrade recovery still need testing. See [test scenarios and expected results](docs/test-evidence.md).
-
-</details>
+The automated checks use synthetic providers. Live provider acceptance is separate. See [test scenarios and expected results](docs/test-evidence.md), a dated record from the preview build, and the [live acceptance checklist](docs/release.md#alpha-acceptance).
 
 
 Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. Start with Mail, or choose an area like Calendar or Files. Each account has its own switches.
@@ -32,9 +15,7 @@ Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. 
 
 Open **Help and tool search** on the accounts page to filter guides and tools by provider, area, name or input. Search runs locally. The smart and area addresses use the same authorisation as the combined connector. Restrict access with installed areas, account permissions and switches.
 
-**Testing the 0.3 alpha** See the [private local preview instructions](docs/research-preview.md) to try all nine areas with synthetic accounts, including the compact `/mcp/smart` connector. Use a separate test installation and disposable accounts. The standard npm command follows the stable release. See the [alpha checklist](docs/release.md#alpha-acceptance) for what to verify before upgrading an existing installation.
-
-**Testing from npm** Run `npm view postie-mcp dist-tags --json`. Only if `alpha` resolves to `0.3.0-alpha.1`, run `npx postie-mcp@0.3.0-alpha.1 check` and use a new test Worker. The button below uses the repository source and can differ from the stable installer. Do not use the button to update an existing production Worker.
+**Try it without real accounts** See the [local preview instructions](docs/research-preview.md) to explore the areas with synthetic accounts, including the compact `/mcp/smart` connector. The button below uses the repository source, which can differ from the npm release. Do not use the button to update an existing production Worker.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
 
@@ -140,7 +121,7 @@ Run `npx postie-mcp` and follow it. It will:
 5. Check the server is answering.
 6. Tell you how to connect your client, then open the account page so you can add mailboxes.
 
-To update a command-line installation, run `npx postie-mcp@latest` in the same Cloudflare account and confirm the existing Worker name. Keep the existing keys and settings. For a GitHub installation, sync your repository and use its existing deployment instead.
+To update a command-line installation, run `npx postie-mcp@latest` in the same Cloudflare account and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. The wizard offers Mail only unless you say otherwise. Keep the existing keys and settings. For a GitHub installation, sync your repository and use its existing deployment instead.
 
 The steps that are yours: signing in to Cloudflare, the Google console clicks, signing in to each mailbox. The full walkthrough is in the [setup guide](site/guide.html). To have a coding agent run it for you, use the prompt at the top of this page.
 
@@ -308,7 +289,7 @@ If you know of another tool that handles personal and work mailboxes together wi
 
 **A new mailbox is missing.** Call `list_accounts`. Check the Read and account lookup switches and press **Check** on the accounts page.
 
-**Can Postie report changes?** Mail supports polling and webhooks for `email.received` and `email.sent`. Clients can also call `check_new_mail`. The research version offers polling and signed `calendar.changed` webhooks for a fixed window on one calendar. See [New mail and other events](docs/events.md).
+**Can Postie report changes?** Mail supports polling and webhooks for `email.received` and `email.sent`. Clients can also call `check_new_mail`. Postie also offers polling and signed `calendar.changed` webhooks for a fixed window on one calendar. See [New mail and other events](docs/events.md).
 
 **I lost the accounts page address.** Ask your client to list connected accounts or find the Worker under Workers and Pages in your Cloudflare dashboard.
 
