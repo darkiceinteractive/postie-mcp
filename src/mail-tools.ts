@@ -13,8 +13,8 @@ import { MS_SCOPES } from "./microsoft";
 import { ZOHO_SCOPES } from "./zoho";
 import * as outlook from "./outlook-tools";
 import * as zoho from "./zoho-tools";
-import { buildMessage, toRaw } from "./mime";
-import { MAX_ATTACHMENT_BYTES, ToolError, bareAddress, splitAddresses, stringList, untrusted } from "./tool-common";
+import { buildMessage, threadIds, toRaw } from "./mime";
+import { MAX_ATTACHMENT_BYTES, ToolError, headerAddresses, splitAddresses, stringList, untrusted } from "./tool-common";
 
 /** Gmail OAuth scopes. Each tool row names the one it needs. */
 export const SCOPES = {
@@ -122,6 +122,10 @@ type Part = { mimeType?: string; filename?: string; body?: { data?: string; size
 type Msg = { id: string; threadId: string; labelIds?: string[]; snippet?: string; payload?: Part };
 
 const header = (m: Msg, name: string) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
+// A header the provider returned folded, back on one line. buildMessage refuses the line breaks and tabs.
+const unfolded = (m: Msg, name: string) => header(m, name).replace(/\r?\n(?=[ \t])/g, "").replace(/\t/g, " ");
+// The sender chose these characters and buildMessage refuses them, which would block the reply or forward.
+const receivedSubject = (m: Msg) => unfolded(m, "Subject").replace(/[\x80-\x9f\u2028\u2029]/g, "");
 const decodeUtf8 = (b64: string) => new TextDecoder().decode(fromB64(b64));
 
 function walk(part: Part | undefined, fn: (p: Part) => void) {
@@ -462,15 +466,16 @@ export const MAIL_TOOLS: ToolDef[] = [
       const last = msgs[msgs.length - 1];
       if (!last) throw new ToolError("Thread has no messages to reply to.");
       const self = ctx.email.toLowerCase();
-      const fromSelf = bareAddress(header(last, "From")).toLowerCase() === self;
+      const fromSelf = headerAddresses(header(last, "From"))[0]?.toLowerCase() === self;
       // Reply to the sender (Reply-To if set). If the latest message is the owner's own, reply to its recipients instead.
       // Reply-all adds the other To and Cc addresses, minus the owner and the primary recipients.
-      const primary = (fromSelf ? splitAddresses(header(last, "To")) : splitAddresses(header(last, "Reply-To") || header(last, "From"))).map(bareAddress);
-      const others = a.reply_all ? [...(fromSelf ? [] : splitAddresses(header(last, "To"))), ...splitAddresses(header(last, "Cc"))].map(bareAddress) : [];
+      const replyTo = headerAddresses(header(last, "Reply-To"));
+      const primary = fromSelf ? headerAddresses(header(last, "To")) : replyTo.length ? replyTo : headerAddresses(header(last, "From"));
+      if (!fromSelf && !primary.length) throw new ToolError("The message has no address to reply to.");
+      const others = a.reply_all ? [...(fromSelf ? [] : headerAddresses(header(last, "To"))), ...headerAddresses(header(last, "Cc"))] : [];
       const cc = [...new Set(others)].filter((x) => x.toLowerCase() !== self && !primary.includes(x));
       const messageId = header(last, "Message-ID");
-      const refs = [header(last, "References"), messageId].filter(Boolean).join(" ");
-      const raw = toRaw(buildMessage({ to: primary, cc, subject: reSubject(header(msgs[0], "Subject")), inReplyTo: messageId || undefined, references: refs || undefined, body: a.body, html: a.html_body }));
+      const raw = toRaw(buildMessage({ to: primary, cc, subject: reSubject(receivedSubject(msgs[0])), inReplyTo: threadIds(messageId), references: threadIds(`${header(last, "References")} ${messageId}`), body: a.body, html: a.html_body }));
       const d = (await ctx.gmail.createDraft(raw, a.thread_id)) as { id: string; message?: { threadId: string } };
       return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId ?? a.thread_id, to: primary, cc };
     },
@@ -497,7 +502,7 @@ export const MAIL_TOOLS: ToolDef[] = [
         bodyText(m),
       ].join("\n");
       const text = a.body ? `${a.body}\n\n${quoted}` : quoted;
-      const d = (await ctx.gmail.createDraft(toRaw(buildMessage({ to: a.to, subject: fwdSubject(header(m, "Subject")), body: text })))) as { id: string; message?: { threadId: string } };
+      const d = (await ctx.gmail.createDraft(toRaw(buildMessage({ to: a.to, subject: fwdSubject(receivedSubject(m)), body: text })))) as { id: string; message?: { threadId: string } };
       return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId };
     },
   }),
@@ -515,14 +520,16 @@ export const MAIL_TOOLS: ToolDef[] = [
       const cur = (await ctx.gmail.getDraft(a.draft_id, "metadata")) as { message?: Msg };
       const m = cur.message;
       if (!m) throw new ToolError("Draft not found.");
-      const list = (name: string) => splitAddresses(header(m, name)).map(bareAddress);
+      // Unescaped, because buildMessage quotes display names again.
+      const list = (name: string) => splitAddresses(unfolded(m, name)).map((v) => v.replace(/\\(["\\])/g, "$1"));
       const raw = toRaw(buildMessage({
+        from: list("From")[0],
         to: a.to ?? list("To"),
         cc: a.cc ?? list("Cc"),
         bcc: a.bcc ?? list("Bcc"),
-        subject: a.subject ?? header(m, "Subject"),
-        inReplyTo: header(m, "In-Reply-To") || undefined,
-        references: header(m, "References") || undefined,
+        subject: a.subject ?? unfolded(m, "Subject"),
+        inReplyTo: threadIds(header(m, "In-Reply-To")),
+        references: threadIds(header(m, "References")),
         body: a.body,
         html: a.html_body,
       }));

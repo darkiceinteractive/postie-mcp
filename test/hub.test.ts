@@ -517,6 +517,23 @@ describe("tool behaviour", () => {
     expect((put.body as any).message.threadId).toBe("t1");
   });
 
+  it("update_draft keeps a send-as From and the display names on To, Cc and Bcc", async () => {
+    await seed("a@example.test");
+    fake.draftHeaders = [
+      { name: "From", value: "Sales Desk <sales@example.test>" },
+      { name: "To", value: '"Doe, Jo" <jo@example.test>, Bob Smith <bob@example.test>' },
+      { name: "Cc", value: "Carol Jones <carol@example.test>" },
+      { name: "Bcc", value: "Dave Hill <dave@example.test>" },
+      { name: "Subject", value: "Plan" },
+    ];
+    expect((await call("update_draft", { account: "a", draft_id: "d1", body: "new body" })).ok).toBe(true);
+    const raw = rawOf(fake.calls.find((c) => c.method === "PUT")!);
+    expect(raw).toMatch(/^From: "Sales Desk" <sales@example.test>\r\n/m);
+    expect(raw).toMatch(/^To: "Doe, Jo" <jo@example.test>, "Bob Smith" <bob@example.test>\r\n/m);
+    expect(raw).toMatch(/^Cc: "Carol Jones" <carol@example.test>\r\n/m);
+    expect(raw).toMatch(/^Bcc: "Dave Hill" <dave@example.test>\r\n/m);
+  });
+
   it("modify_labels resolves names and archive removes INBOX", async () => {
     await seed("a@example.test");
     await call("modify_labels", { account: "a", thread_id: "t1", add: ["clients"], remove: ["INBOX"] });

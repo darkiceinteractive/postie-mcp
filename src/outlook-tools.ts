@@ -57,7 +57,7 @@ export function recipient(raw: string): Address {
   const m = /^(.*?)\s*<([^<>]+)>$/.exec(value);
   const address = (m ? m[2] : value).trim();
   const name = m ? m[1].trim().replace(/^"|"$/g, "") : "";
-  if (!/^[^@\s,<>"[\]]+@[^@\s,<>"[\]]+$/.test(address)) throw new ToolError(`invalid address: ${value}`);
+  if (!/^[^@\s,<>"[\].]+(?:\.[^@\s,<>"[\].]+)*@[^@\s,<>"[\]]+$/.test(address)) throw new ToolError(`invalid address: ${value}`);
   return { emailAddress: name ? { address, name } : { address } };
 }
 const recipients = (list: string[] | undefined) => (list ?? []).map(recipient);
@@ -145,7 +145,7 @@ export function parseQuery(q: string): Parsed {
 
 // Formats a time as UTC without milliseconds, for a Graph filter.
 const iso = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
-// Messages without a received time (some drafts) sort first, so "newest" is never one of them by accident.
+// A message without a received time (some drafts) counts as oldest, so "newest" is never one of them by accident.
 const when = (m: GMsg) => {
   const t = Date.parse(m.receivedDateTime ?? "");
   return Number.isFinite(t) ? t : 0;
@@ -200,8 +200,10 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
     if (p.before !== undefined && !(at < p.before)) return false;
     if (p.label && !(m.categories ?? []).some((c) => c.toLowerCase() === p.label!.toLowerCase())) return false;
     return true;
-  });
-  // Messages become Gmail style threads by grouping on conversation id. The first message in each group is taken as the newest, which holds for the filter path (ordered by date) but not always for the $search path (ordered by relevance).
+  })
+    // Graph refuses $orderby with $search, and the folder searches are appended one after another.
+    .sort((x, y) => when(y) - when(x));
+  // Messages become Gmail style threads by grouping on conversation id, newest first.
   const byConversation = new Map<string, GMsg[]>();
   for (const m of hits) {
     const key = m.conversationId || m.id;

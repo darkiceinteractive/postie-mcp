@@ -1,7 +1,8 @@
 import { providerFetch, ProviderResponseTooLarge } from "./provider-fetch";
 import { fakeOrigin } from "./demo-origins";
 import { parseThreadBatch, threadBatch } from "./gmail-batch";
-import { ToolError } from "./tool-common";
+import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
+import { readCapped } from "./events";
 // Gmail API access. TokenCache keeps one access token per account (Google, Microsoft or Zoho, so graph.ts and zoho-client.ts use it too).
 // GmailClient has one method per Gmail endpoint that tools.ts calls. It only sends requests; what to ask for is decided in tools.ts.
 // Whether a tool may run at all is decided in hub.ts.
@@ -13,6 +14,12 @@ import { ZOHO_DEAD_GRANT, ZohoAuthError } from "./zoho";
 
 export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
 const SEARCH_BATCH_SIZE = 5;
+// An attachment at the limit, as base64 inside its JSON reply.
+const MAX_ATTACHMENT_REPLY_BYTES = Math.ceil(MAX_ATTACHMENT_BYTES * 1.4);
+
+type SizedPart = { body?: { attachmentId?: string; size?: number }; parts?: SizedPart[] };
+const attachmentParts = (p: SizedPart | undefined): { attachmentId?: string; size?: number }[] =>
+  p ? [...(p.body?.attachmentId ? [p.body] : []), ...(p.parts ?? []).flatMap(attachmentParts)] : [];
 
 /** Number of search summaries per request for the configured endpoint. */
 export function gmailSearchBatchSize(env: Env): number {
@@ -141,7 +148,7 @@ export class GmailClient {
   }
 
   // `path` is relative to users/me. An array query value repeats its key. Errors throw GmailError.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; maxJsonBytes?: number } = {}): Promise<T> {
     const url = new URL(`${this.base()}/gmail/v1/users/me/${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) {
       if (v === undefined) continue;
@@ -152,7 +159,9 @@ export class GmailClient {
     const mayRetry = this.retryOn401 && !this.used;
     this.used = true;
     let rejected: AccessToken | undefined;
-    for (let attempt = 0; ; attempt++) {
+    let refreshed = false;
+    let throttled = false;
+    for (;;) {
       const access = await this.tokens.get(rejected);
       const { token } = access;
       rejected = access;
@@ -166,13 +175,27 @@ export class GmailClient {
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
       });
-      if (res.status === 401 && attempt === 0 && mayRetry) {
+      if (res.status === 401 && !refreshed && mayRetry) {
+        refreshed = true;
         await res.body?.cancel().catch(() => {});
+        continue;
+      }
+      // A 429 was not carried out, so any method may repeat, and it says nothing against the token.
+      if (res.status === 429 && !throttled && this.retryOn401) {
+        throttled = true;
+        rejected = undefined;
+        await res.body?.cancel().catch(() => {});
+        await new Promise((r) => setTimeout(r, Math.min(Number(res.headers.get("retry-after")) || 1, 5) * 1000));
         continue;
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
         throw new GmailError(res.status, data?.error?.message ?? `Gmail API ${res.status}`);
+      }
+      if (opts.maxJsonBytes !== undefined) {
+        const data = await readCapped(res.body, opts.maxJsonBytes);
+        if (data.over) throw new ToolError(`Attachment is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+        return JSON.parse(data.text) as T;
       }
       return (res.status === 204 ? {} : await res.json()) as T;
     }
@@ -244,8 +267,15 @@ export class GmailClient {
   getMessage(id: string, format: "full" | "metadata" = "full") {
     return this.request("GET", `messages/${encodeURIComponent(id)}`, { query: { format } });
   }
-  getAttachment(messageId: string, attachmentId: string) {
-    return this.request("GET", `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
+  // The size is read from the message first, so a large attachment is refused before its bytes are downloaded.
+  async getAttachment(messageId: string, attachmentId: string) {
+    const message = (await this.getMessage(messageId)) as { payload?: SizedPart };
+    const parts = attachmentParts(message.payload);
+    // Gmail may issue a new attachment id on each read. An unlisted id is refused only if every attachment is too large.
+    const named = parts.find((p) => p.attachmentId === attachmentId);
+    const size = named ? (named.size ?? 0) : parts.length ? Math.min(...parts.map((p) => p.size ?? 0)) : 0;
+    if (size > MAX_ATTACHMENT_BYTES) throw new ToolError(`Attachment is ${size} bytes, over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
+    return this.request("GET", `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`, { maxJsonBytes: MAX_ATTACHMENT_REPLY_BYTES });
   }
   listLabels() {
     return this.request<{ labels?: { id: string; name: string; type?: string }[] }>("GET", "labels");

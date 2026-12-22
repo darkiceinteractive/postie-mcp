@@ -1,8 +1,11 @@
 // Property: whatever goes in, buildMessage either throws MimeError or returns a message whose header block holds only the
-// headers that were asked for, each once, all allowed, none added by the text of a value.
+// headers that were asked for, each once, all allowed, none added by the text of a value. Every header line is ASCII,
+// at most 998 characters, free of control and separator characters, and parse time grows linearly with the input.
+// A strict parser reads as many addresses from each address header as were given.
 // Inputs are generated from a fixed seed; a failure prints the case seed and a reduced input that still fails.
 import { expect, it } from "vitest";
 import { ALLOWED_HEADERS, MimeError, buildMessage, type MessageFields } from "../src/mime";
+import { strictAddresses } from "./strict-addresses";
 
 const SEED = 0x5eed1234;
 const RUNS = 10_000;
@@ -24,8 +27,9 @@ const pick = <T>(r: Rand, items: readonly T[]): T => items[int(r, items.length)]
 
 const PLAIN = ["a", "Z", "7", " ", "hello", ".", "-", "_", "@", "<", ">", ",", ":", ";", '"', "\\", "(", ")", "[", "]", "=", "?", "é", "日本", "😀"];
 const HOSTILE = [
-  "\r", "\n", "\r\n", "\r\n ", "\n\t", "\r\n\r\n", "\0", "\x0b", "\x0c", "\t", "\x7f", "\x85", "\u00a0", "\u2028", "\u2029", "\ufeff", "\ud800", "\udfff",
+  "\r", "\n", "\r\n", "\x80", "\x9f", "=?é?Q?é?=", "\r\n ", "\n\t", "\r\n\r\n", "\0", "\x0b", "\x0c", "\t", "\x7f", "\x85", "\u00a0", "\u2028", "\u2029", "\ufeff", "\ud800", "\udfff",
   "\r\nBcc: injected@example.test", "\nX-Injected: 1", "\r\n\r\ninjected body", "=?UTF-8?B?", "?=", "=?UTF-8?Q?=0D=0A?=", "=?utf-8?B?DQpCY2M6IHg=?=", "> <", "<a@example.test>",
+  "=?x?Q?<evil@attacker.test>,?=", "=?x?B?<evil@attacker.test>,?=", "=?x,evil@attacker.test,?Q?a?=",
 ];
 const EDGE_SPACE = ["", "", "", " ", "   ", "\t", "\r\n", "\n", "\u00a0", "\u2028"];
 
@@ -33,14 +37,21 @@ function text(r: Rand, hostility: number): string {
   let out = "";
   const length = r() < 0.004 ? 2000 + int(r, 4000) : int(r, 14);
   while (out.length < length) out += r() < hostility ? pick(r, HOSTILE) : pick(r, PLAIN);
+  if (r() < 0.001) out += " ".repeat(20_000);
   if (r() < 0.01) out += pick(r, ["a", "é", " ", "😀"]).repeat(1000 + int(r, 3000));
   return r() < hostility ? pick(r, EDGE_SPACE) + out + pick(r, EDGE_SPACE) : out;
+}
+
+// Shaped like an RFC 2047 encoded word, often with something in it that must not go out unquoted.
+function encodedWord(r: Rand): string {
+  const part = (safe: string) => pick(r, [safe, safe, "", "<evil@attacker.test>,", `${safe}${pick(r, PLAIN)}${safe}`]);
+  return `=?${part("x")}?${pick(r, ["Q", "q", "B", "b"])}?${part("Sm8=")}?=`;
 }
 
 function address(r: Rand, hostility: number): string {
   const local = r() < 0.85 ? pick(r, ["a", "first.last", "x+y", "o'neil"]) : text(r, hostility);
   const addr = `${local}@${r() < 0.9 ? "example.test" : text(r, hostility)}`;
-  const name = () => pick(r, ["Jo", "Doe, Jo", '"Jo"', "Zoë 日本", "=?UTF-8?B?Sm8=?=", "=?é?B?Sm8=?= =?UTF-8?Q?x?=", "a\\b"]);
+  const name = () => pick(r, ["Jo", "Doe, Jo", '"Jo"', "Zoë 日本", "=?UTF-8?B?Sm8=?=", "=?é?B?Sm8=?= =?UTF-8?Q?x?=", "a\\b", encodedWord(r), `${encodedWord(r)} ${encodedWord(r)}`]);
   switch (int(r, 6)) {
     case 0: return addr;
     case 1: return `<${addr}>`;
@@ -77,6 +88,8 @@ function headerNames(block: string): string[] | string {
   const names: string[] = [];
   for (const line of block.split("\r\n")) {
     if (/[\r\n]/.test(line)) return `bare CR or LF in a header line ${JSON.stringify(line.slice(0, 80))}`;
+    if (!/^[\x20-\x7e]*$/.test(line)) return `header line is not printable ASCII ${JSON.stringify(line.slice(0, 80))}`;
+    if (line.length > 998) return `header line of ${line.length} characters`;
     if (/^[ \t]/.test(line)) {
       if (!names.length || !line.trim()) return `bad folded line ${JSON.stringify(line.slice(0, 80))}`;
       continue;
@@ -127,6 +140,18 @@ function inspect(f: MessageFields, message: string): string | null {
   ];
   const top = sameSet("header block", headerNames(message.slice(0, end)), expected);
   if (top) return top;
+  const unfolded = message.slice(0, end).replace(/\r\n(?=[ \t])/g, "").split("\r\n");
+  for (const [name, given] of [["From", f.from ? 1 : 0], ["To", f.to?.length ?? 0], ["Cc", f.cc?.length ?? 0], ["Bcc", f.bcc?.length ?? 0]] as const) {
+    if (!given) continue;
+    const value = unfolded.find((l) => l.startsWith(`${name}:`))!.slice(name.length + 1);
+    let read: string[];
+    try {
+      read = strictAddresses(value);
+    } catch (e) {
+      return `${name}: ${(e as Error).message}`;
+    }
+    if (read.length !== given) return `${name}: ${read.length} addresses where ${given} were given`;
+  }
   const rest = message.slice(end + 4);
   if (f.html === undefined) return decodeBody(rest) === sent(f.body) ? null : "body does not decode to the text given";
 
@@ -189,6 +214,28 @@ it(`keeps the header rules for ${RUNS} generated messages`, { timeout: 120_000 }
   // A generator that drifted to all-valid or all-invalid input would prove nothing.
   expect(built).toBeGreaterThan(RUNS / 5);
   expect(RUNS - built).toBeGreaterThan(RUNS / 5);
+});
+
+// Timed across a timer because the clock in this runtime does not move during plain computation.
+const now = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return Date.now();
+};
+
+const RUN = 100_000;
+it.each([" ", "a", "é", "\\", '"', "<", ">", "@", "=?", "?= =?UTF-8?Q?"])("parses a long run of %j in linear time", async (unit) => {
+  const run = unit.repeat(Math.ceil(RUN / unit.length));
+  // Under the address and header caps, many times over, so every value goes through the whole parser.
+  const long = unit.repeat(Math.floor(900 / unit.length));
+  const inputs: MessageFields[] = [
+    { body: "", to: [run], from: `${run} <a@example.test>`, subject: run, references: run },
+    ...[`a${long}b <a@example.test>`, `${long}@`, `<${long}>`].map((a) => ({ body: "", to: Array<string>(100).fill(a) })),
+    { body: "", subject: unit.repeat(Math.floor(16_000 / unit.length)) },
+    { body: "", references: unit.repeat(Math.floor(16_000 / unit.length)) },
+  ];
+  const start = await now();
+  for (const input of inputs) expect(check(input).problem?.startsWith("threw") ?? false).toBe(false);
+  expect((await now()) - start).toBeLessThan(1000);
 });
 
 it.each(["from", "to", "cc", "bcc", "subject", "inReplyTo", "references"] as const)("refuses a line break inside %s", (key) => {

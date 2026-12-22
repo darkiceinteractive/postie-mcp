@@ -275,6 +275,8 @@ export const fake = {
   unauthorized: new Set<string>(),
   revoked: [] as string[],
   attachmentSize: 1200,
+  // Headers of every stored draft.
+  draftHeaders: [] as { name: string; value: string }[],
   revokeFails: false,
   // Number of upcoming refresh requests to answer with a transient 500.
   tokenFailures: 0,
@@ -317,6 +319,7 @@ export const fake = {
     this.tasksApiDisabled.clear();
     this.revoked = [];
     this.attachmentSize = 1200;
+    this.draftHeaders = [{ name: "To", value: "bob@example.test" }, { name: "Subject", value: "Re: Hello" }, { name: "In-Reply-To", value: "<orig@example.test>" }, { name: "References", value: "<orig@example.test>" }];
   },
 };
 
@@ -937,7 +940,12 @@ const handlers = [
     if (m) return HttpResponse.json({ size: fake.attachmentSize, data: enc("hello attachment") });
     m = /^messages\/([^/]+)$/.exec(path);
     if (m) {
-      const hit = threads.flat().find((x) => x.id === m![1]);
+      let hit = threads.flat().find((x) => x.id === m![1]);
+      // Like the attachment endpoint above, a mailbox a test never filled holds any message, with attachment att1.
+      if (!hit && !fake.mailboxes[email]) {
+        hit = gmailMessage({ id: m[1], threadId: "t1", from: "bob@example.test", to: email, subject: "Invoice", body: "Attached", messageId: `<${m[1]}@example.test>` });
+        hit.payload.parts[1].body.size = fake.attachmentSize;
+      }
       return hit ? HttpResponse.json(hit) : HttpResponse.json({ error: { message: "not found" } }, { status: 404 });
     }
     if (path === "labels") return HttpResponse.json({ labels: [{ id: "Label_7", name: "Clients", type: "user" }, { id: "INBOX", name: "INBOX", type: "system" }] });
@@ -947,7 +955,7 @@ const handlers = [
     if ((m = /^drafts\/([^/]+)$/.exec(path))) {
       if (request.method === "PUT") return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: body?.message?.threadId } });
       if (request.method === "DELETE") return HttpResponse.json({});
-      return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: "t1", payload: { headers: [{ name: "To", value: "bob@example.test" }, { name: "Subject", value: "Re: Hello" }, { name: "In-Reply-To", value: "<orig@example.test>" }, { name: "References", value: "<orig@example.test>" }] } } });
+      return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: "t1", payload: { headers: fake.draftHeaders } } });
     }
     if (path === "settings/filters") return HttpResponse.json({ filter: [] });
     return HttpResponse.json({ error: { message: `unhandled ${path}` } }, { status: 404 });

@@ -275,7 +275,7 @@ describe("Microsoft account linking", () => {
 });
 
 describe("mail tools on a Microsoft account", () => {
-  it("searches, groups messages into conversations, hides junk, and tags the account", async () => {
+  it("searches, groups messages into conversations newest first, hides junk, and tags the account", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
     const r = await call("search", { account: "pat", query: "quarterly" });
@@ -288,7 +288,7 @@ describe("mail tools on a Microsoft account", () => {
     expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(1);
 
     const withJunk = await call("search", { account: "pat", query: "quarterly", include_spam_trash: true });
-    expect(withJunk.json.threads.map((t: any) => t.thread_id)).toEqual(["conv1", "conv2"]);
+    expect(withJunk.json.threads.map((t: any) => t.thread_id)).toEqual(["conv2", "conv1"]);
     // Folder ids are looked up once per account.
     expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(1);
   });
@@ -564,15 +564,15 @@ describe("review follow-ups", () => {
     expect(graphCalls().some((c) => c.path.endsWith("/move"))).toBe(false);
   });
 
-  it("finds trashed mail when asked, though a mailbox-wide Outlook search skips Deleted Items", async () => {
+  it("finds trashed mail when asked, in date order with the rest, though a mailbox-wide Outlook search skips Deleted Items", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = [
       ...conversation("pat@contoso.test"),
-      msMessage({ id: "om4", conv: "conv4", from: "bob@example.test", to: "pat@contoso.test", subject: "Quarterly old", body: "Binned", folder: "deleteditems" }),
+      msMessage({ id: "om4", conv: "conv4", from: "bob@example.test", to: "pat@contoso.test", subject: "Quarterly old", body: "Binned", folder: "deleteditems", date: "2026-11-20T12:00:00Z" }),
     ];
     expect((await call("search", { account: "pat", query: "quarterly" })).json.threads.map((t: any) => t.thread_id)).toEqual(["conv1"]);
     const all = await call("search", { account: "pat", query: "quarterly", include_spam_trash: true });
-    expect(all.json.threads.map((t: any) => t.thread_id)).toEqual(["conv1", "conv2", "conv4"]);
+    expect(all.json.threads.map((t: any) => t.thread_id)).toEqual(["conv2", "conv1", "conv4"]);
   });
 
   it("refuses to star a conversation that holds only a draft instead of claiming it did", async () => {

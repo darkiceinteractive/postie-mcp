@@ -125,7 +125,7 @@ export class GraphClient {
         const wait = Math.min(Number(res.headers.get("retry-after")) || 1, 5);
         await res.body?.cancel();
         await new Promise((r) => setTimeout(r, wait * 1000));
-        if (!refreshed) rejected = undefined;
+        rejected = undefined;
         continue;
       }
       if (opts.location && (res.ok || (res.status >= 300 && res.status < 400))) {
