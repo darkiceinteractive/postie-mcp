@@ -31,7 +31,7 @@ beforeAll(() => {
   registerGoogleArea(
     http.post("https://oauth.test/token", () => refreshRedirect ? new HttpResponse(null, { status: 307, headers: { location: "https://redirect.test/target" } }) : undefined),
     http.post("https://mslogin.test/common/oauth2/v2.0/token", () => refreshRedirect ? new HttpResponse(null, { status: 307, headers: { location: "https://redirect.test/target" } }) : undefined),
-    http.all("https://chat.googleapis.com/v1/*", async ({ request }) => {
+    http.all("https://chat.test/v1/*", async ({ request }) => {
       const path = new URL(request.url).pathname.slice(4);
       calls.push({ method: request.method, path, query: new URL(request.url).search, ...(request.method === "POST" ? { body: await request.json() } : {}) });
       if (redirect) return new HttpResponse(null, { status: 302, headers: { location: "https://redirect.test/target" } });

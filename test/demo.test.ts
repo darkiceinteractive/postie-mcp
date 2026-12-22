@@ -31,7 +31,7 @@ beforeAll(() => {
     const request = new Request(input, init);
     const url = new URL(request.url);
     const [, kind, ...parts] = url.pathname.split("/");
-    const hosts: Record<string, string> = { gmail: "https://gmail.test", gapi: "https://gapi.test", oauth: "https://oauth.test", mslogin: "https://mslogin.test", graph: "https://graph.test", chat: "https://chat.googleapis.com" };
+    const hosts: Record<string, string> = { gmail: "https://gmail.test", gapi: "https://gapi.test", oauth: "https://oauth.test", mslogin: "https://mslogin.test", graph: "https://graph.test", chat: "https://chat.test" };
     if (url.hostname !== "127.0.0.1" || url.port !== "8792" || !hosts[kind]) throw new Error(`Unexpected provider request: ${url}`);
     const path = `/${parts.join("/")}`;
     const host = kind === "gapi" && /^\/(?:upload\/)?drive\/v3\//.test(path) ? "https://www.googleapis.com" : hosts[kind];

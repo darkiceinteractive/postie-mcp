@@ -14,6 +14,7 @@ export default defineConfig({
           GOOGLE_CLIENT_SECRET: "test-client-secret",
           GMAIL_API_BASE: "https://gmail.test",
           GOOGLE_API_BASE: "https://gapi.test",
+          CHAT_API_BASE: "https://chat.test",
           GOOGLE_OAUTH_BASE: "https://oauth.test",
           GOOGLE_AUTH_URL: "https://accounts.test/auth",
           MICROSOFT_LOGIN_BASE: "https://mslogin.test",

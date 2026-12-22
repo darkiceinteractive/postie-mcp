@@ -15,7 +15,7 @@ const reply = (...data: unknown[]) => replies.push(...data.map(value => ({ data:
 
 // Override only task and chat endpoints. Account linking and token refresh still use the shared fakes.
 beforeAll(() => {
-  registerGoogleArea(http.all(/^https:\/\/(?:(?:gapi\.test|tasks\.googleapis\.com)\/tasks\/v1|chat\.googleapis\.com\/v1|graph\.test\/v1\.0\/(?:me\/joinedTeams|teams|chats)|zohomail\.test\/api\/tasks|cliq\.zoho\.com\.au\/api\/v2)(?:\/.*)?$/, async ({ request }) => {
+  registerGoogleArea(http.all(/^https:\/\/(?:(?:gapi\.test|tasks\.googleapis\.com)\/tasks\/v1|chat\.test\/v1|graph\.test\/v1\.0\/(?:me\/joinedTeams|teams|chats)|zohomail\.test\/api\/tasks|cliq\.zoho\.com\.au\/api\/v2)(?:\/.*)?$/, async ({ request }) => {
     const url = new URL(request.url);
     const body = await request.text();
     calls.push({ method: request.method, url, body: body ? JSON.parse(body) : undefined });

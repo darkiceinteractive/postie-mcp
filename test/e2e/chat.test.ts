@@ -6,7 +6,7 @@ import { journey } from "./connector";
 const messages: any[] = [];
 const posts: { body: any; query: string }[] = [];
 const space = { name: "spaces/s", displayName: "Team", spaceType: "SPACE", spaceThreadingState: "THREADED_MESSAGES" };
-const route = http.all("https://chat.googleapis.com/v1/*", async ({ request }) => {
+const route = http.all("https://chat.test/v1/*", async ({ request }) => {
   const url = new URL(request.url);
   if (request.method === "POST") {
     const body: any = await request.json(); posts.push({ body, query: url.search });

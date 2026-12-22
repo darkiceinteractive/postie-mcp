@@ -6,7 +6,7 @@ registerGoogleArea(
   http.get("https://gapi.test/v4/spreadsheets/demo-sheet", () => HttpResponse.json({ spreadsheetId: "demo-sheet", properties: { title: "Demo workbook" }, sheets: [{ properties: { sheetId: 1, title: "Sheet1" } }] })),
   http.get("https://gapi.test/v1/presentations/demo-slides", () => HttpResponse.json({ presentationId: "demo-slides", title: "Demo presentation", revisionId: "r1", slides: [{ objectId: "slide1" }] })),
   http.get("https://gapi.test/v1/documents/demo-doc", () => HttpResponse.json({ documentId: "demo-doc", title: "Demo document", revisionId: "r1", tabs: [{ tabProperties: { tabId: "tab1" }, documentTab: { body: { content: [] } } }] })),
-  http.get("https://chat.googleapis.com/v1/spaces", () => HttpResponse.json({ spaces: [{ name: "spaces/demo", displayName: "Demo chat", spaceType: "SPACE" }] })),
+  http.get(/^https:\/\/chat\.test\/v1\/spaces$/, () => HttpResponse.json({ spaces: [{ name: "spaces/demo", displayName: "Demo chat", spaceType: "SPACE" }] })),
   http.get("https://graph.test/v1.0/me/chats", () => HttpResponse.json({ value: [{ id: "demo-chat", topic: "Demo chat" }] })),
   http.get("https://graph.test/v1.0/me/drive", () => HttpResponse.json({ driveType: "business" })),
   http.get("https://graph.test/v1.0/me/drive/items/demo-sheet/workbook/worksheets", () => HttpResponse.json({ value: [{ id: "sheet1", name: "Sheet1" }] })),

@@ -10,7 +10,7 @@ const hosts: Record<string, string> = {
   gmail: "https://gmail.test", gapi: "https://gapi.test", oauth: "https://oauth.test",
   mslogin: "https://mslogin.test", graph: "https://graph.test", auth: "https://accounts.test",
   upload: "https://upload.test", download: "https://download.test",
-  chat: "https://chat.googleapis.com",
+  chat: "https://chat.test",
 };
 
 const BODY_LIMIT = 2_000_000;
