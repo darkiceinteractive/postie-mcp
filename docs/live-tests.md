@@ -119,42 +119,52 @@ Put the settings in a file only you can read, for example `~/.config/postie-live
 
 ## Every night with GitHub Actions
 
-Store the client id and refresh token as secrets of a protected environment. The runner needs no packages, so there is no install step.
+This repository has the workflow in [live.yml](../.github/workflows/live.yml), and [CI](ci.md#nightly-live-checks) has the setup steps. In short: create the environment `live` and limit it to the default branch, add the settings to it as secrets, then set the repository variable `LIVE_ENABLED` to `true`. This is the part that matters if you write your own. The runner needs no packages, so there is no install step.
 
 ```yaml
-name: Live tests
+name: Nightly live checks
 on:
   schedule:
     - cron: "17 16 * * *"
   workflow_dispatch:
-permissions:
-  contents: read
+permissions: {}
 concurrency:
-  group: live-tests
+  group: live-checks
+  cancel-in-progress: false
 jobs:
   live:
+    if: github.event_name != 'schedule' || vars.LIVE_ENABLED == 'true'
     runs-on: ubuntu-latest
-    environment: live-tests
     timeout-minutes: 60
+    environment: live
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@<full commit hash>
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@<full commit hash>
         with:
           node-version: 22
+          package-manager-cache: false
       - run: node test/live/run.mjs --report live-report.json
         env:
-          LIVE_URL: ${{ vars.LIVE_URL }}
-          LIVE_ALLOWED_HOSTS: ${{ vars.LIVE_ALLOWED_HOSTS }}
-          LIVE_DENIED_HOSTS: ${{ vars.LIVE_DENIED_HOSTS }}
-          LIVE_ALLOWED_ADDRESSES: ${{ secrets.LIVE_ALLOWED_ADDRESSES }}
+          LIVE_URL: ${{ secrets.LIVE_URL }}
           LIVE_CLIENT_ID: ${{ secrets.LIVE_CLIENT_ID }}
           LIVE_REFRESH_TOKEN: ${{ secrets.LIVE_REFRESH_TOKEN }}
+          LIVE_ALLOWED_HOSTS: ${{ secrets.LIVE_ALLOWED_HOSTS }}
+          LIVE_ALLOWED_ADDRESSES: ${{ secrets.LIVE_ALLOWED_ADDRESSES }}
+          LIVE_DENIED_HOSTS: ${{ secrets.LIVE_DENIED_HOSTS }}
+          LIVE_EXPECT_VERSION: ${{ secrets.LIVE_EXPECT_VERSION }}
       - if: always()
         uses: actions/upload-artifact@<full commit hash>
         with:
           name: live-report
           path: live-report.json
+          if-no-files-found: warn
 ```
+
+The workflow in this repository also names a missing secret before it starts, and keeps an issue open while the checks fail. The runner itself refuses to start without its required settings, so this sample fails too.
 
 Each run gets a new refresh token, which this job cannot keep. The stored one goes on working as long as nothing uses a newer one. Sign in separately for each place that runs the tests, and do not share one token between a computer and a workflow.
 

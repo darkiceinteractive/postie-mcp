@@ -2,7 +2,7 @@
 
 15 December 2026 · Local release review
 
-All 1,553 automated checks passed using synthetic provider accounts. The 1,328 Worker tests include 417 cases in 22 files covering permissions, identity, message handling and other security boundaries. These are regression tests. They cannot verify real consent, token lifetime, regional service availability, delivery through a hosted server or physical devices. Use the [live acceptance plan](release.md#alpha-acceptance) for those checks.
+All 1,553 automated checks passed using synthetic provider accounts. The 1,328 Worker tests include 417 cases in 22 files covering permissions, identity, message handling and other security boundaries. These are regression tests. They cannot verify real consent, token lifetime, regional service availability, delivery through a hosted server or physical devices. Use the [live acceptance plan](release.md#live-acceptance) for those checks.
 
 ## Worker coverage
 

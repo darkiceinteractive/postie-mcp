@@ -6,7 +6,7 @@
 
 **On npm** · [`postie-mcp@0.3.0`](https://www.npmjs.com/package/postie-mcp/v/0.3.0) covers nine areas across Google, Microsoft and Zoho. Run `npx postie-mcp@latest check` to check your setup. [View the published package and distribution tags](https://registry.npmjs.org/postie-mcp). [Changelog](CHANGELOG.md).
 
-The automated checks use synthetic providers. Live provider acceptance is separate. See [test scenarios and expected results](docs/test-evidence.md), a dated record from the preview build, and the [live acceptance checklist](docs/release.md#alpha-acceptance).
+The automated checks use synthetic providers. Live provider acceptance is separate. See [test scenarios and expected results](docs/test-evidence.md), a dated record from the preview build, and the [live acceptance checklist](docs/release.md#live-acceptance).
 
 
 Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. Start with Mail, or choose an area like Calendar or Files. Each account has its own switches.

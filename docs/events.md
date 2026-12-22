@@ -67,7 +67,7 @@ An event only covers accounts whose Read and `search` switches are on and whose 
 
 ## Delivery
 
-**Poll.** The client calls `events/poll` about once a minute (Postie suggests 60 seconds). The first poll starts from now, and nothing older is sent. Each answer carries a cursor for the next one.
+**Poll.** The client calls `events/poll` about once a minute (Postie suggests 60 seconds). The first poll starts from now, and nothing older is sent. Each answer carries a cursor for the next one. With more mailboxes than one call can check (11 fit by default), each poll takes the next ones in turn, and `hasMore` stays true until all of them have had a turn. Poll again at once while it is true. Webhooks do the same, one turn a minute.
 
 **Webhook.** The client calls `events/subscribe` with an HTTPS address and a `whsec_` signing secret. Postie checks a new address for the signed-in owner with a challenge, then checks for new mail every minute and signs each event using [Standard Webhooks](https://www.standardwebhooks.com/). A receiver might accept a post even if its acknowledgement is lost. Deduplicate retries using `webhook-id`. Subscriptions last a day by default. Renew by subscribing again.
 
@@ -95,6 +95,7 @@ The limits:
 - This is polling by tool call. Nothing arrives by itself. The client learns about new mail only when you ask, or when a scheduled task calls the tool.
 - The client has to pass the cursor back. A chat keeps it in the conversation. A scheduled run that starts fresh has no cursor, so it sets `since_minutes` instead, to a little more than the time between runs. Mail near the edge of that window can then show up twice.
 - One call lists only so many new messages per account, fewer as you add accounts. When `has_more` is true, the client calls again with the new cursor.
+- With more accounts than one call can check (11 fit by default), each call takes the next ones in turn. `has_more` stays true until all of them have had a turn, so an empty answer with `has_more` set does not mean there is no new mail.
 - It answers to the Read switch and to its own `check_new_mail` switch on the accounts page.
 
 In a chat, ask "check for new mail", then ask again later in the same conversation.

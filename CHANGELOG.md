@@ -22,10 +22,22 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - `tools/list` no longer hides tools that are switched off. The list stays stable and the call is refused instead.
 - An MCP request over 4 MiB is refused with HTTP 413.
 - Long reads can report progress before the final result.
+- Every pull request now passes one required check that covers types, tests with coverage floors, the installer on Linux, macOS and Windows, the interface, the package, a self-hosted start, a performance budget and workflow lint. A release is staged only from a commit whose CI passed. An optional nightly run checks a separate test server.
+
+### Fixed
+
+- `update_draft` on a Gmail draft keeps a send-as From address and the display names on To, Cc and Bcc (#49).
+- `get_attachment` on Gmail checks the size before it downloads anything (#17).
+- Outlook search with a query returns the newest conversations first, and no longer drops the newest one when it searches several folders (#50).
+- A rate limit answer from Gmail or Microsoft no longer causes a second token refresh, and Gmail requests are repeated once after one (#48).
+- `events/poll`, webhooks and `check_new_mail` work through any number of mailboxes in turn. They used to stop at 12 or more (#44).
+- A revoked or expired sign-in asks for a new sign-in, and a missing permission asks for that permission only, while the other areas keep working (#74).
+- `reply_draft` on Gmail works in very long threads and in threads with a malformed message id.
 
 ### Security
 
 - Tighter checks on account identity and event subscriptions.
+- Tighter checks on the headers of outgoing Gmail drafts. Control and line separator characters are refused, header values have a length limit, addresses are parsed in linear time and long lines are folded. A display name that only looks like an encoded word is quoted, so it cannot hide a second recipient.
 
 ### Upgrading from 0.2
 
