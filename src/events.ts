@@ -187,10 +187,14 @@ export function matches(args: EventArgs, e: MailEvent["data"]): boolean {
 
 // Position per account: the newest message time seen, the ids seen inside the overlap window, and
 // the time the position started from, so the overlap never reaches back before the subscription.
+// `c` and `m` exist only while the accounts are too many for one look (see collectEvents in hub.ts):
+// the pass that last looked at the account, and whether it still had mail waiting then.
 export interface AccountPos {
   w: number;
   s: string[];
   f?: number;
+  c?: number;
+  m?: 1;
 }
 /** Opaque to clients: base64url JSON. `v` is the format version, `n` the event name, `a` the position per account. */
 export interface Cursor {
@@ -215,6 +219,9 @@ export function decodeCursor(raw: unknown, name: EventName): Cursor | null {
       const f = Number.isSafeInteger(p.f) && p.f! >= 0 && p.f! <= now + CLOCK_SKEW_MS ? p.f : undefined;
       delete p.f;
       if (f !== undefined) p.f = f;
+      // Rotation state only orders the work, so a bad value is dropped too.
+      if (!Number.isSafeInteger(p.c) || p.c! < 0) delete p.c;
+      if (p.m !== 1) delete p.m;
     }
     return c;
   } catch {

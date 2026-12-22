@@ -5,7 +5,7 @@ import { installedTool, hasArea, hasService, previewBlocked } from "./features";
 import { connectionReport, setupStep, statusInput } from "./discovery";
 import { findPerson, personInput } from "./person-search";
 import { extraSearchFolders } from "./outlook-tools";
-import { budgetedEnv, providerFetch, PROVIDER_MAX_BYTES, type ProviderBudget } from "./provider-fetch";
+import { budgetedEnv, providerFetch, PROVIDER_MAX_BYTES, type ProviderBudget, type Refusal } from "./provider-fetch";
 import { DurableObject } from "cloudflare:workers";
 import { decryptToken, encryptToken, fromB64, randomToken, toB64 } from "./crypto";
 import { missingSecrets, ownerEmails, subrequestBudget, type Env } from "./env";
@@ -87,6 +87,7 @@ import {
   type ToolDef,
 } from "./tools";
 import {
+  ZOHO_SCOPES,
   ZohoAuthError,
   exchangeZohoCode,
   normaliseZohoScopes,
@@ -695,6 +696,53 @@ export class Hub extends DurableObject<Env> {
     this.tokens.delete(sub);
   }
 
+  // After a refused call: takes the permission the provider says is missing off the account, so its area asks for that
+  // permission and the rest keeps working. Returns true when it did. `needs` are the scopes the call relied on.
+  // The token's own scope list decides, as Graph also answers 403 for one refused item. Without a list, only an
+  // answer that names the permission as the cause counts, and it does not say which one: `needs` starts with the tool's own
+  // scope, which other tools share, so it is taken off only when the call relied on nothing more.
+  // Throws ReauthRequired when the grant turns out to be dead.
+  private async dropRefusedScopes(r: Row, refusal: Refusal, needs: (string | null | undefined)[]): Promise<boolean> {
+    if (!refusal.scope && !(refusal.forbidden && r.provider === "microsoft")) return false;
+    const p = PROVIDERS[r.provider];
+    const wanted = needs.filter((n): n is string => !!n);
+    let carried: string[] = [];
+    try {
+      carried = normaliseScopes((await this.tokenCache(r, await this.live()).get()).scope);
+    } catch (e) {
+      if (e instanceof ReauthRequired) throw e;
+      // No token, so no list.
+    }
+    const cur = this.row(r.sub);
+    // A link that landed meanwhile may have brought the permission.
+    if (!cur || cur.scopes !== r.scopes) return false;
+    const held = cur.scopes.split(" ").filter(Boolean);
+    let refused: string[] = [];
+    if (carried.length) refused = wanted.filter((n) => !p.hasScope(carried, n));
+    else if (refusal.scope) {
+      const base = held.filter((s) => p.hasScope([s], wanted[0]));
+      const extra = wanted.filter((n) => !p.hasScope(base, n));
+      refused = extra.length ? extra : wanted.slice(0, 1);
+    }
+    const kept = held.filter((s) => !refused.some((n) => p.hasScope([s], n)));
+    if (kept.length === held.length) return false;
+    const status: Status = cur.status === "ok" && hasArea(this.env, "mail") && !baseScopesOk(r.provider, kept) ? "needs_scopes" : cur.status;
+    this.ctx.storage.sql.exec("UPDATE accounts SET scopes = ?, status = ? WHERE sub = ?", kept.join(" "), status, r.sub);
+    return true;
+  }
+
+  // What a failed call says about the account: the error when the grant is dead, now marked so, else whether a permission was taken off.
+  private async afterRefusal(r: Row, error: unknown, refusal: Refusal, needs: (string | null | undefined)[]): Promise<ReauthRequired | boolean> {
+    try {
+      if (error instanceof ReauthRequired) throw error;
+      return await this.dropRefusedScopes(r, refusal, needs);
+    } catch (e) {
+      if (!(e instanceof ReauthRequired)) throw e;
+      this.markReauth(r.sub);
+      return e;
+    }
+  }
+
   private tokenCache(r: Row, env: Env): TokenCache {
     let cache = this.tokens.get(r.sub);
     if (!cache) {
@@ -757,33 +805,33 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  private clientFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget): GmailClient {
-    return new GmailClient(budgetedEnv(env, bytes), this.tokenCache(r, env), retryOn401);
+  private clientFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): GmailClient {
+    return new GmailClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), retryOn401);
   }
 
-  private graphFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget): GraphClient {
+  private graphFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): GraphClient {
     let folders = this.folders.get(r.sub);
     if (!folders) this.folders.set(r.sub, (folders = {}));
-    return new GraphClient(budgetedEnv(env, bytes), this.tokenCache(r, env), folders, retryOn401);
+    return new GraphClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), folders, retryOn401);
   }
 
-  private zohoFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget): ZohoClient {
-    return new ZohoClient(budgetedEnv(env, bytes), this.tokenCache(r, env), this.zohoMeta(r), retryOn401, r.sub);
+  private zohoFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): ZohoClient {
+    return new ZohoClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), this.zohoMeta(r), retryOn401, r.sub);
   }
 
   // The API clients a handler gets for one account.
-  private apiClients(r: Row, env: Env, retryOn401: boolean, bytes?: ProviderBudget): Pick<ToolCtx, "gmail" | "google" | "graph" | "zoho" | "slides"> {
+  private apiClients(r: Row, env: Env, retryOn401: boolean, bytes?: ProviderBudget, refusal?: Refusal): Pick<ToolCtx, "gmail" | "google" | "graph" | "zoho" | "slides"> {
     switch (r.provider) {
       case "google":
-        return { gmail: this.clientFor(r, env, retryOn401, bytes), google: new GoogleApiClient(budgetedEnv(env, bytes), this.tokenCache(r, env), retryOn401), graph: undefined, slides: new GoogleSlidesClient(budgetedEnv(env, bytes), this.tokenCache(r, env)) };
+        return { gmail: this.clientFor(r, env, retryOn401, bytes, refusal), google: new GoogleApiClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), retryOn401), graph: undefined, slides: new GoogleSlidesClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env)) };
       case "microsoft": {
         // A Microsoft account gets a Gmail client that throws if a handler touches it.
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
-        return { gmail: none, google: undefined, graph: this.graphFor(r, env, retryOn401, bytes) };
+        return { gmail: none, google: undefined, graph: this.graphFor(r, env, retryOn401, bytes, refusal) };
       }
       case "zoho": {
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
-        return { gmail: none, graph: undefined, zoho: this.zohoFor(r, env, retryOn401, bytes) };
+        return { gmail: none, graph: undefined, zoho: this.zohoFor(r, env, retryOn401, bytes, refusal) };
       }
       default:
         return unknownProvider(r.provider);
@@ -811,8 +859,10 @@ export class Hub extends DurableObject<Env> {
       bytes ??= { remaining: PROVIDER_MAX_BYTES };
     }
     const env = await this.live();
+    const refusal: Refusal = { forbidden: false, scope: false };
+    const asked = args;
     const ctx: ToolCtx = {
-      ...this.apiClients(r, env, retryOn401, bytes),
+      ...this.apiClients(r, env, retryOn401, bytes, refusal),
       provider: r.provider,
       alias: r.alias,
       email: r.email,
@@ -820,7 +870,7 @@ export class Hub extends DurableObject<Env> {
       baseUrl,
       callBudget: callBudget(share, retryOn401),
       capabilities: Object.fromEntries((def.optionalMsScopes ?? []).map((scope) => [scope, PROVIDERS[r.provider].hasScope(view.scopes, scope)])),
-      chatRequest: r.provider === "google" && def.chat ? googleChatRequest(env, this.tokenCache(r, env)) : undefined,
+      chatRequest: r.provider === "google" && def.chat ? googleChatRequest(budgetedEnv(env, undefined, refusal), this.tokenCache(r, env)) : undefined,
     };
     try {
       // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
@@ -852,10 +902,10 @@ export class Hub extends DurableObject<Env> {
       if (!note || !result || typeof result !== "object") return result;
       return { ...result, note: ["note" in result && result.note, note].filter(Boolean).join(" ") };
     } catch (e) {
-      if (e instanceof ReauthRequired) {
-        this.markReauth(r.sub);
-        throw new ToolError(`${r.alias}: ${e.message} (status reauth_needed)`);
-      }
+      const needs = [PROVIDERS[r.provider].scopeFor(def), def.additionalScope, ...(def.requiredScopes?.(r.provider, asked) ?? [])];
+      const outcome = await this.afterRefusal(r, e, refusal, needs);
+      if (outcome instanceof ReauthRequired) throw new ToolError(`${r.alias}: ${outcome.message} (status reauth_needed)`);
+      if (outcome) throw new ToolError(`${this.describe(e)} (needs_scopes). Allow this permission on the Postie accounts page.`);
       throw e;
     }
   }
@@ -1014,25 +1064,27 @@ export class Hub extends DurableObject<Env> {
 
   private async runCheck(sub: string): Promise<CheckResult> {
     const r = this.row(sub)!;
+    const refusal: Refusal = { forbidden: false, scope: false };
     try {
+      const env = await this.live();
       switch (r.provider) {
         case "microsoft":
-          await this.graphFor(r, await this.live()).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
+          await this.graphFor(r, env, true, undefined, refusal).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
           break;
         case "google":
-          await this.clientFor(r, await this.live()).request("GET", "profile");
+          await this.clientFor(r, env, true, undefined, refusal).request("GET", "profile");
           break;
         case "zoho":
-          await this.zohoFor(r, await this.live()).request("mail", "GET", "/accounts");
+          await this.zohoFor(r, env, true, undefined, refusal).request("mail", "GET", "/accounts");
           break;
         default:
           unknownProvider(r.provider);
       }
     } catch (e) {
-      if (e instanceof ReauthRequired) {
-        this.markReauth(sub);
-        return { status: "reauth_needed" };
-      }
+      const need = r.provider === "zoho" ? ZOHO_SCOPES.accounts : PROVIDERS[r.provider].scopeFor(TOOL_BY_NAME.get("search")!);
+      const outcome = await this.afterRefusal(r, e, refusal, [need]);
+      if (outcome instanceof ReauthRequired) return { status: "reauth_needed" };
+      if (outcome) return { status: this.row(sub)?.status ?? r.status };
       const error =
         e instanceof GmailError ? `Gmail answered ${e.status}`
         : e instanceof GraphError && e.status === 404 ? "This Microsoft account has no mailbox"
@@ -1177,6 +1229,7 @@ export class Hub extends DurableObject<Env> {
     const eligible = new Set(rows.map((r) => r.sub));
     for (const r of account.toLowerCase() === "all" ? this.rows() : rows) {
       const p = cursor?.a[r.sub];
+      const turn = { ...(p?.c !== undefined ? { c: p.c } : {}), ...(p?.m ? { m: p.m } : {}) };
       if (!eligible.has(r.sub)) {
         out.a[r.sub] = p ?? { w: now, s: [], f: now - 2000 };
         continue;
@@ -1185,9 +1238,9 @@ export class Hub extends DurableObject<Env> {
       if (!p) out.a[r.sub] = { w: now, s: [], f: now - 2000 };
       else if (p.w < now - MAX_REPLAY_MS - REPLAY_GRACE_MS || p.w < floor) {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
-        out.a[r.sub] = { w, s: [], f: w };
+        out.a[r.sub] = { w, s: [], f: w, ...turn };
         truncated = true;
-      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}) };
+      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}), ...turn };
     }
     return { cursor: out, truncated };
   }
@@ -1196,7 +1249,7 @@ export class Hub extends DurableObject<Env> {
   // `gap` means mail was skipped: more sat in the Gmail window than could be listed, or a Microsoft tie of
   // one received time was bigger than a listing. Otherwise a Microsoft backlog is worked through over several
   // looks, and `more` says there is still some. `start` is a new start point `f` for the account.
-  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget, bytes: ProviderBudget): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: number }> {
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget, bytes: ProviderBudget, refusal: Refusal): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: number }> {
     const env = await this.live();
     // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
     const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
@@ -1208,7 +1261,7 @@ export class Hub extends DurableObject<Env> {
     budget.left -= 1; // token refresh, when one is needed
     switch (r.provider) {
       case "microsoft": {
-        const g = this.graphFor(r, env, false, bytes);
+        const g = this.graphFor(r, env, false, bytes, refusal);
         const folder = name === "email.sent" ? "sentitems" : "inbox";
         // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
         // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
@@ -1273,7 +1326,7 @@ export class Hub extends DurableObject<Env> {
         break;
       }
       case "google": {
-        const gm = this.clientFor(r, env, false, bytes);
+        const gm = this.clientFor(r, env, false, bytes, refusal);
         const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
         // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
         // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
@@ -1309,7 +1362,7 @@ export class Hub extends DurableObject<Env> {
         // As Gmail: listed newest first, so the window's pages are read to find the oldest unseen mail. Mail past
         // the pages read is skipped and reported as a gap. Seen ids are Zoho's own message ids, which do not change
         // when a message moves folder.
-        const got = await recentMail(this.zohoFor(r, env, false, bytes), name === "email.sent" ? "sent" : "received", since, pages, () => { budget.left--; });
+        const got = await recentMail(this.zohoFor(r, env, false, bytes, refusal), name === "email.sent" ? "sent" : "received", since, pages, () => { budget.left--; });
         if (!got.complete) gap = true;
         const fresh = got.items.filter((m) => !seen.has(m.id) && Number.isFinite(m.t) && m.t > 0);
         const take = fresh.slice(-cap);
@@ -1327,15 +1380,38 @@ export class Hub extends DurableObject<Env> {
 
   // One look for new mail across the covered accounts. Returns events oldest first and the cursor to continue from.
   // `hasMore` means more mail is waiting than maxEvents or the per-account cap allowed; `gap` means too much mail sat in the window to list it all.
+  // When the budget cannot cover every account, each look takes the next ones in turn. A pass is one turn for each of them, and
+  // its number is kept per account in the cursor. `hasMore` then also covers the rest of the pass, and is false at its end, so a client waits as usual.
   private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def?: ToolDef) {
-    const rows = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
+    const covered = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
     const next: Cursor = { v: 1, n: name, a: { ...start.a } };
     const failed: { account: string; reason: unknown }[] = [];
+    const rotating = covered.length > 0 && !eventShare(budget.left, covered.length);
+    let pass = 0;
+    let rows = covered;
+    if (rotating) {
+      const turn = (r: Row) => start.a[r.sub].c ?? 0;
+      pass = Math.max(...covered.map(turn));
+      let due = covered.filter((r) => turn(r) < pass);
+      if (!due.length) {
+        pass++;
+        due = covered;
+      }
+      rows = [...due].sort((a, b) => turn(a) - turn(b)).slice(0, Math.max(0, Math.floor(budget.left / MIN_EVENT_SHARE)));
+    }
     const fit = eventShare(budget.left, rows.length);
-    if (rows.length && !fit) return { events: [] as MailEvent[], eventOwners: [] as string[], cursor: next, hasMore: true, gap: false, failed };
+    if (covered.length && !(rows.length && fit)) return { events: [] as MailEvent[], eventOwners: [] as string[], cursor: next, hasMore: true, gap: false, failed };
     const { cap, pages } = fit ?? { cap: 0, pages: 0 };
     const bytes = { remaining: PROVIDER_MAX_BYTES };
-    const settled = await Promise.allSettled(rows.map((r) => this.newMailFor(r, name, start.a[r.sub], cap, pages, budget, bytes)));
+    const settled = await Promise.allSettled(rows.map(async (r) => {
+      const refusal: Refusal = { forbidden: false, scope: false };
+      try {
+        return await this.newMailFor(r, name, start.a[r.sub], cap, pages, budget, bytes, refusal);
+      } catch (e) {
+        if (!(e instanceof ReauthRequired)) await this.dropRefusedScopes(r, refusal, [PROVIDERS[r.provider].scopeFor(def ?? TOOL_BY_NAME.get("search")!)]);
+        throw e;
+      }
+    }));
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
     let gap = false;
@@ -1364,6 +1440,13 @@ export class Hub extends DurableObject<Env> {
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);
     if (taken.length < fresh.length) hasMore = true;
+    const waiting = new Set(fresh.slice(maxEvents).map(({ r }) => r.sub));
+    settled.forEach((s, i) => {
+      const { c: _c, m: _m, ...pos } = next.a[rows[i].sub];
+      const more = (s.status === "fulfilled" && s.value.more) || waiting.has(rows[i].sub);
+      next.a[rows[i].sub] = rotating ? { ...pos, c: pass, ...(more ? { m: 1 as const } : {}) } : pos;
+    });
+    if (rotating) hasMore = covered.some((r) => next.a[r.sub].c !== pass || next.a[r.sub].m);
     const events: MailEvent[] = [];
     const eventOwners: string[] = [];
     for (const { r, item } of taken) {
@@ -1397,7 +1480,6 @@ export class Hub extends DurableObject<Env> {
       const base = { resultType: "complete", nextPollMs: POLL_MS };
       if (params.cursor === null || params.cursor === undefined) return { result: { ...base, truncated, events: [], cursor: encodeCursor(cursor), hasMore: false } };
       const maxEvents = Math.max(1, Math.min(50, typeof params.maxEvents === "number" ? Math.floor(params.maxEvents) : 25));
-      if (rows.length && !eventShare(subrequestBudget(this.env) - 2, rows.length)) throw new EventError(ERR.ResourceExhausted, `${rows.length} accounts are too many to check in one call. Name one account or raise SUBREQUEST_BUDGET.`);
       const got = await this.collectEvents(name, args, cursor, maxEvents, { left: subrequestBudget(this.env) - 2 });
       const errors = got.failed.map((f) => ({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) }));
       return { result: { ...base, truncated: truncated || got.gap, events: got.events, cursor: encodeCursor(got.cursor), hasMore: got.hasMore, ...(errors.length ? { errors } : {}) } };
@@ -1472,11 +1554,7 @@ export class Hub extends DurableObject<Env> {
       const from = Date.now() - a.since_minutes * 60_000;
       for (const r of rows) norm.cursor.a[r.sub] = { w: from, s: [], f: from };
     }
-    const budget: Budget = { left: subrequestBudget(this.env) - 2 };
-    if (rows.length && !eventShare(budget.left, rows.length)) {
-      return fail(`${rows.length} accounts are too many to check in one call on this server. Name one account, or raise SUBREQUEST_BUDGET.`);
-    }
-    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, budget, def);
+    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, { left: subrequestBudget(this.env) - 2 }, def);
     for (const f of got.failed) errors.push({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) });
     // One line per field, so text in a subject cannot pass for another field.
     const flat = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
@@ -1846,7 +1924,6 @@ export class Hub extends DurableObject<Env> {
       }
       if (!rows.length && s.mail_binding !== null) return;
       const norm = this.normaliseCursor(name, args.account, rows, decodeCursor(next, name));
-      if (rows.length && !eventShare(budget.left, rows.length)) scanError = `${rows.length} accounts exceed the request budget; use a named account or raise SUBREQUEST_BUDGET`;
       const got = await this.collectEvents(name, args, norm.cursor, 10, budget);
       if (!this.currentSubscription(s)) return;
       if (got.failed.length) scanError = `Could not check mail for: ${got.failed.map((f) => f.account).join(", ")}`;
@@ -2003,6 +2080,9 @@ function rpcError(e: unknown): RpcOut {
   return { error: { code: -32603, message: "Internal error" } };
 }
 
+// The least an account can use: a token refresh, one page and one message.
+const MIN_EVENT_SHARE = 3;
+
 // What one account may spend in a look for new mail: a token refresh, list pages, then one call per
 // new Gmail message. A share of 6 or more gives 4 pages and the rest to messages. A smaller share
 // (many accounts, or a webhook round where earlier subscriptions spent the budget) gives 1 page, as
@@ -2010,7 +2090,7 @@ function rpcError(e: unknown): RpcOut {
 // when the share cannot cover one page and one message.
 function eventShare(left: number, accounts: number): { pages: number; cap: number } | null {
   const share = Math.floor(left / Math.max(1, accounts));
-  if (share < 3) return null;
+  if (share < MIN_EVENT_SHARE) return null;
   const pages = share < 6 ? 1 : 4;
   return { pages, cap: Math.min(10, share - 1 - pages) };
 }

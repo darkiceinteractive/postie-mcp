@@ -94,9 +94,11 @@ async function tokenRequest(env: Env, client: MicrosoftClient, form: Record<stri
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: client.clientId, client_secret: client.clientSecret, ...form }),
   });
-  const data = (await res.json().catch(() => ({}))) as TokenResponse & { error?: string; error_description?: string };
+  const data = (await res.json().catch(() => ({}))) as TokenResponse & { error?: string; error_description?: string; error_codes?: unknown };
   if (!res.ok) {
-    const code = data.error || "token_error";
+    // AADSTS50173 (password changed or tokens revoked) means a dead grant whatever error it comes with.
+    const revoked = (Array.isArray(data.error_codes) && data.error_codes.includes(50173)) || /\bAADSTS50173\b/.test(String(data.error_description ?? ""));
+    const code = revoked ? "invalid_grant" : data.error || "token_error";
     // Entra error descriptions carry trace and correlation ids; the code is enough for the owner.
     throw new MicrosoftAuthError(`Microsoft token endpoint refused the request (${code})`, code);
   }

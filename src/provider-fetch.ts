@@ -12,9 +12,27 @@ export class ProviderResponseTooLarge extends ToolError {}
 // Cached token issuers keep the original environment, so a later call starts with a fresh allowance.
 const readBudget = Symbol("providerReadBudget");
 export type ProviderBudget = { remaining: number; calls?: number; allowed?: () => boolean };
-type FetchEnv = Pick<Env, "DEMO_MODE"> & { [readBudget]?: ProviderBudget };
-export function budgetedEnv<T extends Pick<Env, "DEMO_MODE">>(env: T, budget?: ProviderBudget): T {
-  return budget ? { ...env, [readBudget]: budget } : env;
+// Handlers reword provider errors, so what a refusal said is noted here, where every request passes.
+const refusalNote = Symbol("providerRefusal");
+/** `forbidden`: a request was answered 403. `scope`: the provider said the token lacks a permission. */
+export type Refusal = { forbidden: boolean; scope: boolean };
+type FetchEnv = Pick<Env, "DEMO_MODE"> & { [readBudget]?: ProviderBudget; [refusalNote]?: Refusal };
+export function budgetedEnv<T extends Pick<Env, "DEMO_MODE">>(env: T, budget?: ProviderBudget, refusal?: Refusal): T {
+  return budget || refusal ? { ...env, ...(budget ? { [readBudget]: budget } : {}), ...(refusal ? { [refusalNote]: refusal } : {}) } : env;
+}
+
+// Exact codes only: Google's insufficientFilePermissions, for one, is about a file and not about the token.
+const SCOPE_REFUSAL = /"insufficientPermissions"|\bACCESS_TOKEN_SCOPE_INSUFFICIENT\b|insufficient authentication scopes|\bOAUTH_SCOPE_MISMATCH\b|\bINVALID_OAUTHSCOPE\b/;
+
+async function noteRefusal(response: Response, note: Refusal): Promise<Response> {
+  if (response.status !== 401 && response.status !== 403) return response;
+  if (response.status === 403) note.forbidden = true;
+  try {
+    if (SCOPE_REFUSAL.test(await response.clone().text())) note.scope = true;
+  } catch {
+    // The caller reads the same body and reports the failure.
+  }
+  return response;
 }
 
 // Guard at the request boundary too. Providers may return redirects and pre-authorised URLs.
@@ -22,7 +40,9 @@ export function providerFetch(env: FetchEnv, input: string | URL, init: RequestI
   const url = new URL(input);
   if (env.DEMO_MODE === "1" && (url.origin !== fakeOrigin || url.username || url.password)) throw new Error("Demo requests must use the local fake server");
 
-  return fetchWithDeadline(url, init, env[readBudget]);
+  const note = env[refusalNote];
+  const response = fetchWithDeadline(url, init, env[readBudget]);
+  return note ? response.then((res) => noteRefusal(res, note)) : response;
 }
 
 async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderBudget): Promise<Response> {

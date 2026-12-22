@@ -39,6 +39,8 @@ function addGmail(email: string, id: string, subject: string, opts: { from?: str
   ]);
 }
 
+const idOf = (email: string) => `m-${email.split("@")[0]}`;
+
 const poll = async (params: Record<string, unknown>) => {
   const out = (await stub().pollEvents(params)) as { result?: unknown; error?: unknown };
   if (out.error) throw new Error(JSON.stringify(out.error));
@@ -55,12 +57,17 @@ beforeEach(async () => {
 });
 
 describe("events/poll", () => {
-  it("reports an account set that cannot fit in the request budget", async () => {
-    for (let i = 0; i < 12; i++) await seed(`u${i}@example.test`);
+  it("works through an account set that does not fit in the request budget, over two polls", async () => {
+    const boxes = Array.from({ length: 12 }, (_, i) => `u${i}@example.test`);
+    for (const b of boxes) await seed(b);
     const start = await poll({ name: "email.received", arguments: {}, cursor: null });
-    const result = await stub().pollEvents({ name: "email.received", arguments: {}, cursor: start.cursor });
-    expect(result).toMatchObject({ error: { code: -32025, message: expect.stringMatching(/too many to check/) } });
-    expect(fake.calls.filter((c) => c.kind === "gmail")).toHaveLength(0);
+    for (const b of boxes) addGmail(b, idOf(b), "New");
+    const one = await poll({ name: "email.received", arguments: {}, cursor: start.cursor });
+    expect(one.events.length).toBeGreaterThan(0);
+    expect(one.hasMore).toBe(true);
+    const two = await poll({ name: "email.received", arguments: {}, cursor: one.cursor });
+    expect(two.hasMore).toBe(false);
+    expect([...one.events, ...two.events].map((e) => e.data.messageId).sort()).toEqual(boxes.map(idOf).sort());
   });
 
   it("reports provider failures without advancing the failed account's cursor", async () => {
@@ -756,14 +763,29 @@ describe("check_new_mail (the poll as an ordinary tool)", () => {
     expect(done.seen).toEqual(["late"]);
   });
 
-  it("says so when there are more accounts than one call can check", async () => {
-    for (let i = 0; i < 12; i++) await seed(`u${i}@example.test`);
+  it.each([12, 20])("takes %i accounts in turn over two checks, inside the request budget", async (count) => {
+    const boxes = Array.from({ length: count }, (_, i) => `u${i}@example.test`);
+    for (const b of boxes) await seed(b);
     const first = await check();
-    const r = await check({ cursor: first.json.cursor });
-    expect(r.ok).toBe(false);
-    expect(r.text).toMatch(/too many to check in one call/);
-    expect((await check({ account: "u0", cursor: first.json.cursor })).ok).toBe(true);
-    expect(fake.calls.filter((c) => c.auth !== "u0@example.test")).toHaveLength(0);
+    for (const b of boxes) addGmail(b, idOf(b), "New");
+    const seen: string[] = [];
+    let cursor = first.json.cursor;
+    for (const more of [true, false]) {
+      fake.calls = [];
+      const r = await check({ cursor });
+      expect(r.ok, r.text).toBe(true);
+      expect(fake.calls.length).toBeLessThanOrEqual(36);
+      expect(r.json.messages.length).toBeGreaterThan(0);
+      expect(r.json.has_more).toBe(more);
+      expect(r.json.errors).toBeUndefined();
+      seen.push(...r.json.messages.map((m) => m.message_id));
+      cursor = r.json.cursor;
+    }
+    expect(seen.sort()).toEqual(boxes.map(idOf).sort());
+    // One named account needs no turn.
+    fake.calls = [];
+    expect((await check({ account: "u0", cursor: first.json.cursor })).json.messages.map((m) => m.message_id)).toEqual(["m-u0"]);
+    expect(fake.calls.filter((c) => c.auth !== "u0@example.test" && c.kind === "gmail")).toHaveLength(0);
   });
 
   it("names an account whose provider call failed, and reports its mail on the next check", async () => {
