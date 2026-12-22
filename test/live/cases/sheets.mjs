@@ -1,0 +1,39 @@
+import { cells, same } from "../lib.mjs";
+import { fileUndo } from "./files.mjs";
+
+export const area = "sheets";
+export const tools = ["create_workbook", "get_workbook", "read_range", "write_range"];
+
+export const RANGE = "A1:B2";
+export const ROWS = [["apples", 7], ["pears", 12]];
+export const workbookUndo = (d) => fileUndo(d.workbook_id);
+
+/** The first sheet's name. Personal Microsoft storage lists none, and there every cell tool answers "unsupported". */
+export const firstSheet = (workbook) => workbook?.sheets?.[0]?.name || "Sheet1";
+
+/** The tool and arguments that put `rows` into a new workbook with the switches as they are, or null. */
+export function writer(t, workbook_id, sheet, values) {
+  if (t.can("write_range")) return ["write_range", { workbook_id, sheet, range: RANGE, values }];
+  // Appending on Microsoft needs an Excel table, which a new workbook does not have.
+  if (!t.can("append_rows") || t.provider === "microsoft") return null;
+  return ["append_rows", { workbook_id, sheet, range: RANGE, values, ...(t.provider === "zoho" ? { zoho_append_sheet_end: true } : {}) }];
+}
+
+export async function run(t) {
+  if (!t.can("create_workbook")) return;
+  if (!t.can("trash_file")) return t.note("create_workbook", "skipped", "no_cleanup");
+  const made = await t.step("create_workbook", { title: `${t.prefix} workbook` }, { undo: workbookUndo, check: (d) => !!d.workbook_id });
+  if (!made) return;
+  const id = made.workbook_id;
+  const sheet = firstSheet(await t.step("get_workbook", { workbook_id: id }, { tries: 4, check: (d) => d.workbook_id === id }));
+  const read = { workbook_id: id, sheet, range: RANGE };
+  const holds = (rows) => (d) => same(cells(d.values), cells(rows));
+
+  if (t.isOff("write_range")) {
+    const untouched = async () => !t.can("read_range") || (await t.attempt("read_range", read, { tries: 3, check: holds([]) })).ok;
+    await t.refused("write_range", { ...read, values: ROWS }, { verify: untouched });
+  }
+  const write = writer(t, id, sheet, ROWS);
+  if (write && await t.step(...write)) await t.step("read_range", read, { tries: 4, check: holds(ROWS) });
+  await t.undo(id);
+}

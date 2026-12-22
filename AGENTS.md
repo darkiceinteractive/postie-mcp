@@ -16,5 +16,6 @@ One MCP server for many Gmail, Microsoft (Outlook.com, Microsoft 365) and Zoho m
 - Never write secret values anywhere (tests, fixtures, examples, docs). `.dev.vars.example` holds names and placeholders only. No account ids or domains in `wrangler.jsonc`.
 - Nothing personal in tracked files. UI text names no AI tool or vendor.
 - Tests use the fake Google in `test/fake-google.ts` and the fake Microsoft in `test/fake-microsoft.ts`, and the fake Zoho in `test/fake-zoho.ts`. No network, no real mailboxes. Test values are fake.
+- The one exception is the live acceptance runner in `test/live/` (`npm run test:live`, see `docs/live-tests.md`). It is never part of `npm test` or CI checks on pull requests, and runs only against a separate test server with disposable accounts. `npm run test:live:local` proves the runner against local fakes. A new tool that writes needs a row in `WRITES` in `test/live/lib.mjs`.
 - `wrangler deploy`, pushing and publishing need the owner's OK.
 - Comments only where the why is not obvious.
