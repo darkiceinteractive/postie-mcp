@@ -45,6 +45,7 @@
     "test:e2e": "vitest run test/e2e --reporter=verbose",
     "test:live": "node test/live/run.mjs",
     "test:live:local": "node test/live/local.mjs",
+    "perf": "npm run build:selfhost && node scripts/perf-budget.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "test:transport": "node scripts/demo.mjs --check",
     "check:release": "node scripts/check-release.mjs",

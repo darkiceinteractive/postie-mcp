@@ -14,7 +14,10 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     outputs:
       integrity: ${{ steps.check.outputs.integrity }}
       channel: ${{ steps.release.outputs.channel }}
@@ -28,6 +31,20 @@ jobs:
           github.triggering_actor != github.actor
         run: |
           echo "::error::Only the configured owner may stage a release."
+          exit 1
+      - name: Require a passing CI run for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')"
+          for run in $runs; do
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq 'any(.jobs[]; .name == "check" and .conclusion == "success")')"
+            if [ "$passed" = "true" ]; then
+              echo "The check job passed for $GITHUB_SHA in run $run."
+              exit 0
+            fi
+          done
+          echo "::error::No CI run with a passing check job was found for $GITHUB_SHA. Wait for CI on this commit, then run this job again."
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +69,16 @@ jobs:
         env:
           POSTIE_FETCH_DEPENDENCIES: '1'
         run: npm run check:release
+      - name: Check the performance budget
+        run: npm run perf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: performance-report
+          path: dist/perf-report.json
+          if-no-files-found: warn
+      - name: Prove the live runner against local fakes
+        run: npm run test:live:local
 
   stage:
     needs: verify

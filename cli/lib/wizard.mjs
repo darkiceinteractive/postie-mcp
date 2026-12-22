@@ -194,7 +194,7 @@ async function connectStep(ctx, io, url) {
 
 /** The guided setup. Returns an exit code. */
 export async function runWizard(ctx, io) {
-  io.say(`${ctx.pkg.name} ${ctx.pkg.version}: set up your own Gmail MCP server on Cloudflare`);
+  io.say(`${ctx.pkg.name} ${ctx.pkg.version}: set up your own MCP server for Google, Microsoft and Zoho accounts on Cloudflare`);
   io.say("");
   if (!(await ensureReady(ctx, io))) return 1;
 

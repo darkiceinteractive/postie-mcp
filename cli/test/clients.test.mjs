@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { listClients, checkConnectorUrl, realDetect } from "../lib/clients.mjs";
 import { ValidationError } from "../lib/validate.mjs";
 import { call, makeRunner, fakeDetect, WORKER_URL } from "./support.mjs";
@@ -183,10 +183,11 @@ test("detection reads file names on PATH and in the applications folder, and not
     writeFileSync(join(bin, "claude"), "", { mode: 0o755 });
     writeFileSync(join(bin, "codex"), "", { mode: 0o644 });
     writeFileSync(join(bin, "qwen.cmd"), "", { mode: 0o755 });
-    const env = { PATH: [join(root, "missing"), bin].join(":") };
+    const env = { PATH: [join(root, "missing"), bin].join(delimiter) };
     const mac = realDetect({ env, platform: "darwin", appsDir: apps });
     assert.equal(mac.hasBinary("claude"), true);
-    assert.equal(mac.hasBinary("codex"), false, "not executable");
+    // Windows has no executable bit.
+    if (process.platform !== "win32") assert.equal(mac.hasBinary("codex"), false, "not executable");
     assert.equal(mac.hasBinary("gemini"), false, "a directory");
     assert.equal(mac.hasBinary("qwen"), false);
     assert.equal(mac.hasBinary("grok"), false);

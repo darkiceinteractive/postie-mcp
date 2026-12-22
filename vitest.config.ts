@@ -40,6 +40,8 @@ export default defineConfig({
       provider: "istanbul",
       include: ["src/**/*.ts"],
       reporter: ["text-summary", "json-summary", "html"],
+      // Just under what was measured, so that a drop fails CI. Raise these when coverage rises.
+      thresholds: { statements: 95, branches: 91, functions: 98, lines: 98 },
     },
   },
 });

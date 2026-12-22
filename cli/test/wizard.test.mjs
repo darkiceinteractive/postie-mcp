@@ -75,6 +75,13 @@ test("the wizard opens a console page only after being asked, and asks the brows
   assert.match(opens[0].cmd[1], /^https:\/\/console\.cloud\.google\.com\//);
 });
 
+test("the opening line covers all three providers", async () => {
+  const io = fakeIo(["n"]);
+  await call(["--areas", "mail"], { runner: makeRunner(), io });
+  const [banner] = io.transcript.split("\n");
+  assert.match(banner, /set up your own MCP server for Google, Microsoft and Zoho accounts on Cloudflare$/);
+});
+
 test("declining the deploy changes nothing", async () => {
   const runner = makeRunner();
   const r = await call(["--areas", "mail"], { runner, io: fakeIo(["n"]) });
