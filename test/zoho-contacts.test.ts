@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createContact, deleteContact, getContact, listContactGroups, searchContacts, updateContact } from "../src/zoho-contacts";
 import { CONTACT_SCOPES, CONTACT_TOOLS } from "../src/contacts-tools";
+import { ZohoClient, ZohoError, ZohoNothingFound } from "../src/zoho-client";
 import type { ToolCtx } from "../src/tools";
 
 function fixture(response: unknown) {
@@ -33,6 +34,37 @@ describe("Zoho contacts", () => {
     expect(request).toHaveBeenCalledWith("contacts", "GET", "/accounts/self/categories");
     request.mockResolvedValue({});
     await expect(searchContacts(ctx, { account: "example", query: "Sam", include_suggested: false, max_results: 2 })).rejects.toThrow("Zoho did not return a contact list");
+  });
+
+  it("reads the 404 body with HTTP 200 as an empty list, or as a missing contact", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status_code: 404, resource_name: "contacts", errors: [{ resource: "contacts" }] })));
+    try {
+      const zoho = new ZohoClient({} as never, { get: async () => ({ token: "test-token" }) } as never, { dc: "au" } as never);
+      const ctx = { alias: "example", zoho } as unknown as ToolCtx;
+      expect((await searchContacts(ctx, { account: "example", query: "Sam", include_suggested: false, max_results: 2 })).contacts).toEqual([]);
+      expect((await listContactGroups(ctx, { account: "example" })).groups).toEqual([]);
+      const missing = getContact(ctx, { account: "example", contact_id: "123" });
+      await expect(missing).rejects.toThrow("No such contact in this account.");
+      await expect(zoho.request("contacts", "GET", "/accounts/self/contacts/123")).rejects.toBeInstanceOf(ZohoNothingFound);
+      await expect(updateContact(ctx, { account: "example", contact_id: "123", company: "New" })).rejects.toThrow("No such contact in this account.");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("names a missing contact plainly when deleting", async () => {
+    const { ctx, request } = fixture({});
+    request.mockRejectedValue(new ZohoError(404, "Zoho Contacts 404"));
+    await expect(deleteContact(ctx, { account: "example", contact_id: "123" })).rejects.toThrow("No such contact in this account.");
+  });
+
+  it("updates a contact carrying the gender Zoho fills in, and refuses one that was chosen", async () => {
+    const before = { contact_id: "123", is_writable: true, first_name: "Sam", company: "Old", gender: "N", updated_time: -1 };
+    const { ctx, request } = fixture({});
+    request.mockResolvedValueOnce({ contacts: before }).mockResolvedValueOnce({ status_code: 200, contacts: { contact_id: "123" } }).mockResolvedValueOnce({ contacts: { ...before, company: "New" } });
+    expect((await updateContact(ctx, { account: "example", contact_id: "123", company: "New" })).contact.company).toBe("New");
+    expect(request.mock.calls[1][3]).toEqual({ body: { contacts: { first_name: "Sam", company: "New" } }, once: true });
+    request.mockReset().mockResolvedValue({ contacts: { ...before, gender: "F" } });
+    await expect(updateContact(ctx, { account: "example", contact_id: "123", company: "New" })).rejects.toThrow("cannot safely be preserved");
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("creates a contact with documented fields, then reads it back", async () => {

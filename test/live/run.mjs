@@ -71,8 +71,8 @@ async function sweep(accounts, report) {
   }
 }
 
-async function runCases(accounts, linked, toolsByArea, report) {
-  for (const area of CASES) for (const t of accounts) {
+async function runArea(area, accounts) {
+  for (const t of accounts) {
     for (const account of accounts) account.area = area.area;
     t.noteUnavailable(area.tools);
     try {
@@ -84,6 +84,13 @@ async function runCases(accounts, linked, toolsByArea, report) {
       await t.finish();
     }
     t.noteNotReached(area.tools);
+  }
+}
+
+async function runCases(accounts, linked, toolsByArea, report) {
+  for (const area of CASES) {
+    await runArea(area, accounts);
+    for (const t of accounts) t.noteNotReached(area.lateTools ?? []);
   }
   await mail.searchAll(accounts, linked);
   await copy.run(accounts);

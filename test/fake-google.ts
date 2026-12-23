@@ -203,6 +203,8 @@ export interface FakeTask {
   completed?: string;
   // Google hides tasks completed in its own apps from a list unless showHidden is set.
   hidden?: boolean;
+  // Google keeps a deleted task: reading it by id still answers, marked deleted, and lists leave it out.
+  deleted?: boolean;
   links?: { type: string; description?: string; link: string }[];
 }
 
@@ -816,6 +818,7 @@ const handlers = [
         const size = Math.min(100, Number(q.get("maxResults") || 20));
         const offset = Number(q.get("pageToken") || 0);
         const hits = tasks.filter((t) => {
+          if (t.deleted && q.get("showDeleted") !== "true") return false;
           if (t.status === "completed" && (!showCompleted || (t.hidden && !showHidden))) return false;
           // Both bounds are inclusive here, and a task with no due date never passes a bound.
           if (dueMin && !(t.due && Date.parse(t.due) >= Date.parse(dueMin))) return false;
@@ -849,7 +852,7 @@ const handlers = [
       if (request.method === "GET") return HttpResponse.json(taskJson(l.id, t));
       if (request.method === "DELETE") {
         // Google removes a task's subtasks with it.
-        byList[l.id] = tasks.filter((x) => x.id !== t.id && x.parent !== t.id);
+        for (const x of tasks) if (x.id === t.id || x.parent === t.id) x.deleted = true;
         return HttpResponse.json({});
       }
       if (request.method === "PATCH") {

@@ -114,7 +114,8 @@ describe("Sheets tools", () => {
     const f = fake([work(), reply({ index: 3, values })]);
     expect(await microsoft.appendRows(f.ctx, { ...args, range: "Table1", values })).toMatchObject({ range: "Table1", rows_written: 2 });
     expect(f.calls[1].path).toBe("drive/items/book1/workbook/tables('Table1')/rows/add");
-    expect(JSON.parse(String(f.calls[1].init.body))).not.toHaveProperty("index");
+    expect(f.calls[1].init.method).toBe("POST");
+    expect(JSON.parse(String(f.calls[1].init.body))).toEqual({ values: [["'=1+1", 4], [true, ""]] });
   });
 
   it("exports a Microsoft file and refuses a mismatched type before download", async () => {

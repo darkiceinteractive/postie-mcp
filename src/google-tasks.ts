@@ -52,6 +52,7 @@ interface GTask {
   updated?: string;
   selfLink?: string;
   links?: { type?: string; link?: string }[];
+  deleted?: boolean;
 }
 interface GList {
   id?: string;
@@ -206,6 +207,8 @@ export async function getTask(ctx: ToolCtx, a: GetTaskArgs): Promise<TaskResult>
   const g = clientOf(ctx);
   const list = await getList(g, segment(a.list_id));
   const t = await call<GTask>(g, "GET", `/tasks/v1/lists/${segment(list.id)}/tasks/${segment(a.task_id)}`);
+  // Google still answers a read of a deleted task, marked deleted.
+  if (t.deleted) throw new ToolError("That task has been deleted");
   return { account: ctx.alias, task: toTask(ctx, t, list) };
 }
 

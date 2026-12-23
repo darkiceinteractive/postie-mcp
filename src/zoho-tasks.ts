@@ -64,12 +64,15 @@ function nextOffset(next: unknown, current: number, count: number): number | nul
 }
 
 function tasksIn(response: Response): ZTask[] {
+  // With no task to show, Zoho sends an empty object and no tasks key.
+  if (Object.prototype.toString.call(response) === "[object Object]" && Object.keys(response).length === 0) return [];
   if (!Array.isArray(response.tasks) || response.tasks.some((t) => !t || typeof t !== "object" || Array.isArray(t))) throw new ToolError("Zoho did not return a task list.");
   return response.tasks as ZTask[];
 }
 
-async function pageOfTasks(ctx: ToolCtx, offset: number) {
-  const result = await client(ctx).request<Response>("mail", "GET", "/tasks/me", { query: { from: offset, limit: 100 }, retryOnThrottle: false });
+// The plain list holds only tasks in progress; completed ones have to be asked for.
+async function pageOfTasks(ctx: ToolCtx, offset: number, status?: "completed") {
+  const result = await client(ctx).request<Response>("mail", "GET", "/tasks/me", { query: { from: offset, limit: 100, status }, retryOnThrottle: false });
   const rows = tasksIn(result);
   if (rows.length > 100) throw new ToolError("Zoho returned more tasks than requested.");
   return { rows, next: nextOffset(result.paging?.nextPage, offset, rows.length) };
@@ -103,7 +106,7 @@ export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksRe
   const maxPages = Math.min(5, Math.max(0, Math.floor(a.pages ?? 5)), Math.max(0, Math.floor(ctx.callBudget ?? 5)));
   if (!maxPages) throw new ToolError("The request budget does not allow a Zoho task read.");
   for (let page = 0; page < maxPages; page++) {
-    const { rows: tasks, next } = await pageOfTasks(ctx, offset);
+    const { rows: tasks, next } = await pageOfTasks(ctx, offset, a.status === "done" ? "completed" : undefined);
     for (const row of tasks) {
       if (!taskStatus(row.status)) { custom = true; continue; }
       const task = taskOf(ctx, row);

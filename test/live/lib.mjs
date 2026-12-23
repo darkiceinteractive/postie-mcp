@@ -111,7 +111,8 @@ export function checkManageUrl(manageUrl, hosts, denied = []) {
 }
 
 /**
- * What the runner may change. `id` must be an item this run made, a leftover the sweeper recognised, or INERT_ID.
+ * What the runner may change. `id` and `into`, the folder an item is moved to, must each be an item this run made, a leftover the
+ * sweeper recognised, or INERT_ID.
  * `name` must start with this run's prefix. Every address in `people` must be allowed. A tool that is not listed is never called.
  */
 export const WRITES = {
@@ -136,7 +137,7 @@ export const WRITES = {
   create_folder: { name: "name" },
   upload_file: { name: "name" },
   rename_file: { id: "file_id", name: "name" },
-  move_file: { id: "file_id" },
+  move_file: { id: "file_id", into: "folder_id" },
   trash_file: { id: "file_id" },
   share_file: { id: "file_id", people: ["with"] },
   create_contact: { name: "given_name" },
@@ -193,9 +194,8 @@ export function guard(tool, args, scope) {
   if (String(args.account ?? "all").toLowerCase() === "all") throw new SafetyStop("unsafe_account");
   // A reply goes to whoever wrote the thread, which the arguments do not show.
   if ((tool === "reply_draft" || tool === "forward_draft") && args[rule.id] !== INERT_ID) throw new SafetyStop("unsafe_target");
-  if (rule.id) {
-    const id = args[rule.id];
-    if (id !== INERT_ID && !scope.own.has(id)) throw new SafetyStop("unsafe_target");
+  for (const field of [rule.id, rule.into]) {
+    if (field && args[field] !== INERT_ID && !scope.own.has(args[field])) throw new SafetyStop("unsafe_target");
   }
   if (rule.name) {
     const name = args[rule.name];

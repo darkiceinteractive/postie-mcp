@@ -41,8 +41,20 @@ async function task(t) {
     title = changed;
     await t.step("get_task", target, { tries: 3, check: noted, step: "after_update" });
   }
-  if (await t.step("complete_task", target, { check: right("done") })) await t.step("get_task", target, { tries: 3, check: right("done"), step: "after_complete" });
-  if (await t.undo(made.task.id)) await t.gone("get_task", target);
+  const completed = await t.step("complete_task", target, { check: right("done") });
+  if (completed) await t.step("get_task", target, { tries: 3, check: right("done"), step: "after_complete" });
+  if (t.provider !== "zoho") {
+    if (await t.undo(made.task.id)) await t.gone("get_task", target);
+    return;
+  }
+  // Zoho moves a deleted task to Trash and still reads it there by id, so only the list can show that it went.
+  const listed = { status: completed ? "done" : "open", text: title, max_results: 100 };
+  const has = (d) => d.tasks.some((x) => x.id === made.task.id);
+  const before = await t.step("list_tasks", listed, { tries: 4, check: has, step: "before_delete" });
+  if ((await t.undo(made.task.id)) && before) {
+    await t.step("list_tasks", listed, { tries: 4, check: (d) => !has(d), step: "gone" });
+    t.note("get_task", "skipped", "deleted_task_still_readable", 0, "gone");
+  }
 }
 
 async function taskList(t) {

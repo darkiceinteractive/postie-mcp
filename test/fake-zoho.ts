@@ -140,6 +140,9 @@ export interface FakeZohoMailbox {
 
 type Call = { method: string; path: string; query: Record<string, string>; body: any; mailbox: string; kind: "mail" | "token" | "revoke" };
 
+/** Contacts says "none" and "no such record" with HTTP 200 and a 404 in the body. */
+const nothingFound = (resource: string) => HttpResponse.json({ status_code: 404, resource_name: resource, errors: [{ resource }] });
+
 export const zohoFake = {
   // code -> who signs in and what they grant.
   codes: {} as Record<string, { zuid: number; email: string; scope: string; refresh?: string }>,
@@ -169,7 +172,9 @@ export const zohoFake = {
   serviceCalls: [] as { host: string; path: string; mailbox: string }[],
   serviceError: false,
   taskRows: {} as Record<string, any[]>,
+  taskTrash: {} as Record<string, any[]>,
   contactRows: {} as Record<string, any[]>,
+  categoryRows: {} as Record<string, { category_id: string; category_name: string }[]>,
   calendarEvents: {} as Record<string, any[]>,
   workdriveFiles: {} as Record<string, any[]>,
   rejectServiceTokenOnce: false,
@@ -194,7 +199,9 @@ export const zohoFake = {
     this.serviceCalls = [];
     this.serviceError = false;
     this.taskRows = {};
+    this.taskTrash = {};
     this.contactRows = {};
+    this.categoryRows = {};
     this.calendarEvents = {};
     this.workdriveFiles = {};
     this.rejectServiceTokenOnce = false;
@@ -382,15 +389,22 @@ async function mailApi(request: Request): Promise<Response> {
   if (rel === "/tasks/me" || /^\/tasks\/me\/\d+$/.test(rel)) {
     const rows = zohoFake.taskRows[email] ??= [{ id: "123", title: "Example", status: "In Progress", project: { id: "456", name: "General" }, dueDate: "28/03/2018" }];
     const id = rel.split("/")[3];
+    const trash = zohoFake.taskTrash[email] ??= [];
     const row = rows.find((x) => x.id === id);
-    if (request.method === "GET") return ok({ tasks: id ? row ? [row] : [] : rows, paging: {} });
+    if (request.method === "GET") {
+      // A trashed task still reads by id. The list holds one status at a time and is an empty object when nothing matches.
+      const wanted = url.searchParams.get("status") === "completed";
+      const shown = id ? [row ?? trash.find((x) => x.id === id)].filter(Boolean) : rows.filter((x) => (x.status === "Completed") === wanted);
+      return ok(shown.length ? { tasks: shown, paging: {} } : {});
+    }
     if (request.method === "POST" && !id) {
       const created = { id: nextId(), title: body.title, description: body.description, status: "In Progress", project: { id: "456", name: "General" } };
       rows.push(created); return ok(created);
     }
+    if (request.method === "DELETE" && trash.some((x) => x.id === id)) return HttpResponse.json({ status: { code: 0, description: "ALREADY_IN_TRASH" }, data: {} });
     if (!row) return fail(404, { errorCode: "NOT_FOUND" });
     if (request.method === "PUT") { Object.assign(row, body, body.status ? { status: body.status === "completed" ? "Completed" : "In Progress" } : {}); return ok(row); }
-    if (request.method === "DELETE") { rows.splice(rows.indexOf(row), 1); return ok({ id }); }
+    if (request.method === "DELETE") { trash.push(...rows.splice(rows.indexOf(row), 1)); return ok({ id }); }
   }
   if (rel === "/accounts" && request.method === "GET") {
     return ok([
@@ -605,7 +619,7 @@ const handlers = [
         const created = { ...data, uid: `newevent${++zohoFake.seq}`, etag: "1" }; events.push(created);
         return HttpResponse.json({ events: [created] });
       }
-      if (path === "/calendars/main/events" && request.method === "GET") return HttpResponse.json({ events });
+      if (path === "/calendars/main/events" && request.method === "GET") return HttpResponse.json({ events: events.length ? events : [{ message: "No events found." }] });
       const match = /^\/calendars\/main\/events\/([^/]+)$/.exec(path);
       if (match) {
         const found = events.find(e => e.uid === match[1]);
@@ -619,14 +633,14 @@ const handlers = [
       if (path === "/accounts/self/contacts" && request.method === "POST") {
         if (url.searchParams.get("source") !== "postie") return HttpResponse.json({ status_code: 500, errors: [{ code: "SOURCE_REQUIRED" }] });
         const body = await request.json() as any;
-        const created = { ...body.contacts[0], contact_id: nextId(), is_writable: true }; contacts.push(created);
+        const created = { gender: "N", updated_time: -1, ...body.contacts[0], contact_id: nextId(), is_writable: true }; contacts.push(created);
         return HttpResponse.json({ contacts: { contact_id: created.contact_id } });
       }
-      if (path === "/accounts/self/contacts") return HttpResponse.json({ contacts });
+      if (path === "/accounts/self/contacts") return contacts.length ? HttpResponse.json({ contacts }) : nothingFound("contacts");
       const match = /^\/accounts\/self\/contacts\/(\d+)$/.exec(path);
       if (match) {
         const found = contacts.find(c => c.contact_id === match[1]);
-        if (!found) return fail(404, { errorCode: "NOT_FOUND" });
+        if (!found) return request.method === "GET" ? nothingFound("contacts") : fail(404, { errorCode: "NOT_FOUND" });
         if (request.method === "DELETE") { contacts.splice(contacts.indexOf(found), 1); return HttpResponse.json({ status_code: 204 }); }
         if (request.method === "PUT") {
           const body = await request.json() as { contacts?: Record<string, unknown> };
@@ -637,7 +651,10 @@ const handlers = [
         }
         return HttpResponse.json({ contacts: found });
       }
-      if (path === "/accounts/self/categories") return HttpResponse.json({ categories: [{ category_id: "1", category_name: "Work" }] });
+      if (path === "/accounts/self/categories") {
+        const categories = zohoFake.categoryRows[mailbox] ?? [{ category_id: "1", category_name: "Work" }];
+        return categories.length ? HttpResponse.json({ categories }) : nothingFound("categories");
+      }
     }
     return fail(404, { errorCode: "NOT_FOUND" });
   }),

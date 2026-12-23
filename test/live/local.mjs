@@ -4,95 +4,32 @@
 // Every request the Worker makes is answered here, so nothing can reach a real provider.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { readFile, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { approve, buildLocal, linkAccount, loadFakes, root, setSwitch, startWorker } from "./local-server.mjs";
 
-const root = fileURLToPath(new URL("../../", import.meta.url));
-process.chdir(root);
-// Miniflare is what `wrangler dev` runs on. Used directly because only it can hand every outgoing request to a function.
-const { Miniflare, convertV4MiniflareOptions } = createRequire(createRequire(import.meta.url).resolve("wrangler/package.json"))("miniflare");
-const OWNER = "owner@example.test";
 const verbose = process.argv.includes("--verbose");
-
-await mkdir(".wrangler", { recursive: true });
-const scratch = resolve(await mkdtemp(".wrangler/live-local-"));
-const config = JSON.parse(await readFile("wrangler.jsonc", "utf8"));
-
-await build({ entryPoints: ["src/index.ts"], bundle: true, format: "esm", platform: "neutral", conditions: ["workerd", "worker", "browser"], mainFields: ["module", "main"], external: ["cloudflare:*", "node:*"], target: "es2022", outfile: join(scratch, "worker.js"), logLevel: "warning" });
-await build({ entryPoints: ["test/live/local-fakes.ts"], bundle: true, format: "esm", platform: "node", packages: "external", outfile: join(scratch, "fakes.mjs"), logLevel: "warning" });
-const fakes = await import(pathToFileURL(join(scratch, "fakes.mjs")).href);
+const built = await buildLocal("live-local");
+const { scratch } = built;
+const fakes = await loadFakes(scratch);
 const { fake, msFake, zohoFake } = fakes;
-
-class Jar {
-  cookies = new Map();
-  constructor(origin) { this.origin = origin; }
-  async go(path, init = {}) {
-    const response = await fetch(this.origin + path, { redirect: "manual", ...init, headers: { ...init.headers, cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") } });
-    for (const line of response.headers.getSetCookie()) {
-      const [pair] = line.split(";"), at = pair.indexOf("=");
-      if (/max-age=0(?:;|$)/i.test(line)) this.cookies.delete(pair.slice(0, at)); else this.cookies.set(pair.slice(0, at), pair.slice(at + 1));
-    }
-    return response;
-  }
-}
-const target = (response) => new URL(response.headers.get("location"), response.url);
 
 /** One Worker with its own state and accounts. */
 async function startServer(accounts, { allSwitches, allOff }) {
-  fakes.reset();
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    host: "127.0.0.1", port: 0, name: "postie", modules: true, scriptPath: join(scratch, "worker.js"),
-    compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
-    durableObjects: { HUB: { className: "Hub", useSQLite: true } }, kvNamespaces: ["OAUTH_KV"],
-    serviceBindings: { ASSETS: () => new Response("Not found", { status: 404 }) },
-    outboundService: async (request) => {
-      const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
-      const reply = await fakes.respond(new Request(request.url, { method: request.method, headers: [...request.headers], body })).catch((error) => {
-        console.error(`No fake answer: ${error.message}`);
-        return new Response(null, { status: 500 });
-      });
-      return new Response([204, 302, 304].includes(reply.status) ? null : await reply.arrayBuffer(), { status: reply.status, headers: [...reply.headers] });
-    },
-    bindings: {
-      OWNER_EMAILS: OWNER, TOKEN_KEY: Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("base64"),
-      GOOGLE_CLIENT_ID: fake.clientId, GOOGLE_CLIENT_SECRET: "test-client-secret",
-      MICROSOFT_CLIENT_ID: fakes.MS_CLIENT_ID, MICROSOFT_CLIENT_SECRET: fakes.MS_CLIENT_SECRET, ZOHO_CLIENT_ID: fakes.ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET: fakes.ZOHO_CLIENT_SECRET,
-      GMAIL_API_BASE: "https://gmail.test", GOOGLE_API_BASE: "https://gapi.test", GOOGLE_OAUTH_BASE: "https://oauth.test", GOOGLE_AUTH_URL: "https://accounts.test/auth",
-      MICROSOFT_LOGIN_BASE: "https://mslogin.test", GRAPH_API_BASE: "https://graph.test", ZOHO_ACCOUNTS_BASE: "https://zohoaccounts.test", ZOHO_MAIL_BASE: "https://zohomail.test", CHAT_API_BASE: "https://chat.test",
-    },
-  }));
-  const origin = (await mf.ready).origin;
-
-  const jar = new Jar(origin);
-  fake.codes.owner = { sub: "owner", email: OWNER, scope: "openid email" };
-  await jar.go(`/login/callback?${new URLSearchParams({ code: "owner", state: target(await jar.go("/login")).searchParams.get("state") })}`);
+  const server = await startWorker({ ...built, fakes });
+  const { origin, jar } = server;
   const state = async () => (await jar.go("/api/state")).json();
   const { services, groups, tools } = await state();
   for (const { provider, email, only } of accounts) {
     const ids = services.filter((s) => s.providers.includes(provider) && (!only || only.includes(s.id))).map((s) => s.id);
-    const asked = target(await jar.go(`/${provider}/start?services=${ids.join(",")}`)).searchParams;
-    const code = `link-${email}`, scope = asked.get("scope"), query = new URLSearchParams({ code, state: asked.get("state") });
-    if (provider === "google") {
-      fake.codes[code] = { sub: `g-${email}`, email, scope, hd: "example.test", refresh: `rt-${email}` };
-      fake.calendars[email] = [{ id: email, summary: "Calendar", primary: true, accessRole: "owner", timeZone: "UTC", events: [] }];
-    } else if (provider === "microsoft") msFake.codes[code] = { id: `ms-${email}`, email, scope, refresh: `msrt-${email}`, tid: "11111111-2222-3333-4444-555555555555" };
-    else {
-      zohoFake.codes[code] = { zuid: 7000 + accounts.findIndex((a) => a.email === email), email, scope: scope.replace(/,/g, " ") };
-      query.set("location", "au");
-      zohoFake.workdriveFiles[email] = [];
-    }
-    const linked = target(await jar.go(`/${provider}/callback?${query}`)).searchParams.get("linked") ?? "";
-    assert.ok(linked, `${provider} account was not linked`);
+    await linkAccount(server, fakes, { provider, email, services: ids, zuid: 7000 + accounts.findIndex((a) => a.email === email) });
   }
   const changes = allSwitches ? groups.map((g) => ({ group: g.id, on: true })) : allOff ? tools.filter((t) => t.name !== "list_accounts").map((t) => ({ tool: t.name, on: false })) : [];
   for (const account of (await state()).accounts) for (const change of changes) {
-    const response = await jar.go(`/api/accounts/${encodeURIComponent(account.sub)}/switch`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: JSON.stringify(change) });
+    const response = await setSwitch(jar, origin, account.sub, change);
     assert.equal(response.status, 200);
   }
-  return { origin, stop: () => mf.dispose() };
+  return server;
 }
 
 /** Only what the child needs, so no setting of the person running this leaks in. */
@@ -114,13 +51,7 @@ async function bootstrap(origin, out) {
   const { code, out: text } = await child("bootstrap.mjs", ["--out", out], { LIVE_URL: origin, LIVE_ALLOWED_HOSTS: new URL(origin).host }, (so_far) => {
     const url = /^(http:\S+\/authorize\?\S+)\n/m.exec(so_far)?.[1];
     if (!url || opened) return;
-    opened = (async () => {
-      const jar = new Jar(origin), page = await (await jar.go(url.slice(origin.length))).text();
-      const handle = /name="handle" value="([^"]+)"/.exec(page)[1];
-      const google = target(await jar.go("/authorize", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ handle, decision: "approve" }) }));
-      const back = target(await jar.go(`/login/callback?${new URLSearchParams({ code: "owner", state: google.searchParams.get("state") })}`));
-      await (await fetch(back)).text();
-    })();
+    opened = (async () => { await (await fetch(await approve(origin, url))).text(); })();
   });
   await opened;
   assert.equal(code, 0, text);

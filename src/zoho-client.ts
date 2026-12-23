@@ -38,6 +38,9 @@ export interface ZohoRequestOptions {
   retryOnThrottle?: boolean;
 }
 
+/** Contacts answers 200 with a 404 in the body both for a missing record and for a list with nothing in it. */
+export class ZohoNothingFound extends ZohoError {}
+
 export const SEND_UNCONFIRMED = "The mail may have been sent. Check Sent before trying again. The draft has been kept.";
 
 export interface ZohoBinary {
@@ -221,6 +224,7 @@ export class ZohoClient {
       // A refused token can also come back with HTTP 200 and an error code in the envelope.
       if (!res.ok || tokenRejected) throw new ZohoError(status, detail);
       if (res.status === 204 && opts.once) return { status_code: 204 } as T;
+      if (service === "contacts" && method === "GET" && json?.status_code === 404) throw new ZohoNothingFound(404, `${SERVICE_LABEL[service]} 404`);
       const errors = json?.errors;
       if (!json || typeof json !== "object" || Array.isArray(json) || json.error || json.errorCode || json.error_code || (json.status_code ?? 0) >= 400 ||
           (errors !== undefined && (!Array.isArray(errors) || errors.length > 0)) || (json.status?.code ?? 0) >= 400 ||

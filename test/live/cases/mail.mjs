@@ -2,8 +2,9 @@ import { outcomeOf } from "../account.mjs";
 import { classify, PREFIX, words } from "../lib.mjs";
 
 export const area = "mail";
-// Not listed: archive and star. Where they need a delivered message, the account that sends records them for the one that receives,
-// which may already have had its turn.
+// Not in `tools`: where archive and star need a delivered message, the account that sends records them for the one that receives,
+// which may already have had its turn. So they are only checked for a missing row after every account has had its turn.
+export const lateTools = ["archive", "star"];
 export const tools = ["list_labels", "check_new_mail", "create_draft", "search", "get_thread", "update_draft", "delete_draft", "send_draft", "mark_read", "modify_labels", "trash", "untrash"];
 
 const TERM = `subject:"${PREFIX.slice(0, -1)}"`;
@@ -35,7 +36,10 @@ async function mark(t, tool, thread_id, args, check, step) {
 /** The organise tools on a draft of this run's own, so that no other mail is touched and nothing is sent. */
 async function organise(t) {
   if (!t.can("create_draft") || !(t.can("trash") || t.can("delete_draft"))) return;
-  const draft = await t.step("create_draft", { to: [t.address], subject: `${t.prefix} organise`, body: "A draft for the organise checks." }, { undo: draftUndo, check: (d) => !!d.thread_id, step: "to_organise" });
+  // Without delete_draft only trashing the thread removes the draft, so an interrupted run must know that from the start.
+  const byDraft = t.can("delete_draft");
+  const undo = (d) => (!byDraft && d.thread_id ? threadUndo(d.thread_id) : draftUndo(d));
+  const draft = await t.step("create_draft", { to: [t.address], subject: `${t.prefix} organise`, body: "A draft for the organise checks." }, { undo, check: (d) => !!d.thread_id, step: "to_organise" });
   if (!draft) return;
   let thread = draft.thread_id;
   t.own(thread);
@@ -50,7 +54,7 @@ async function organise(t) {
   }
   // A draft that has been trashed is not always a draft again when restored, so from here it is removed by trashing its thread.
   if (!t.can("trash")) return t.undo(draft.draft_id);
-  t.replaceUndo(draft.draft_id, threadUndo(thread));
+  t.replaceUndo(byDraft ? draft.draft_id : thread, threadUndo(thread));
   // Zoho names a single message by its folder, so a move gives the thread a new id.
   const moved = (d) => {
     t.replaceUndo(thread, threadUndo(d.thread_id));
@@ -90,9 +94,13 @@ async function person(t) {
   // Discovery tools have no per-account state, so they are asked for only when something they search can be read.
   if (!t.run.tools.has("find_person") || !["search", "search_contacts", "list_events", "search_files"].some((tool) => t.can(tool))) return;
   const { ok, cls, ms } = await t.attempt("find_person", { name: t.prefix, email: t.address }, {
-    check: (d) => d.person?.email === t.address && d.coverage.length > 0 && d.coverage.every((c) => c.state !== "failed"),
+    check: (d) => d.person?.email === t.address && d.coverage.every((c) => c.state !== "failed") &&
+      d.coverage.some((c) => c.state === "partial" || c.state.startsWith("searched")),
   });
-  t.note("find_person", ok ? "pass" : outcomeOf(cls), cls, ms);
+  // An account found to need relinking earlier in the run is then listed as unavailable, so nothing of it is searched.
+  const relink = !ok && t.run.report.results.some((r) => r.account === t.index && r.error_class === "needs_relink");
+  const found = relink ? "needs_relink" : cls;
+  t.note("find_person", ok ? "pass" : outcomeOf(found), found, ms);
 }
 
 async function drafts(t) {
@@ -135,13 +143,22 @@ async function send(t) {
   }
 }
 
+/** What goes untried when delete_draft is not ready. With trash, organise() still makes its draft and only the draft checks are lost. */
+function noteNoCleanup(t) {
+  const lost = ["update_draft"];
+  // A message sent to this account is searched for, and that records search.
+  if (!t.cfg.allowSend || !t.can("trash")) lost.push("search");
+  if (!t.can("trash")) lost.push("create_draft", "get_thread", "mark_read", "modify_labels", "untrash", ...(t.provider === "microsoft" ? [] : ["star"]));
+  for (const tool of lost) if (t.can(tool)) t.note(tool, "skipped", "no_cleanup");
+}
+
 export async function run(t) {
   await t.step("list_labels", {}, { check: (d) => d.labels.some((l) => /^inbox$/i.test(l.name)) });
   await newMail(t);
   await person(t);
   if (t.can("create_draft")) {
     if (t.can("delete_draft")) await drafts(t);
-    else t.note("create_draft", "skipped", "no_cleanup");
+    else noteNoCleanup(t);
   }
   await organise(t);
   // Without a delivered message there is nothing to check these on.

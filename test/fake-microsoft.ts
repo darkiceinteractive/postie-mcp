@@ -248,6 +248,7 @@ export const msFake = {
   attachmentSize: 16,
   // Contacts and ranked people per mailbox. contactFolders are shared by every mailbox.
   contacts: {} as Record<string, FakeContact[]>,
+  deletedContacts: {} as Record<string, FakeContact[]>,
   contactFolders: [{ id: CONTACT_FOLDER, displayName: "Contacts" }] as { id: string; displayName: string }[],
   people: {} as Record<string, FakePerson[]>,
   // Mailboxes whose token lacks People.Read: /me/people answers 403.
@@ -295,6 +296,7 @@ export const msFake = {
     this.contacts = {};
     this.contactFolders = [{ id: CONTACT_FOLDER, displayName: "Contacts" }];
     this.people = {};
+    this.deletedContacts = {};
     this.peopleDenied.clear();
     this.contactSeq = 0;
     this.todoLists = {};
@@ -440,6 +442,10 @@ function contactsRoute(request: Request, url: URL, path: string, mailbox: string
     return HttpResponse.json(c, { status: 201 });
   };
   if (path === "contactFolders" && request.method === "GET") return HttpResponse.json({ value: msFake.contactFolders });
+  if ((m = /^contactFolders\/([^/]+)$/.exec(path))) {
+    const folder = msFake.contactFolders.find((f) => f.id === decodeURIComponent(m![1]));
+    return folder ? HttpResponse.json(folder) : err(404, "The specified object was not found in the store.");
+  }
   if ((m = /^contactFolders\/([^/]+)\/contacts$/.exec(path))) {
     const folder = decodeURIComponent(m[1]);
     if (!msFake.contactFolders.some((f) => f.id === folder)) return err(404, "The specified folder could not be found in the store.");
@@ -453,10 +459,13 @@ function contactsRoute(request: Request, url: URL, path: string, mailbox: string
     return page(out, url);
   }
   if ((m = /^contacts\/([^/]+)$/.exec(path))) {
-    const c = all.find((x) => x.id === decodeURIComponent(m![1]));
+    // A deleted contact moves to Deleted Items, where its immutable id still reads it.
+    const deleted = (msFake.deletedContacts[mailbox] ??= []);
+    const c = [...all, ...deleted].find((x) => x.id === decodeURIComponent(m![1]));
     if (!c) return err(404, "The specified object was not found in the store.");
     if (request.method === "DELETE") {
-      all.splice(all.indexOf(c), 1);
+      if (all.includes(c)) deleted.push(...all.splice(all.indexOf(c), 1));
+      c.parentFolderId = FOLDER_IDS.deleteditems;
       return new HttpResponse(null, { status: 204 });
     }
     if (request.method === "PATCH") {
@@ -546,6 +555,7 @@ function todoRoute(request: Request, url: URL, path: string, mailbox: string, bo
   const lists = (msFake.todoLists[mailbox] ??= [{ id: TODO_DEFAULT_LIST, displayName: "Tasks", wellknownListName: "defaultList" }]);
   const tasks = (msFake.todoTasks[mailbox] ??= []);
   const missing = () => err(404, "The specified object was not found in the store.");
+  if (/^todo\/lists(\/[^/]+)?$/.test(path) && url.searchParams.has("$select")) return err(400, "Invalid request");
   const out = (t: FakeTodoTask, expand: boolean) => {
     const { listId: _listId, linkedResources, ...rest } = t;
     const utc = (d: FakeDateTime | undefined): FakeDateTime | undefined => {
@@ -612,7 +622,7 @@ function todoRoute(request: Request, url: URL, path: string, mailbox: string, bo
     const listId = decodeURIComponent(m[1]);
     if (!lists.some((x) => x.id === listId)) return missing();
     const t = tasks.find((x) => x.listId === listId && x.id === decodeURIComponent(m![2]));
-    if (!t) return missing();
+    if (!t) return err(400, "Parent folder specified does not contain a Task with given Id");
     if (request.method === "DELETE") {
       tasks.splice(tasks.indexOf(t), 1);
       return new HttpResponse(null, { status: 204 });

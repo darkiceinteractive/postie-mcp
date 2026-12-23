@@ -33,6 +33,10 @@ function list<T>(body: Record<string, unknown>, key: string): T[] {
   return value as T[];
 }
 
+/** A range with no events comes back as one entry holding only a message. */
+const noEvents = (items: ZEvent[]) => items.length === 1 && Object.keys(items[0]).join() === "message"
+  && (items[0] as { message?: unknown }).message === "No events found.";
+
 async function calendars(ctx: ToolCtx): Promise<ZCalendar[]> {
   const items = list<ZCalendar>(await call(ctx, "/calendars", { category: "all", showhiddencal: true }), "calendars");
   if (items.some((c) => typeof c.uid !== "string" || !/^(?!\.{1,2}$)[A-Za-z0-9_=+/@.#-]{1,512}$/.test(c.uid))) throw new ToolError("Zoho Calendar returned an invalid calendar");
@@ -177,7 +181,8 @@ export const zohoCalendar: CalendarApi = {
         if (body.has_more || body.hasMore || body.next_page || body.nextPageToken || body.truncated) {
           throw new ToolError("Zoho Calendar returned an incomplete range. Choose a smaller window.");
         }
-        for (const raw of list<ZEvent>(body, "events")) {
+        const found = list<ZEvent>(body, "events");
+        for (const raw of noEvents(found) ? [] : found) {
           const item = event(raw, id, zones.get(id));
           if (!overlaps(item, from, to, dateCache)) continue;
           const startAt = (e: CalendarEvent) => e.all_day && e.timezone ? localMidnight(e.start, e.timezone, dateCache) : Date.parse(e.start);

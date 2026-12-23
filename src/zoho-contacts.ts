@@ -1,5 +1,6 @@
 import type { ToolCtx } from "./tools";
 import { ToolError, untrusted } from "./tool-common";
+import { ZohoError, ZohoNothingFound } from "./zoho-client";
 import { boundContactSearch, type Contact, type ContactGroupsResult, type ContactResult, type CreateContactArgs, type DeleteContactArgs, type GetContactArgs, type ListContactGroupsArgs, type SearchContactsArgs, type UpdateContactArgs } from "./contacts-tools";
 
 type Row = Record<string, unknown>;
@@ -15,6 +16,17 @@ const client = (ctx: ToolCtx) => {
   if (!ctx.zoho) throw new ToolError("This tool needs a Zoho account");
   return ctx.zoho;
 };
+
+const listOrNothing = <T>(request: Promise<T>, empty: T): Promise<T> => request.catch((e) => {
+  if (e instanceof ZohoNothingFound) return empty;
+  throw e;
+});
+
+/** For a request that names one contact. */
+const found = <T>(request: Promise<T>): Promise<T> => request.catch((e) => {
+  if (e instanceof ZohoError && e.status === 404) throw new ToolError("No such contact in this account.");
+  throw e;
+});
 
 function toContact(ctx: ToolCtx, row: Row): Contact {
   const id = idOf(row.contact_id);
@@ -39,9 +51,9 @@ function toContact(ctx: ToolCtx, row: Row): Contact {
 }
 
 export async function searchContacts(ctx: ToolCtx, a: SearchContactsArgs) {
-  const response = await client(ctx).request<{ contacts?: unknown; has_more?: boolean }>("contacts", "GET", "/accounts/self/contacts", {
+  const response = await listOrNothing(client(ctx).request<{ contacts?: unknown; has_more?: boolean }>("contacts", "GET", "/accounts/self/contacts", {
     query: { q: a.query, include: details, page: 1, per_page: a.max_results },
-  });
+  }), { contacts: [] });
   if (!Array.isArray(response.contacts)) throw new ToolError("Zoho did not return a contact list.");
   const page = response.contacts.slice(0, a.max_results);
   const contacts = rows(page).map((row) => toContact(ctx, row));
@@ -52,7 +64,7 @@ export async function searchContacts(ctx: ToolCtx, a: SearchContactsArgs) {
 
 export async function getContact(ctx: ToolCtx, a: GetContactArgs): Promise<ContactResult> {
   const id = idOf(a.contact_id);
-  const response = await client(ctx).request<{ contacts?: unknown }>("contacts", "GET", `/accounts/self/contacts/${encodeURIComponent(id)}`, { query: { include: details } });
+  const response = await found(client(ctx).request<{ contacts?: unknown }>("contacts", "GET", `/accounts/self/contacts/${encodeURIComponent(id)}`, { query: { include: details } }));
   if (!response.contacts || typeof response.contacts !== "object" || Array.isArray(response.contacts)) throw new ToolError("Zoho did not return a contact.");
   const contact = toContact(ctx, response.contacts as Row);
   if (contact.id !== id) throw new ToolError("Zoho returned a different contact.");
@@ -60,7 +72,7 @@ export async function getContact(ctx: ToolCtx, a: GetContactArgs): Promise<Conta
 }
 
 export async function listContactGroups(ctx: ToolCtx, _a: ListContactGroupsArgs): Promise<ContactGroupsResult> {
-  const response = await client(ctx).request<{ categories?: unknown }>("contacts", "GET", "/accounts/self/categories");
+  const response = await listOrNothing(client(ctx).request<{ categories?: unknown }>("contacts", "GET", "/accounts/self/categories"), { categories: [] });
   if (!Array.isArray(response.categories)) throw new ToolError("Zoho did not return contact groups.");
   const groups = rows(response.categories).flatMap((c) => {
     const name = value(c.category_name);
@@ -109,7 +121,8 @@ const scalars = ["first_name", "last_name", "company", "notes"] as const;
 function project(row: Row): Row {
   const out: Row = {};
   for (const [key, v] of Object.entries(row)) {
-    if (metadata.has(key)) continue;
+    // "N" is what Zoho fills in when no gender was given.
+    if (metadata.has(key) || (key === "gender" && v === "N")) continue;
     if ((scalars as readonly string[]).includes(key)) {
       if (!absent(v)) { if (typeof v !== "string") return unsafe(); out[key] = v; }
       continue;
@@ -136,7 +149,7 @@ function project(row: Row): Row {
 }
 
 async function readRaw(ctx: ToolCtx, id: string): Promise<Row> {
-  const result = await client(ctx).request<{ contacts?: unknown }>("contacts", "GET", `/accounts/self/contacts/${encodeURIComponent(id)}`, { query: { include: details } });
+  const result = await found(client(ctx).request<{ contacts?: unknown }>("contacts", "GET", `/accounts/self/contacts/${encodeURIComponent(id)}`, { query: { include: details } }));
   if (!result.contacts || typeof result.contacts !== "object" || Array.isArray(result.contacts)) throw new ToolError("Zoho did not return a contact.");
   const row = result.contacts as Row;
   if (row.contact_id !== id || row.is_writable !== true) throw new ToolError("Zoho did not confirm this exact contact is writable; no change was made.");
@@ -170,7 +183,7 @@ export async function updateContact(ctx: ToolCtx, a: UpdateContactArgs): Promise
 
 export async function deleteContact(ctx: ToolCtx, a: DeleteContactArgs) {
   const id = idOf(a.contact_id);
-  const response = await client(ctx).request<{ status_code?: unknown }>("contacts", "DELETE", `/accounts/self/contacts/${encodeURIComponent(id)}`, { once: true });
+  const response = await found(client(ctx).request<{ status_code?: unknown }>("contacts", "DELETE", `/accounts/self/contacts/${encodeURIComponent(id)}`, { once: true }));
   if (response.status_code !== 204) throw new ToolError("Zoho did not confirm that the contact was deleted. Check before trying again.");
   return { account: ctx.alias, contact_id: id, deleted: true as const };
 }

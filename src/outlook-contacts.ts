@@ -257,7 +257,10 @@ export async function searchContacts(ctx: ToolCtx, a: SearchContactsArgs): Promi
 // ---- the other tools
 
 export async function getContact(ctx: ToolCtx, a: GetContactArgs): Promise<ContactResult> {
-  const c = await found(graph(ctx).request<GContact>("GET", `contacts/${enc(a.contact_id)}`, { query: { $select: FIELDS } }));
+  const g = graph(ctx);
+  const c = await found(g.request<GContact>("GET", `contacts/${enc(a.contact_id)}`, { query: { $select: FIELDS } }));
+  // A deleted contact moves to Deleted Items and its immutable id still reads it. That folder is not a contact folder.
+  if (c.parentFolderId) await found(g.request("GET", `contactFolders/${enc(c.parentFolderId)}`, { query: { $select: "id" } }));
   return { account: ctx.alias, contact: toContact(ctx.alias, c) };
 }
 

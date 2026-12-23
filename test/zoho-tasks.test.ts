@@ -20,6 +20,26 @@ describe("Zoho personal tasks", () => {
     expect(result.note).toContain("custom or unrecognised statuses");
   });
 
+  it("reads an empty object as no tasks", async () => {
+    const { ctx } = fixture({});
+    expect((await listTasks(ctx, args)).tasks).toEqual([]);
+    expect((await listTaskLists(ctx)).lists).toEqual([]);
+    await expect(getTask(ctx, { account: "example", list_id: "456", task_id: "123" })).rejects.toThrow("did not return the requested task");
+  });
+
+  it("accepts no other keyless answer as no tasks", async () => {
+    for (const response of [[], "", 0]) {
+      const { ctx } = fixture(response);
+      await expect(listTasks(ctx, args)).rejects.toThrow("Zoho did not return a task list");
+    }
+  });
+
+  it("asks for completed tasks by status, which the plain list leaves out", async () => {
+    const { ctx, request } = fixture({ tasks: [{ ...row, status: "Completed" }] });
+    expect((await listTasks(ctx, { ...args, status: "done" })).tasks).toHaveLength(1);
+    expect(request).toHaveBeenCalledWith("mail", "GET", "/tasks/me", { query: { from: 0, limit: 100, status: "completed" }, retryOnThrottle: false });
+  });
+
   it("reads a task by its real task and project IDs", async () => {
     const { ctx, request } = fixture({ tasks: [row] });
     const result = await getTask(ctx, { account: "example", list_id: "456", task_id: "123" });

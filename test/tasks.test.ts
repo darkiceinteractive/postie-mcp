@@ -125,7 +125,7 @@ describe("task scopes and switches", () => {
     await stub().setSwitch(ms.sub, { group: "tasks_delete" }, true);
     expect((await call("delete_task", { account: "a", list_id: "tl-default", task_id: "t1" })).json).toEqual({ account: "a", list_id: "tl-default", task_id: "t1", deleted: true });
     expect((await call("delete_task", { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" })).json).toEqual({ account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1", deleted: true });
-    expect(fake.tasks["a@example.test"]["tl-default"]).toHaveLength(0);
+    expect(fake.tasks["a@example.test"]["tl-default"]).toMatchObject([{ id: "t1", deleted: true }]);
     expect(msFake.todoTasks["pat@contoso.test"]).toHaveLength(0);
   });
 
@@ -371,6 +371,7 @@ describe("changes", () => {
     expect(lists.json.lists[149]).toMatchObject({ id: "list-149", default: true });
     expect((await call("list_tasks", { account: "pat", list: "list-140" })).ok).toBe(true);
     expect((await call("list_tasks", { account: "pat" })).ok).toBe(true);
+    expect(msFake.calls.filter((c) => c.path.startsWith("todo/lists")).some((c) => "$select" in c.query)).toBe(false);
   });
   it("Google: create keeps the date, drops the due time and the email link, and says so", async () => {
     await seed("a@example.test", { scopes: G_TASKS });
@@ -394,6 +395,29 @@ describe("changes", () => {
     const stored = msFake.todoTasks["pat@contoso.test"][0];
     expect(stored.dueDateTime).toMatchObject({ timeZone: "E. Australia Standard Time" });
     expect(stored.linkedResources).toHaveLength(1);
+  });
+
+  it("Google: reading a deleted task says it was deleted, although Google still returns it", async () => {
+    const g = await seed("a@example.test", { scopes: G_TASKS });
+    await stub().setSwitch(g.sub, { group: "tasks_delete" }, true);
+    fake.tasks["a@example.test"] = { "tl-default": [taskFixture({ id: "t1", title: "Pay the rent" })] };
+    const target = { account: "a", list_id: "tl-default", task_id: "t1" };
+    expect((await call("delete_task", target)).ok).toBe(true);
+    const gone = await call("get_task", target);
+    expect(gone.ok).toBe(false);
+    expect(gone.text).toMatch(/has been deleted/);
+    expect((await call("list_tasks", { account: "a" })).json.tasks).toHaveLength(0);
+  });
+
+  it("Microsoft: reading a deleted task says there is no such task", async () => {
+    const ms = await seedMs("pat@contoso.test");
+    await stub().setSwitch(ms.sub, { group: "tasks_delete" }, true);
+    msFake.todoTasks["pat@contoso.test"] = [msTask("tk-1")];
+    const target = { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" };
+    expect((await call("delete_task", target)).ok).toBe(true);
+    const gone = await call("get_task", target);
+    expect(gone.ok).toBe(false);
+    expect(gone.text).toMatch(/No such task/);
   });
 
   it("refuses Zoho-only arguments on Google and Microsoft before any call", async () => {

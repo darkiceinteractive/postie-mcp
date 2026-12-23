@@ -6,6 +6,7 @@ import * as calendar from "./live/cases/calendar.mjs";
 import * as chat from "./live/cases/chat.mjs";
 import { KINDS } from "./live/cases/copy.mjs";
 import * as files from "./live/cases/files.mjs";
+import * as mail from "./live/cases/mail.mjs";
 import * as sheets from "./live/cases/sheets.mjs";
 import * as tasks from "./live/cases/tasks.mjs";
 import { McpClient } from "./live/mcp.mjs";
@@ -60,6 +61,9 @@ describe("guard", () => {
     stops("share_file", { file_id: "mine", with: ["x@example.test"] }, "unsafe_recipient");
     stops("trash_file", { file_id: "someone-elses" }, "unsafe_target");
     stops("delete_event", {}, "unsafe_target");
+    stops("move_file", { file_id: "mine", folder_id: "someone-elses" }, "unsafe_target");
+    stops("move_file", { file_id: "mine" }, "unsafe_target");
+    for (const folder_id of ["mine", INERT_ID]) expect(() => guard("move_file", { account: "a", file_id: "mine", folder_id }, scope()), folder_id).not.toThrow();
     stops("trash_file", { account: "all", file_id: "mine" }, "unsafe_account");
     stops("send_draft", { draft_id: "mine" }, "send_not_allowed");
     expect(() => guard("send_draft", { account: "a", draft_id: INERT_ID }, scope())).not.toThrow();
@@ -140,6 +144,7 @@ describe("reading answers", () => {
       "Invalid arguments: title: Too small": "invalid_args",
       "Gmail API error 503: secret text": "provider_503",
       "Zoho Contacts 404": "not_found",
+      "No such contact in this account.": "not_found",
       "Zoho Calendar could not read that resource (status 404)": "not_found",
       "Google Sheets request failed (429).": "rate_limited",
       "Zoho's limit of 30 requests a minute was reached. Try again in a minute.": "rate_limited",
@@ -309,6 +314,25 @@ describe("account", () => {
     expect(await KINDS.copy_event.read(t, {})).toEqual(before);
     title = "Changed";
     expect(await KINDS.copy_event.read(t, {})).not.toEqual(before);
+  });
+
+  it("removes the organise draft by its thread when delete_draft is off, also when interrupted", async () => {
+    const { t, run, calls } = setup((tool) => {
+      if (tool === "mark_read") run.control.stopped = true;
+      return { ok: true, data: tool === "create_draft" ? { draft_id: "d", thread_id: "th" } : tool === "trash" ? { trashed: true, thread_id: "th" } : { labels: [{ name: "Inbox" }], thread_id: "th" } };
+    }, { list_labels: readOnly, create_draft: {}, mark_read: {}, trash: {} });
+    await expect(mail.run(t)).rejects.toThrow("interrupted");
+    await t.finish();
+    expect(calls).toEqual(["list_labels", "create_draft", "mark_read", "trash"]);
+    expect(run.report.manual).toEqual([]);
+  });
+
+  it("gives no_cleanup once when no draft can be removed", async () => {
+    const { t, run, calls } = setup(() => ({ ok: true, data: { labels: [{ name: "Inbox" }] } }), Object.fromEntries(["list_labels", "create_draft", "search", "get_thread", "mark_read", "modify_labels", "star"].map((tool) => [tool, tool === "list_labels" ? readOnly : {}])));
+    await mail.run(t);
+    expect(calls).toEqual(["list_labels"]);
+    const skipped = run.report.results.filter((r) => r.error_class === "no_cleanup").map((r) => r.tool);
+    expect(skipped.sort()).toEqual(["create_draft", "get_thread", "mark_read", "modify_labels", "search", "star"]);
   });
 
   it("never sends a call the guard stops", async () => {

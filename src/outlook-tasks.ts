@@ -1,5 +1,5 @@
 // Microsoft To Do (Graph /me/todo) versions of the task tools. Each is wired to its row in tasks-tools.ts as `outlook`.
-// Whether a tool may run is decided in hub.ts. Notes go through untrusted(); titles and list names do not.
+// Whether a tool may run is decided in hub.ts. Titles, notes and list names go through untrusted().
 // To Do keeps a due date as a UTC midnight timestamp. A due time is kept in the account's own zone (mailbox settings).
 import type { GraphClient } from "./graph";
 import { GraphError } from "./graph";
@@ -51,7 +51,6 @@ type GList = { id: string; displayName?: string | null; wellknownListName?: stri
 type Page<T> = { value?: T[]; "@odata.nextLink"?: string };
 
 const enc = encodeURIComponent;
-const LIST_FIELDS = "id,displayName,wellknownListName";
 // With a due, text or reminder filter Postie does the filtering, so it reads one full page and trims it.
 const PAGE = 100;
 
@@ -65,7 +64,9 @@ async function found<T>(p: Promise<T>): Promise<T> {
   try {
     return await p;
   } catch (e) {
-    if (e instanceof GraphError && e.status === 404) throw new ToolError("No such task or task list in this account.");
+    // To Do answers 400, not 404, for a task that is not in the list, for example once it is deleted.
+    const gone = e instanceof GraphError && (e.status === 404 || (e.status === 400 && /does not contain a Task with given Id/i.test(e.message)));
+    if (gone) throw new ToolError("No such task or task list in this account.");
     throw e;
   }
 }
@@ -193,7 +194,8 @@ const taskPath = (listId: string, taskId?: string) => `todo/lists/${enc(listId)}
 
 async function allLists(g: GraphClient, maxPages = 5, budget?: { left: number }, stopAtDefault = false): Promise<{ lists: TaskList[]; more: boolean }> {
   const lists: TaskList[] = [];
-  let path = `todo/lists?$select=${LIST_FIELDS}&$top=${PAGE}`;
+  // To Do lists refuse $select with 400 "Invalid request" (seen on a personal account), so none is sent.
+  let path = `todo/lists?$top=${PAGE}`;
   for (let page = 0; page < maxPages && (!budget || budget.left > 1); page++) {
     if (budget) budget.left--;
     const res = await g.request<Page<GList>>("GET", path, { retryOnThrottle: !budget });
@@ -207,7 +209,7 @@ async function allLists(g: GraphClient, maxPages = 5, budget?: { left: number },
 }
 
 async function oneList(g: GraphClient, id: string): Promise<TaskList> {
-  return toList(await found(g.request<GList>("GET", `todo/lists/${enc(id)}`, { query: { $select: LIST_FIELDS } })));
+  return toList(await found(g.request<GList>("GET", `todo/lists/${enc(id)}`)));
 }
 
 async function readTask(g: GraphClient, listId: string, taskId: string): Promise<GTask> {

@@ -15,7 +15,7 @@ journey("tasks", async ({ call, account, email }) => {
   await call("complete_task", { account, list_id, task_id });
   expect((await call("get_task", { account, list_id, task_id })).task.status).toBe("done");
   expect((await call("delete_task", { account, list_id, task_id })).deleted).toBe(true);
-  expect((fake.tasks[email]?.[list_id] ?? []).some((t) => t.id === task_id)).toBe(false);
+  expect((fake.tasks[email]?.[list_id] ?? []).find((t) => t.id === task_id)?.deleted).toBe(true);
   expect((await call("delete_task_list", { account, list_id })).deleted).toBe(true);
   expect(fake.taskLists[email].some((l) => l.id === list_id)).toBe(false);
 });

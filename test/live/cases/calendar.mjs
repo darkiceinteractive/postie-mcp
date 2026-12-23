@@ -43,7 +43,7 @@ export async function canDelete(t) {
 async function freeTime(t, busy) {
   const clear = (slot) => !busy || Date.parse(slot.end) <= Date.parse(busy.start) || Date.parse(slot.start) >= Date.parse(busy.end);
   await t.step("find_free_time", { start: iso(slot(0)), end: iso(slot(23)), duration_minutes: 15 }, {
-    tries: busy ? 4 : 1, check: (d) => Array.isArray(d.free) && d.free.every(clear), ...(busy ? { step: "around_event" } : {}),
+    tries: busy ? 4 : 1, check: (d) => Array.isArray(d.free) && (!busy || d.free.length > 0) && d.free.every(clear), ...(busy ? { step: "around_event" } : {}),
   });
 }
 

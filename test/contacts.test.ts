@@ -315,6 +315,20 @@ describe("changes and notes", () => {
   });
 });
 
+describe("Microsoft deleted contacts", () => {
+  it("does not return a deleted contact that Graph still reads from Deleted Items", async () => {
+    const ms = await seedMs("pat@contoso.test");
+    await stub().setSwitch(ms.sub, { group: "contacts_delete" }, true);
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron" })];
+    const target = { account: "pat", contact_id: "ct-1" };
+    expect((await call("get_contact", target)).ok).toBe(true);
+    expect((await call("delete_contact", target)).ok).toBe(true);
+    const gone = await call("get_contact", target);
+    expect(gone.ok).toBe(false);
+    expect(gone.text).toMatch(/No such contact/);
+  });
+});
+
 describe("updates keep what was not named", () => {
   it.each([{ given_name: "" }, { name: "" }])("Google: clearing a name preserves other contact-owned name and organisation fields", async (clearName) => {
     await seed("a@example.test", { scopes: G_CONTACTS });

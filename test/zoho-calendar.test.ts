@@ -34,6 +34,13 @@ describe("Zoho Calendar", () => {
     }
   });
 
+  it("reads the no-events entry as an empty range", async () => {
+    const { ctx } = setup(() => ({ events: [{ message: "No events found." }] }));
+    const result = await zohoCalendar.listEvents(ctx, { ...args, calendar_id: "main" });
+    expect(result.events).toEqual([]);
+    expect(result.skipped).toBeUndefined();
+  });
+
   it("reports a partial calendar when the request budget runs out", async () => {
     const { ctx } = setup(() => ({ events: [] }), 1);
     const result = await zohoCalendar.listEvents(ctx, { ...args, calendar_id: "main" });
