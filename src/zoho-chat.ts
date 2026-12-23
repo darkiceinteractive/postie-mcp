@@ -43,13 +43,16 @@ export async function zohoChat(ctx: ToolCtx, args: Args, op: Op) {
   if (op === "spaces" || op === "space") {
     const id = op === "space" ? spaceId(args.space_id) : undefined;
     const max = args.max_results ?? 50;
-    const result = await request("GET", "/chats", { query: id ? { chat_ids: id } : { limit: max, type: args.kind === "channel" ? "channel" : "dm,chat,guests,bot" } });
-    const chats = list(result, "chats");
+    // Without `joined` Zoho leaves channels out, and a `type` list containing `guests` hides every other chat, so kind is filtered here.
+    const result = await request("GET", "/chats", { query: id ? { chat_ids: id } : { joined: "true", limit: 100, ...(args.kind === "channel" ? { type: "channel" } : {}) } });
+    // An account with nothing joined may answer `{"list":[]}` instead of `{"chats":[]}`.
+    const chats = !id && result.chats === undefined && Array.isArray(result.list) && result.list.length === 0 ? [] : list(result, "chats");
     if (id) {
       if (chats.length !== 1 || chats[0].chat_id !== id) throw new ToolError("Zoho Cliq did not return the requested chat");
       return space(ctx, chats[0]);
     }
-    return { account: ctx.alias, items: chats.slice(0, max).map((item) => space(ctx, item)), ...(chats.length >= max ? { truncated: true, note: "More results may have been omitted." } : {}) };
+    const wanted = chats.filter((item) => (item.chat_type === "channel") === (args.kind === "channel"));
+    return { account: ctx.alias, items: wanted.slice(0, max).map((item) => space(ctx, item)), ...(wanted.length >= max || chats.length >= 100 ? { truncated: true, note: "More results may have been omitted." } : {}) };
   }
   const id = spaceId(args.space_id), path = `/chats/${encodeURIComponent(id)}`;
   if (op === "messages" || op === "message") {

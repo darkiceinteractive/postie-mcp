@@ -28,6 +28,7 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 ### Fixed
 
 - Zoho: empty calendar ranges, contact searches, contact groups and task lists no longer fail; contacts can be updated; `list_tasks` returns completed tasks; a missing contact is reported as not found.
+- Zoho: listing chat spaces failed, and channels were never listed. Found by a live run.
 - Microsoft: task lists and tasks work on personal accounts; a deleted task or contact is reported as not found.
 - Google: a deleted task is reported as deleted instead of open.
 - Microsoft: adding a slide or appending text to an existing PowerPoint or Word file failed with a conflict, because the save refused to replace the file it had just read. Found by the first live run.

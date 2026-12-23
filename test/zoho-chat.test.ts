@@ -14,9 +14,29 @@ describe("Zoho Cliq", () => {
     const result = await zohoChat(ctx, { account: "example", kind: "chat", max_results: 1 }, "spaces");
     expect(result).toMatchObject({ items: [{ space_id: "cliq:CT_123", kind: "chat" }], truncated: true });
     expect(JSON.stringify(result)).toContain("UNTRUSTED_EMAIL_CONTENT");
-    expect(request).toHaveBeenCalledWith("cliq", "GET", "/chats", { query: { limit: 1, type: "dm,chat,guests,bot" } });
+    expect(request).toHaveBeenCalledWith("cliq", "GET", "/chats", { query: { joined: "true", limit: 100 } });
     expect(await zohoChat(ctx, { account: "example", space_id: "cliq:CT_123" }, "space")).toMatchObject({ space_id: "cliq:CT_123" });
     expect(request).toHaveBeenLastCalledWith("cliq", "GET", "/chats", { query: { chat_ids: "CT_123" } });
+  });
+
+  it("lists joined chats and channels without a type filter and filters kind itself", async () => {
+    const { ctx, request } = fixture({ chats: [{ chat_id: "CT_1_2-B1", chat_type: "bot" }, { chat_id: "CT_3_4", chat_type: "channel" }] });
+    const ids = async (args: { kind?: "chat" | "channel"; max_results?: number }) => (await zohoChat(ctx, { account: "example", ...args }, "spaces") as { items: { space_id: string }[] }).items.map((item) => item.space_id);
+    expect(await ids({})).toEqual(["cliq:CT_1_2-B1"]);
+    expect(request).toHaveBeenLastCalledWith("cliq", "GET", "/chats", { query: { joined: "true", limit: 100 } });
+    expect(await ids({ kind: "chat" })).toEqual(["cliq:CT_1_2-B1"]);
+    expect(await ids({ kind: "channel", max_results: 1 })).toEqual(["cliq:CT_3_4"]);
+    expect(request).toHaveBeenLastCalledWith("cliq", "GET", "/chats", { query: { joined: "true", limit: 100, type: "channel" } });
+  });
+
+  it("reads an empty list answer as no spaces, for list calls only", async () => {
+    const { ctx, request } = fixture({ list: [] });
+    expect(await zohoChat(ctx, { account: "example" }, "spaces")).toEqual({ account: "example", items: [] });
+    await expect(zohoChat(ctx, { account: "example", space_id: "cliq:CT_123" }, "space")).rejects.toThrow("invalid response");
+    request.mockResolvedValueOnce({ list: [{ chat_id: "CT_123" }] });
+    await expect(zohoChat(ctx, { account: "example" }, "spaces")).rejects.toThrow("invalid response");
+    request.mockResolvedValueOnce({});
+    await expect(zohoChat(ctx, { account: "example" }, "spaces")).rejects.toThrow("invalid response");
   });
 
   it("lists and reads messages, treating their content as untrusted", async () => {

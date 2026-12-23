@@ -61,7 +61,13 @@ const route = http.all(/^https:\/\/(?:www\.zohoapis\.com\.au\/writer\/api\/v1|(?
     }
   }
   if (host === "cliq.zoho.com.au") {
-    if (path.endsWith("/chats")) return json({ chats: [{ chat_id: "CT_1", chat_type: "dm", name: "Example" }] });
+    if (path.endsWith("/chats") && method === "GET") {
+      // As the real service does: a `guests` type answers under another key, and channels appear only with `joined` or by id.
+      if (query.type?.split(",").includes("guests")) return json({ list: [] });
+      const chats = [{ chat_id: "CT_1", chat_type: "dm", name: "Example" }, { chat_id: "CT_2", chat_type: "channel", name: "#example" }];
+      return json({ chats: chats.filter((c) => (query.chat_ids ? c.chat_id === query.chat_ids : c.chat_type !== "channel" || query.joined === "true")) });
+    }
+    if (path.endsWith("/chats/CT_2/messages") && method === "GET") return json({ data: [] });
     if (path.endsWith("/chats/CT_1/messages") && method === "GET") return json({ data: officeFake.messages });
     if (path.endsWith("/chats/CT_1/messages/1_1")) return json(officeFake.messages[0]);
     if (path.endsWith("/threads/CT_1-T-1/messages/main") && method === "GET") return json(officeFake.messages[0]);
