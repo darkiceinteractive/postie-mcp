@@ -8,6 +8,7 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Added
 
+- A connect, disconnect and permission matrix, `npm run test:matrix`, that now gates every build.
 - Nine areas: Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. What each provider supports differs, see [provider coverage](docs/provider-coverage.md).
 - Zoho accounts, including Zoho Mail, alongside Google and Microsoft.
 - A connector address for each area, such as `/mcp/calendar`, and `/mcp/smart` for account lookup, saved access status and person search.
@@ -26,6 +27,9 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Fixed
 
+- Zoho: empty calendar ranges, contact searches, contact groups and task lists no longer fail; contacts can be updated; `list_tasks` returns completed tasks; a missing contact is reported as not found.
+- Microsoft: task lists and tasks work on personal accounts; a deleted task or contact is reported as not found.
+- Google: a deleted task is reported as deleted instead of open.
 - Microsoft: adding a slide or appending text to an existing PowerPoint or Word file failed with a conflict, because the save refused to replace the file it had just read. Found by the first live run.
 - Zoho: `get_presentation` failed, `read_slides` returned no text and `append_rows` reported the range you gave instead of the rows it filled. Found by a live run.
 - `update_draft` on a Gmail draft keeps a send-as From address and the display names on To, Cc and Bcc (#49).

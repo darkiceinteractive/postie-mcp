@@ -65,7 +65,26 @@ The report holds the tool, provider, area, outcome, duration and an error class 
 | `refused` | The tool's switch is off and the server refused it, as it should. |
 | `unsupported` | The provider, plan or region does not offer it. |
 | `blocked` | A person has to act. `needs_relink`: link the account again. `needs_permission`: allow the area on the accounts page. `no_test_accounts`: no linked account is on the list. |
-| `skipped` | Not tried, with the reason. `no_cleanup`: the switch that would remove the item is off. `send_not_allowed`: `LIVE_ALLOW_SEND` is not `1`. `not_reached`: an earlier step of the case did not succeed. `needs_sent_message`: no listed account may send, so there is no delivered message to check on. `no_read_check`: no read would show whether the change happened. `no_chat_space`, `no_chat_message`: there is nothing to read. `chat_space_not_test`: the space's name does not start with `postie-live`. `chat_space_unverified`: the account's list of spaces did not show the id. |
+| `skipped` | Not tried, with one of the reasons listed below. |
+
+Reasons for `skipped`:
+
+| Reason | Meaning |
+| --- | --- |
+| `no_cleanup` | The switch or permission that would remove the item is not available. |
+| `send_not_allowed` | `LIVE_ALLOW_SEND` is not `1`. |
+| `not_reached` | An earlier step did not succeed, or nothing led to the tool. |
+| `needs_sent_message` | No listed account may send, so there is no delivered message to check on. |
+| `no_read_check` | No read would show whether the change happened. |
+| `deleted_task_still_readable` | Zoho reads a trashed task by id, so deletion is checked through `list_tasks`. |
+| `no_same_provider_account` | There is no second test account of the same provider to share a file with. |
+| `switched_off` | A copy needs a tool that is switched off. |
+| `account_not_allowed` | A linked account is not in `LIVE_ALLOWED_ADDRESSES`, so it is left alone and the search over every account is not made. |
+| `chat_space_not_set` | `LIVE_CHAT_SPACE` is empty. |
+| `chat_space_elsewhere` | Another account posts the message, or no linked account is of the space's provider. |
+| `chat_space_not_test` | The space's name does not start with `postie-live`. |
+| `chat_space_unverified` | The account's list of spaces did not show the id. |
+| `no_chat_space`, `no_chat_message` | There is nothing to read. |
 
 Copies appear as `copy_event`, `copy_document_text` and `copy_sheet_values`, with the direction as the provider, for example `google>zoho`. They go one way and check that the source did not change. `list_accounts` and `postie_status` are recorded once, with `server` as the provider, when the runner's opening calls to them are answered. `tools_not_exercised` in the report lists the tools that no check called, so a clean run is not mistaken for full coverage.
 
@@ -96,7 +115,7 @@ A run lists the tools no check called in `tools_not_exercised`. With every switc
 
 Some tools are checked only in part:
 
-- `append_rows` is used to fill a new workbook only where `write_range` is off.
+- `append_rows` is used to fill a new workbook only where `write_range` is off. It is never used on Microsoft, where appending needs an Excel table that a new workbook does not have.
 - `archive` is checked on Google and Microsoft, and only with `LIVE_ALLOW_SEND=1`. A draft is not in the inbox, and Zoho keeps archived mail in its folder.
 - `star` is not tried on a Microsoft draft, which Outlook refuses. There it needs `LIVE_ALLOW_SEND=1`.
 
@@ -202,3 +221,44 @@ npx vitest run test/live-runner.test.ts
 ```
 
 The first command needs the project's packages and no accounts. It starts the real Worker on a free loopback port with fake providers, links accounts through the sign-in and consent pages, signs the runner in with `bootstrap.mjs` and runs `run.mjs` as a separate process. All outgoing requests are answered locally. The scenarios cover every switch on, the switches as installed, every tool off, a provider that ignores a change, an interrupted run, a relink and an account that is not allowed. Add `--verbose` to print every result. A pass shows that the runner works. It does not show that a provider does.
+
+## Connect and permission matrix
+
+```sh
+npm run test:matrix
+npm run test:matrix -- --provider zoho --only switches --report /tmp/postie-matrix.json
+```
+
+It needs the project's packages, no accounts and no network. For each provider it starts the real Worker on a free loopback port with fake providers, signs in through the real pages and calls the tools over MCP. What to expect comes from `GET /api/state`, so a new tool or area is covered without an edit. `tools/list` on `/mcp` must name exactly those tools, plus `find_person` and `postie_status`.
+
+| `--only` | What it proves |
+| --- | --- |
+| `lifecycle` | With nothing linked, every tool that takes an account says so. A linked account is listed and reaches its provider. After it is unlinked it is gone, every tool refuses it and no request is made for its mailbox. Linked again, its switches are back at the defaults, and the delivering, sharing and destructive groups are off. Two accounts of one provider stay separate, and the default account moves on. `postie_status`, `find_person` and the reply of every tool for `account: "all"` forget an unlinked account. |
+| `areas` | With no extra consent, each one alone, two pairs and all of them: a tool in an area that was not allowed is refused for permission with no provider request, one the provider lacks is refused as unsupported, and the rest reach the provider. `find_person` runs or is refused like the tool behind each of its areas. With every consent, each area a provider offers has a tool that reaches it. Each consent within an area, such as mail settings, is withheld once and must refuse something. |
+| `switches` | Every group and every tool is switched off and on again, one at a time, in the same MCP session. Every tool is called after each switch off, and the tools a switch covers after it is switched on again. A refused call makes no provider request, including the first one. Calls that should reach the provider run one at a time, so each request belongs to one call, and reaching takes at least one request that is not for a token. `postie_status` and `find_person` must show the change. For each tool that takes guests, with Invites off a call that names one is refused and writes nothing to the provider, and a call that names none still runs. With Invites on, the call with a guest runs. Zoho needs Invites for every change to an event and never replaces its guests. |
+| `accounts` | With two accounts linked, each group and each tool that takes `account: "all"` is switched off on one account and then the other. `"all"`, in those tools and in `find_person`, contacts only the accounts allowed to run, and the switched-off account is refused by alias, by address and as the default. The same holds when either account has mail consent only. |
+| `connectors` | Each `/mcp/{area}` address lists that area's tools and the account list, and applies the same switches and consent. |
+
+`--report <file>` writes the counts, with no addresses. `--verbose` shows what the Worker logs. The run exits 1 on any mismatch and prints each as `provider/account/tool/state: expected ... got ...`. A product fault that is accepted for now goes in the `KNOWN` list at the top of `test/live/matrix.mjs`, with its reason, as exact cases of provider, tool and consent set. A case that no longer happens, or happens more than once, fails the run.
+
+`/api/state` does not say which tool needs which extra consent. Where an area is allowed without one of them, or one of them without its area, the matrix accepts a permission refusal or a provider request. `npx vitest run` covers the exact scope of each tool. Microsoft has no call that revokes a token, so that one check is printed as skipped.
+
+### Against your own test accounts
+
+`--live` checks switches on a server that is already running on this computer and holds disposable accounts. It only ever takes access away and then puts it back.
+
+```sh
+export LIVE_URL=http://127.0.0.1:8787
+export LIVE_ALLOWED_HOSTS=127.0.0.1:8787
+export LIVE_ALLOWED_ADDRESSES=first-test-account@example.com
+export LIVE_TOKEN_FILE="$HOME/.config/postie-live/token.json"
+node test/live/matrix.mjs --live
+```
+
+- `LIVE_URL` must be `localhost`, `127.0.0.1` or `[::1]`. The settings in [Run it](#run-it) apply, including `LIVE_DENIED_HOSTS` and the address list. Other accounts are not touched.
+- It also needs an owner session, which it makes from `TOKEN_KEY` and the first `OWNER_EMAILS` address in `.dev.vars`, or in the file named by `LIVE_OWNER_ENV_FILE`. Neither is printed.
+- Before any change it records every switch of the allowed accounts in a file under `.wrangler/`, or in `LIVE_STATE_FILE`, and prints its path. Each switch is written there before it is turned off and cleared once it is on again. The file is sealed with `TOKEN_KEY`, so a file edited by hand is refused.
+- It turns off each group that is on, one at a time, checks that its tools are refused and that a read in another group still works, and turns it on again. It reads the switches again before each group and skips one that is no longer on. The run still reports that difference at the end and fails. Where no read in another group can be called, it prints that the check was skipped and counts it. It never turns on a switch that was off, never unlinks, and never calls a tool that changes anything while its switch is on.
+- At the end, also after Ctrl+C or a failure, it turns on what it left off and compares every switch with the record. If the process was killed, run `node test/live/matrix.mjs --live --restore <file>`. It prints each group it turns on. A record more than 24 hours old is refused, as you may have changed switches on purpose since. Check the switches, then add `--force-old` if you still want it.
+- A restore turns on only a group that the run turned off and had not yet turned on again, on an account that is still in `LIVE_ALLOWED_ADDRESSES`. Any other difference is printed, left as it is and fails the command.
+- Do not run it while the live runner or anyone else is using the server, as tools are refused while their group is off.

@@ -11,6 +11,10 @@ export { fake, msFake, zohoFake, MS_CLIENT_ID, MS_CLIENT_SECRET, ZOHO_CLIENT_ID,
 /** Set by local.mjs to prove that the runner notices a provider that does not do what it says. */
 export const faults = { ignoreEventChanges: false, watch: (_request: Request): void => {} };
 
+const TOKEN_HOSTS = new Set(["oauth.test", "mslogin.test", "zohoaccounts.test"]);
+/** Every request the Worker sent to a provider, with the mailbox its access token belongs to. matrix.mjs counts these. */
+export const requests: { host: string; method: string; token: boolean; mailbox: string }[] = [];
+
 type Grid = unknown[][];
 let seq = 0;
 const nextId = (kind: string) => `${kind}${++seq}`;
@@ -310,6 +314,7 @@ export function reset() {
   for (const f of [fake, msFake, zohoFake, officeFake]) f.reset();
   for (const kept of [beforeTrash, drafts, texts, books, decks, grids, contents, shares]) kept.clear();
   posts.length = 0;
+  requests.length = 0;
   faults.ignoreEventChanges = false;
   faults.watch = () => {};
 }
@@ -318,6 +323,7 @@ export function reset() {
 export async function respond(request: Request): Promise<Response> {
   faults.watch(request);
   const { hostname, pathname } = new URL(request.url);
+  requests.push({ host: hostname, method: request.method, token: TOKEN_HOSTS.has(hostname), mailbox: /(?:at-rt-|msat-msrt-|zat-zrt-)(.+)$/.exec(request.headers.get("authorization") ?? "")?.[1] ?? "" });
   if (faults.ignoreEventChanges && hostname === "graph.test" && request.method === "PATCH" && pathname.includes("/events/")) {
     return fakeResponse(new Request(request.url, { headers: request.headers }));
   }
@@ -361,7 +367,7 @@ export function remaining(prefix: string): string[] {
     ...Object.values(fake.calendars).flat().flatMap((c) => c.events).filter((e) => starts(e.summary)).map(() => "google calendar"),
     ...Object.values(fake.drive).flat().filter((f) => !f.trashed && starts(f.name)).map(() => "google files"),
     ...Object.values(fake.contacts).flat().filter((p) => starts((p.names as { displayName: string }[])?.[0]?.displayName)).map(() => "google contacts"),
-    ...Object.values(fake.tasks).flatMap((lists) => Object.values(lists).flat()).filter((t) => starts(t.title)).map(() => "google tasks"),
+    ...Object.values(fake.tasks).flatMap((lists) => Object.values(lists).flat()).filter((t) => !t.deleted && starts(t.title)).map(() => "google tasks"),
     ...Object.values(fake.taskLists).flat().filter((l) => starts(l.title)).map(() => "google task lists"),
     ...Object.values(msFake.todoLists).flat().filter((l) => starts(l.displayName)).map(() => "microsoft task lists"),
     ...Object.values(msFake.mailboxes).flat().filter((m) => m.parentFolderId !== FOLDER_IDS.deleteditems && starts(m.subject)).map(() => "microsoft mail"),

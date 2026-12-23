@@ -23,6 +23,7 @@ Run `npm ci` once before the local commands.
 | package and transport check | The npm package holds the expected files, installs cleanly, and the installed Worker answers over HTTP on loopback. | `POSTIE_FETCH_DEPENDENCIES=1 npm run test:package -- --transport` |
 | self-host build and start | The bundle starts on real `workerd` with `workerd.capnp`, refuses an unsigned MCP request, serves its pages and can start a sign-in. The container image is not built. | See below |
 | live runner against local fakes | The nightly runner works end to end. It does not show that a provider does. | `npm run test:live:local` |
+| connect and permission matrix | Linking, unlinking and relinking accounts and every consent and switch state behave as `/api/state` says, on the real Worker with fake providers. It runs as one job for each provider, and `check` needs all three. See [live tests](live-tests.md#connect-and-permission-matrix). | `npm run test:matrix`, or `node test/live/matrix.mjs --provider <name>` |
 | performance budget | Sizes, latency, cold start and stability are within budget, see below. The report is the `performance-report` artifact. | `npm run perf` |
 | workflow lint and audit | `actionlint` accepts the workflows, and `npm audit` finds no high or critical advisory in runtime dependencies. | `actionlint && npm audit --omit=dev --audit-level=high` |
 
@@ -34,6 +35,10 @@ npx workerd serve workerd.capnp --experimental --socket-addr http=127.0.0.1:8787
 ```
 
 In a second terminal, `node cli/bin.mjs verify --url http://127.0.0.1:8787` runs the same checks as CI.
+
+## Matrix times
+
+Measured on a 16-core Mac that was busy with other work, with a load average between 10 and 22 when each run started. One provider on its own took 31 s (Google), 37 s (Microsoft) and 42 s (Zoho). All three together with `npm run test:matrix` took 93 s. Before the switches proof was trimmed, one provider took up to 167 s at a load of 30, so expect times to grow with load. They have not been measured on a GitHub runner, and each job is stopped after 10 minutes.
 
 ## Performance budget
 
