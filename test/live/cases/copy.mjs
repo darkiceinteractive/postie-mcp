@@ -27,7 +27,11 @@ const event = {
     const made = await must(t, "create_event", { ...want, timezone: "UTC" }, { undo: eventUndo });
     return eventUndo(made).args;
   },
-  read: async (t, ref) => (await must(t, "get_event", ref, { tries: 3 })).event,
+  // Exchange gives an event a new revision by itself shortly after it is made, so the stamp alone is not a change to the source.
+  async read(t, ref) {
+    const { event: e } = await must(t, "get_event", ref, { tries: 3 });
+    return e.occurrence ? { ...e, occurrence: { ...e.occurrence, revision: null } } : e;
+  },
   async copy(t, e) {
     const fields = { title: e.title, start: e.start, end: e.end, ...(e.timezone ? { timezone: e.timezone } : {}), location: e.location ?? "", description: words(e.description) };
     const made = await must(t, "create_event", fields, { undo: eventUndo });

@@ -26,6 +26,7 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Fixed
 
+- Microsoft: adding a slide or appending text to an existing PowerPoint or Word file failed with a conflict, because the save refused to replace the file it had just read. Found by the first live run.
 - `update_draft` on a Gmail draft keeps a send-as From address and the display names on To, Cc and Bcc (#49).
 - `get_attachment` on Gmail checks the size before it downloads anything (#17).
 - Outlook search with a query returns the newest conversations first, and no longer drops the newest one when it searches several folders (#50).

@@ -30,7 +30,8 @@ export async function uploadOfficeFile(ctx: ToolCtx, path: string, data: Uint8Ar
   budget.take();
   const opened = await ctx.graph.sheetsFetch(`${path}/createUploadSession`, {
     method: "POST", headers: { "content-type": "application/json", ...(revision && { "if-match": revision }) },
-    body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": "fail" } }),
+    // Saving over an item conflicts with that item's own name, so only a new file may use "fail". if-match keeps a replace safe.
+    body: JSON.stringify({ item: { "@microsoft.graph.conflictBehavior": revision ? "replace" : "fail" } }),
   });
   if (opened.status === 412 || opened.status === 409) {
     await opened.body?.cancel();

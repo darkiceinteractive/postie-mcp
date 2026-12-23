@@ -748,6 +748,8 @@ const handlers = [
     if (op === "createUploadSession" && request.method === "POST") {
       const ifMatch = request.headers.get("if-match");
       if (ifMatch !== (item.eTag ?? '"rev-1"')) return err(412, "preconditionFailed");
+      // As OneDrive answers: the item's own name is the conflict, so a session that must not replace is refused at once.
+      if (body?.item?.["@microsoft.graph.conflictBehavior"] === "fail") return err(409, "nameAlreadyExists");
       const n = String(++msFake.driveNext);
       msFake.uploads[n] = { mailbox, parent: item.parent, name: item.name, conflict: body?.item?.["@microsoft.graph.conflictBehavior"] ?? "fail", itemId: item.id };
       return HttpResponse.json({ uploadUrl: `${msFake.uploadBase}/session/${n}`, expirationDateTime: "2026-12-12T00:00:00Z" });

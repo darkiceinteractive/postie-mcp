@@ -30,7 +30,13 @@ export async function run(t) {
   const holds = (rows) => (d) => same(cells(d.values), cells(rows));
 
   if (t.isOff("write_range")) {
-    const untouched = async () => !t.can("read_range") || (await t.attempt("read_range", read, { tries: 3, check: holds([]) })).ok;
+    const untouched = async () => {
+      if (!t.can("read_range")) return true;
+      const { ok, cls } = await t.attempt("read_range", read, { tries: 3, check: holds([]) });
+      // Where cells cannot be read at all, as in personal Microsoft storage, there is nothing to compare.
+      if (cls === "unsupported") t.note("read_range", "unsupported", cls);
+      return ok || cls === "unsupported";
+    };
     await t.refused("write_range", { ...read, values: ROWS }, { verify: untouched });
   }
   const write = writer(t, id, sheet, ROWS);

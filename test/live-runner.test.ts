@@ -4,7 +4,9 @@ import { Account, type Reply } from "./live/account.mjs";
 import { cells, checkManageUrl, checkTarget, classify, guard, INERT_ID, inertArgs, isLeftover, newRunId, readConfig, Report, retryAfterMs, unwrap, words, WRITES } from "./live/lib.mjs";
 import * as calendar from "./live/cases/calendar.mjs";
 import * as chat from "./live/cases/chat.mjs";
+import { KINDS } from "./live/cases/copy.mjs";
 import * as files from "./live/cases/files.mjs";
+import * as sheets from "./live/cases/sheets.mjs";
 import * as tasks from "./live/cases/tasks.mjs";
 import { McpClient } from "./live/mcp.mjs";
 
@@ -287,6 +289,26 @@ describe("account", () => {
       expect(calls.filter((c) => c === "delete_event")).toHaveLength(removed);
       expect(run.report.manual).toEqual(allowSend ? [] : [{ kind: "event", name: `${old} guest`, account: 1 }]);
     }
+  });
+
+  it("does not call a refused write a side effect where cells cannot be read", async () => {
+    const data: Record<string, unknown> = { create_workbook: { workbook_id: "w" }, get_workbook: { workbook_id: "w", sheets: [] }, trash_file: { trashed: true } };
+    const { t, run } = setup((tool) => (tool === "write_range" ? { ok: false, cls: "switched_off" } : tool === "read_range" ? { ok: false, cls: "unsupported" } : { ok: true, data: data[tool] }),
+      { create_workbook: {}, get_workbook: readOnly, read_range: readOnly, write_range: {}, trash_file: {} });
+    t.states.write_range = "off";
+    await sheets.run(t);
+    const of = (name: string) => run.report.results.filter((r) => r.tool === name).map((r) => [r.outcome, r.error_class]);
+    expect(of("write_range")).toEqual([["refused", "switched_off"]]);
+    expect(of("read_range")).toEqual([["unsupported", "unsupported"]]);
+  });
+
+  it("does not count a provider's own revision stamp as a change to a copied event", async () => {
+    let reads = 0, title = "Event";
+    const { t } = setup(() => ({ ok: true, data: { event: { title, occurrence: { kind: "single", revision: `r${++reads}` } } } }), { get_event: readOnly });
+    const before = await KINDS.copy_event.read(t, {});
+    expect(await KINDS.copy_event.read(t, {})).toEqual(before);
+    title = "Changed";
+    expect(await KINDS.copy_event.read(t, {})).not.toEqual(before);
   });
 
   it("never sends a call the guard stops", async () => {
