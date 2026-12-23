@@ -23,7 +23,7 @@ const UNDO = {
   create_contact: (d) => contacts.contactUndo(d.contact.id),
   save_suggested_contact: (d) => contacts.contactUndo(d.contact.id),
   create_task: (d) => tasks.taskUndo(d.task),
-  create_task_list: (d) => ({ id: d.list.id, tool: "delete_task_list", args: { list_id: d.list.id }, check: (r) => r.deleted === true }),
+  create_task_list: (d) => tasks.listUndo(d.list),
 };
 // No tool removes these.
 const BY_HAND = { create_label: "label", create_filter: "filter", send_chat_message: "chat_message", reply_chat_message: "chat_message" };
@@ -35,7 +35,7 @@ export async function run(t, toolsByArea) {
     if (!off.length) continue;
     for (const tool of off) {
       const args = inertArgs(tool, t.run.tools.get(tool).inputSchema, { alias: t.alias, address: t.address, prefix: t.prefix });
-      // No search of this runner lists task lists.
+      // A task list is found again only where it may be deleted, so an unclear answer is always listed.
       await t.refused(tool, args, { undo: UNDO[tool], kind: BY_HAND[tool] ?? (UNDO[tool] ? tool : undefined), findable: !!UNDO[tool] && tool !== "create_task_list" });
     }
     if (!FINDERS[area] || !off.some((tool) => WRITES[tool]?.name)) continue;

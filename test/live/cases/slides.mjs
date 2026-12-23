@@ -2,7 +2,7 @@ import { words } from "../lib.mjs";
 import { fileUndo } from "./files.mjs";
 
 export const area = "slides";
-export const tools = ["create_presentation", "get_presentation", "append_slide", "read_slides"];
+export const tools = ["create_presentation", "get_presentation", "append_slide", "read_slides", "export_presentation"];
 
 export async function run(t) {
   if (!t.can("create_presentation")) return;
@@ -15,5 +15,7 @@ export async function run(t) {
   const text = "Text on the test slide";
   const added = await t.step("append_slide", { ...target, title: "Test slide", text }, { check: (d) => !!d.slide_id });
   await t.step("read_slides", target, { tries: 4, check: (d) => Array.isArray(d.slides) && (!added || d.slides.some((s) => words(s.text).includes(text))) });
+  // "%PDF" in base64.
+  await t.step("export_presentation", { ...target, format: "pdf" }, { tries: 3, check: (d) => d.base64.startsWith("JVBER") });
   await t.undo(made.presentation_id);
 }

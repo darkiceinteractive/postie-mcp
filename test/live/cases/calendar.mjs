@@ -1,7 +1,7 @@
 import { INERT_ID, PREFIX, words } from "../lib.mjs";
 
 export const area = "calendar";
-export const tools = ["list_calendars", "create_event", "get_event", "list_events", "update_event", "delete_event"];
+export const tools = ["list_calendars", "create_event", "get_event", "list_events", "find_free_time", "update_event", "delete_event"];
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -39,12 +39,20 @@ export async function canDelete(t) {
   return t.zohoInvites;
 }
 
+/** Free time tomorrow. With `busy`, none of it may overlap that event. */
+async function freeTime(t, busy) {
+  const clear = (slot) => !busy || Date.parse(slot.end) <= Date.parse(busy.start) || Date.parse(slot.start) >= Date.parse(busy.end);
+  await t.step("find_free_time", { start: iso(slot(0)), end: iso(slot(23)), duration_minutes: 15 }, {
+    tries: busy ? 4 : 1, check: (d) => Array.isArray(d.free) && d.free.every(clear), ...(busy ? { step: "around_event" } : {}),
+  });
+}
+
 export async function run(t) {
   await t.step("list_calendars", {}, { check: (d) => d.calendars.length > 0 });
   if (!(await canDelete(t))) {
     if (t.can("delete_event")) await t.refused("delete_event", { event_id: INERT_ID }, { expect: "needs_invites" });
     if (t.can("create_event")) t.note("create_event", "skipped", "no_cleanup");
-    return;
+    return freeTime(t);
   }
 
   // With Invites off, an event with a guest must be refused and must not appear.
@@ -56,10 +64,11 @@ export async function run(t) {
 
   const want = { title: `${t.prefix} event`, ...eventTimes(3), location: "Test room", description: "Made by the live tests." };
   const created = await t.step("create_event", { ...want, timezone: "UTC" }, { undo: eventUndo, check: (d) => sameEvent(d.event, want) });
-  if (!created) return;
+  if (!created) return freeTime(t);
   const target = eventUndo(created).args;
   await t.step("get_event", target, { tries: 3, check: (d) => sameEvent(d.event, want) });
   await t.step("list_events", { start: iso(slot(0)), end: iso(slot(23)), max_results: 250 }, { tries: 4, check: (d) => d.events.some((e) => e.id === created.event.id && sameEvent(e, want)) });
+  await freeTime(t, want);
 
   const next = { ...want, title: `${t.prefix} event moved`, ...eventTimes(5) };
   if (await t.step("update_event", { ...target, title: next.title, start: next.start, end: next.end, timezone: "UTC" }, { check: (d) => sameEvent(d.event, next) })) {

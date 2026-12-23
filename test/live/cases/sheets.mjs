@@ -2,7 +2,7 @@ import { cells, same } from "../lib.mjs";
 import { fileUndo } from "./files.mjs";
 
 export const area = "sheets";
-export const tools = ["create_workbook", "get_workbook", "read_range", "write_range"];
+export const tools = ["create_workbook", "get_workbook", "read_range", "write_range", "export_workbook"];
 
 export const RANGE = "A1:B2";
 export const ROWS = [["apples", 7], ["pears", 12]];
@@ -45,5 +45,7 @@ export async function run(t) {
   const write = writer(t, id, sheet, ROWS);
   const written = write && await t.step(...write);
   if (written) await t.step("read_range", { ...read, range: writtenRange(t, write[0], written) }, { tries: 4, check: holds(ROWS) });
+  // An xlsx file is a zip, so its base64 starts with the zip signature.
+  await t.step("export_workbook", { workbook_id: id, format: "xlsx" }, { tries: 3, check: (d) => d.base64.startsWith("UEsDB") });
   await t.undo(id);
 }

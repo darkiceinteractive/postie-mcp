@@ -34,6 +34,8 @@ async function discover(run, report) {
   const { accounts: linked, manage_url } = await discovery("list_accounts", {});
   checkManageUrl(manage_url, run.cfg.hosts, run.cfg.denied);
 
+  const answered = (tool) => report.add({ tool, provider: "server", area: "server", outcome: "pass" });
+  answered("list_accounts");
   const states = new Map(), toolsByArea = {};
   for (const area of AREA_IDS) {
     const status = await discovery("postie_status", { area });
@@ -42,6 +44,8 @@ async function discover(run, report) {
       toolsByArea[area] = Object.keys(entry.tools ?? {});
     }
   }
+
+  answered("postie_status");
 
   const accounts = [];
   linked.forEach((a, i) => {

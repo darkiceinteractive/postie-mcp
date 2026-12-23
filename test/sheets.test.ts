@@ -109,6 +109,14 @@ describe("Sheets tools", () => {
     expect(f.calls[3].path).toContain("A1%3AB2");
   });
 
+  it("appends after a Microsoft table's existing rows and names that table as the range", async () => {
+    // Graph answers rows/add with the new row's zero-based table index, not a cell address.
+    const f = fake([work(), reply({ index: 3, values })]);
+    expect(await microsoft.appendRows(f.ctx, { ...args, range: "Table1", values })).toMatchObject({ range: "Table1", rows_written: 2 });
+    expect(f.calls[1].path).toBe("drive/items/book1/workbook/tables('Table1')/rows/add");
+    expect(JSON.parse(String(f.calls[1].init.body))).not.toHaveProperty("index");
+  });
+
   it("exports a Microsoft file and refuses a mismatched type before download", async () => {
     const f = fake([metadata(), new Response("binary")]);
     expect(await microsoft.exportWorkbook(f.ctx, { ...args, format: "xlsx" })).toMatchObject({ size: 6 });

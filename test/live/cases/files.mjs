@@ -1,7 +1,7 @@
 import { PREFIX, words } from "../lib.mjs";
 
 export const area = "files";
-export const tools = ["list_folder", "upload_file", "read_file", "rename_file", "get_file", "share_file", "trash_file"];
+export const tools = ["list_folder", "search_files", "create_folder", "move_file", "upload_file", "read_file", "rename_file", "get_file", "share_file", "trash_file"];
 
 /** Documents, workbooks and presentations are files too, so every office case is undone this way. */
 export const fileUndo = (id) => ({ id, tool: "trash_file", args: { file_id: id }, check: (r) => r.trashed === true });
@@ -12,7 +12,8 @@ export async function find(t) {
   const search = await t.step("search_files", { query: PREFIX.slice(0, -1), max_results: 50 }, { cleanup: true, quiet: true, step: "find" });
   const top = await t.step("list_folder", { max_results: 100 }, { cleanup: true, quiet: true, step: "find" });
   const found = new Map([...(search?.files ?? []), ...(top?.files ?? [])].map((f) => [f.id, f]));
-  return [...found.values()].filter((f) => f.name.startsWith(PREFIX)).map((f) => ({ ...fileUndo(f.id), name: f.name }));
+  // Files first: trashing a folder may take what is in it along.
+  return [...found.values()].filter((f) => f.name.startsWith(PREFIX)).sort((a, b) => (a.kind === "folder") - (b.kind === "folder")).map((f) => ({ ...fileUndo(f.id), name: f.name }));
 }
 
 async function share(t, id, name) {
@@ -33,8 +34,15 @@ async function share(t, id, name) {
 
 export async function run(t) {
   await t.step("list_folder", { max_results: 10 }, { check: (d) => Array.isArray(d.files) });
+  await t.step("search_files", { query: PREFIX.slice(0, -1), max_results: 5 }, { check: (d) => Array.isArray(d.files) });
+  if (!t.can("trash_file")) {
+    for (const tool of ["upload_file", "create_folder"]) if (t.can(tool)) t.note(tool, "skipped", "no_cleanup");
+    return;
+  }
+  // Made before the file, so that it is removed after it.
+  const folderName = `${t.prefix} folder`;
+  const folder = await t.step("create_folder", { name: folderName }, { undo: (d) => fileUndo(d.file.id), check: (d) => d.file.name === folderName && d.file.kind === "folder" });
   if (!t.can("upload_file")) return;
-  if (!t.can("trash_file")) return t.note("upload_file", "skipped", "no_cleanup");
   const name = `${t.prefix} file.txt`, renamed = `${t.prefix} renamed.txt`, content = "A small test file made by the live tests.";
   const made = await t.step("upload_file", { name, content, mime_type: "text/plain" }, { undo: (d) => fileUndo(d.file.id), check: (d) => d.file.name === name });
   if (!made) return;
@@ -45,6 +53,14 @@ export async function run(t) {
     current = renamed;
     await t.step("get_file", { file_id: id }, { tries: 3, check: (d) => d.file.name === renamed });
   }
+  await t.step("search_files", { query: t.prefix, max_results: 50 }, { tries: 6, check: (d) => d.files.some((f) => f.id === id), step: "after_upload" });
   await share(t, id, current);
-  if (await t.undo(id)) await t.step("list_folder", { max_results: 100 }, { tries: 4, check: (d) => !d.files.some((f) => f.id === id), step: "gone" });
+  let holder = {};
+  const inFolder = (d) => d.file.parent_id === folder.file.id;
+  if (folder && await t.step("move_file", { file_id: id, folder_id: folder.file.id }, { check: (d) => d.file.id === id && inFolder(d) })) {
+    holder = { folder_id: folder.file.id };
+    await t.step("list_folder", { ...holder, max_results: 100 }, { tries: 4, check: (d) => d.files.some((f) => f.id === id), step: "after_move" });
+  }
+  if (await t.undo(id)) await t.step("list_folder", { ...holder, max_results: 100 }, { tries: 4, check: (d) => !d.files.some((f) => f.id === id), step: "gone" });
+  if (folder) await t.undo(folder.file.id);
 }

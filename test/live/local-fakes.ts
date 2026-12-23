@@ -23,10 +23,12 @@ function patch(grid: Grid, top: number, values: Grid) {
   values.forEach((row, r) => { grid[top + r] = [...row]; });
 }
 
-// ---- Gmail: drafts, search and trash
+// ---- Gmail: drafts, search, labels and trash
 
 const drafts = new Map<string, { mailbox: string; threadId: string }>();
 const mailboxOf = (email: string) => (fake.mailboxes[email] ??= []);
+/** The labels a trashed message had, to give back when it is restored. */
+const beforeTrash = new Map<string, string[]>();
 
 function parseRaw(raw: string) {
   const text = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
@@ -62,12 +64,17 @@ const gmail = http.all(/^https:\/\/gmail\.test\/gmail\/v1\/users\/me\/(?:drafts|
     const hits = box.filter((t) => !t[0].labelIds.includes("TRASH") && (!label || t[0].labelIds.includes(label)) && subjectOf(t).includes(subject));
     return HttpResponse.json({ threads: hits.slice(0, Number(url.searchParams.get("maxResults"))).map((t) => ({ id: t[0].threadId })) });
   }
-  const trash = /^threads\/([^/]+)\/trash$/.exec(path);
-  if (trash) {
-    const thread = box.find((t) => t[0].threadId === trash[1]);
+  const change = /^threads\/([^/]+)\/(trash|untrash|modify)$/.exec(path);
+  if (change) {
+    const thread = box.find((t) => t[0].threadId === change[1]);
     if (!thread) return missing();
-    for (const m of thread) m.labelIds = ["TRASH"];
-    return HttpResponse.json({ id: trash[1] });
+    const labels = change[2] === "modify" ? await request.json() as { addLabelIds?: string[]; removeLabelIds?: string[] } : {};
+    for (const m of thread) {
+      if (change[2] === "trash") { beforeTrash.set(m.id, m.labelIds); m.labelIds = ["TRASH"]; }
+      else if (change[2] === "untrash") m.labelIds = beforeTrash.get(m.id) ?? m.labelIds;
+      else m.labelIds = [...new Set([...m.labelIds, ...(labels.addLabelIds ?? [])])].filter((l) => !labels.removeLabelIds?.includes(l));
+    }
+    return HttpResponse.json({ id: change[1] });
   }
   if (!path.startsWith("drafts")) return;
   const body = ["POST", "PUT"].includes(request.method) ? await request.json() as { id?: string; message?: { raw: string } } : undefined;
@@ -97,6 +104,16 @@ const gmail = http.all(/^https:\/\/gmail\.test\/gmail\/v1\/users\/me\/(?:drafts|
 });
 
 // ---- Google Docs, Sheets, Slides and Chat
+
+// The first bytes a real export has, which is all the live cases look at.
+const PDF = "%PDF-1.7 fake";
+const XLSX = "PK\u0003\u0004fake";
+
+const googleExport = http.get(/^https:\/\/gapi\.test\/drive\/v3\/files\/(?:doc|book|deck)\d+\/export/, ({ request }) => {
+  const url = new URL(request.url), id = url.pathname.split("/")[4], type = url.searchParams.get("mimeType") ?? "";
+  const body = type === "application/pdf" ? PDF : id.startsWith("book") ? XLSX : texts.get(id)?.text ?? "";
+  return new HttpResponse(body, { headers: { "content-type": type } });
+});
 
 const texts = new Map<string, { title: string; text: string; revision: number }>();
 const books = new Map<string, { title: string; grid: Grid }>();
@@ -177,7 +194,9 @@ const googleChat = http.all(/^https:\/\/chat\.test\/v1\//, async ({ request }) =
   }
   if (path === "spaces") return HttpResponse.json({ spaces: [space] });
   if (path === space.name) return HttpResponse.json(space);
-  return path === `${space.name}/messages` ? HttpResponse.json({ messages: posts }) : missing();
+  if (path === `${space.name}/messages`) return HttpResponse.json({ messages: posts });
+  const post = posts.find((p) => p.name === path);
+  return post ? HttpResponse.json(post) : missing();
 });
 
 // ---- Microsoft workbooks and chat. Files themselves are kept by the shared fake.
@@ -194,9 +213,22 @@ const microsoftSheets = http.all(/^https:\/\/graph\.test\/v1\.0\/me\/drive\/item
   if (request.method === "PATCH") patch(grid, 0, (await request.json() as { values: Grid }).values);
   return HttpResponse.json({ values: grid });
 });
-const microsoftChat = http.all(/^https:\/\/graph\.test\/v1\.0\/me\/chats/, () => HttpResponse.json({ value: [{ id: "chat", topic: "Test chat" }] }));
+const chatMessage = { id: "1", from: { user: { displayName: "Test" } }, body: { contentType: "text", content: "A test chat message" }, createdDateTime: "2026-01-01T00:00:00Z" };
+const microsoftChat = http.all(/^https:\/\/graph\.test\/v1\.0\/(?:me\/)?chats/, ({ request }) => {
+  const [id, messages, message] = new URL(request.url).pathname.replace("/me/", "/").split("/").slice(3);
+  const chat = { id: "chat", topic: "Test chat" };
+  if (!id) return HttpResponse.json({ value: [chat] });
+  if (!messages) return HttpResponse.json(chat);
+  return HttpResponse.json(message ? chatMessage : { value: [chatMessage] });
+});
 
 // ---- Zoho office files, WorkDrive content
+
+// The shared fake lists only the folders it starts with.
+const zohoFolder = http.get(/^https:\/\/www\.zohoapis\.com\.au\/workdrive\/api\/v1\/files\/folder\d+\/files/, ({ request }) => {
+  const id = new URL(request.url).pathname.split("/").at(-2);
+  return HttpResponse.json({ data: (zohoFake.workdriveFiles[zohoMailbox(request as unknown as Request)] ?? []).filter((f) => { const a = f.attributes as { parent_id?: string; status?: unknown }; return a.parent_id === id && Number(a.status) !== 51; }) });
+});
 
 const contents = new Map<string, ArrayBuffer>();
 const shares = new Map<string, { email_id: string; role_id: string }[]>();
@@ -220,6 +252,7 @@ const zohoSheet = http.all(/^https:\/\/sheet\.zoho\.com\.au\/api\/v2\//, async (
   const url = new URL(request.url), id = url.pathname.split("/")[3], method = url.searchParams.get("method");
   const form = request.method === "POST" ? Object.fromEntries(new URLSearchParams(await request.text())) : {};
   const ok = (data: object) => HttpResponse.json({ method, status: "success", ...data });
+  if (method === "workbook.download") return books.has(url.pathname.split("/")[4]) ? new HttpResponse(XLSX) : missing();
   if (method === "workbook.create") {
     const made = nextId("sheet");
     books.set(made, { title: form.workbook_name, grid: [] });
@@ -271,11 +304,11 @@ const zohoDownload = http.get(/^https:\/\/download\.zoho\.com\.au\/v1\/workdrive
   return bytes ? new HttpResponse(bytes, { headers: { "content-type": "text/plain" } }) : missing();
 });
 
-registerGoogleArea(gmail, googleDocs, googleSheets, googleSlides, googleChat, microsoftDrive, microsoftSheets, microsoftChat, zohoWriter, zohoSheet, zohoShow, zohoShares, zohoDownload);
+registerGoogleArea(gmail, googleExport, googleDocs, googleSheets, googleSlides, googleChat, microsoftDrive, microsoftSheets, microsoftChat, zohoWriter, zohoSheet, zohoShow, zohoShares, zohoDownload, zohoFolder);
 
 export function reset() {
   for (const f of [fake, msFake, zohoFake, officeFake]) f.reset();
-  for (const kept of [drafts, texts, books, decks, grids, contents, shares]) kept.clear();
+  for (const kept of [beforeTrash, drafts, texts, books, decks, grids, contents, shares]) kept.clear();
   posts.length = 0;
   faults.ignoreEventChanges = false;
   faults.watch = () => {};
@@ -288,11 +321,19 @@ export async function respond(request: Request): Promise<Response> {
   if (faults.ignoreEventChanges && hostname === "graph.test" && request.method === "PATCH" && pathname.includes("/events/")) {
     return fakeResponse(new Request(request.url, { headers: request.headers }));
   }
+  if (pathname === "/api/v1/calendars/freebusy") {
+    const events = zohoFake.calendarEvents[zohoMailbox(request)] ?? [];
+    const answered = await fakeResponse(request);
+    return answered.ok ? Response.json({ freebusy: events.map((e) => ({ startTime: e.dateandtime?.start, endTime: e.dateandtime?.end, fbtype: "busy" })) }) : answered;
+  }
+  // The shared fake hands a PDF conversion back as the file it was made from.
+  const converted = hostname === "graph.test" && new URL(request.url).searchParams.get("format") === "pdf";
   const share = pathname === "/workdrive/api/v1/permissions" ? request.clone() : null;
   const upload = pathname === "/workdrive/api/v1/upload" ? request.clone() : null;
   const sending = hostname === "graph.test" ? /\/messages\/([^/]+)\/send$/.exec(pathname) : null;
   const zohoSent = zohoFake.sent.length;
   const response = await fakeResponse(request);
+  if (converted && response.ok) return new Response(PDF, { headers: { "content-type": "application/pdf" } });
 
   if (upload && response.ok) {
     const { data } = await response.clone().json() as { data: { attributes: { resource_id: string } }[] };
@@ -321,6 +362,8 @@ export function remaining(prefix: string): string[] {
     ...Object.values(fake.drive).flat().filter((f) => !f.trashed && starts(f.name)).map(() => "google files"),
     ...Object.values(fake.contacts).flat().filter((p) => starts((p.names as { displayName: string }[])?.[0]?.displayName)).map(() => "google contacts"),
     ...Object.values(fake.tasks).flatMap((lists) => Object.values(lists).flat()).filter((t) => starts(t.title)).map(() => "google tasks"),
+    ...Object.values(fake.taskLists).flat().filter((l) => starts(l.title)).map(() => "google task lists"),
+    ...Object.values(msFake.todoLists).flat().filter((l) => starts(l.displayName)).map(() => "microsoft task lists"),
     ...Object.values(msFake.mailboxes).flat().filter((m) => m.parentFolderId !== FOLDER_IDS.deleteditems && starts(m.subject)).map(() => "microsoft mail"),
     ...Object.values(msFake.events).flat().filter((e) => starts(e.subject)).map(() => "microsoft calendar"),
     ...Object.values(msFake.drives).flat().filter((i) => !i.trashed && starts(i.name)).map(() => "microsoft files"),

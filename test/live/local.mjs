@@ -134,6 +134,17 @@ const google = { provider: "google", email: "google@example.test" }, microsoft =
 const version = JSON.parse(await readFile("package.json", "utf8")).version;
 const OLD = "postie-live-20200101000000abcdef", FUTURE = "postie-live-20990101000000abcdef";
 
+// What must pass with every switch on, by provider.
+const EVERY = ["check_new_mail", "find_person", "mark_read", "modify_labels", "trash", "untrash", "get_document", "export_document", "export_workbook",
+  "create_folder", "move_file", "search_files", "list_task_lists", "list_tasks", "update_task", "search_contacts", "list_contact_groups", "find_free_time",
+  "get_chat_space", "list_chat_messages", "get_chat_message"];
+const NEW_CHECKS = {
+  server: ["list_accounts", "postie_status"],
+  google: [...EVERY, "archive", "star", "append_document_text", "export_presentation", "create_task_list", "rename_task_list", "delete_task_list"],
+  microsoft: [...EVERY, "archive", "star", "append_document_text", "export_presentation", "create_task_list", "rename_task_list", "delete_task_list"],
+  zoho: [...EVERY, "star"],
+};
+
 const SCENARIOS = [
   {
     name: "every switch on, two Google accounts", accounts: [google, { provider: "google", email: "second@example.test" }, microsoft, zoho], allSwitches: true, exit: 0,
@@ -143,9 +154,14 @@ const SCENARIOS = [
         const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
         return { id: `old${i}`, summary, start: { dateTime: `${day}T0${i + 1}:00:00Z` }, end: { dateTime: `${day}T0${i + 2}:00:00Z` } };
       }));
+      const updated = "2020-01-01T00:00:00.000Z";
+      fake.taskLists[google.email] = [{ id: "tl-default", title: "My Tasks", updated }, { id: "tl-old", title: `${OLD} list`, updated }];
     },
     check(report) {
-      assert.deepEqual(report.sweep, { found: 1, removed: 1, left: 0 });
+      assert.deepEqual(report.sweep, { found: 2, removed: 2, left: 0 });
+      assert.deepEqual(fake.taskLists[google.email].map((list) => list.title), ["My Tasks"]);
+      const passed = (tool, provider) => report.results.some((r) => r.tool === tool && r.provider === provider && r.outcome === "pass");
+      for (const [provider, tools] of Object.entries(NEW_CHECKS)) for (const tool of tools) assert.ok(passed(tool, provider), `${tool} did not pass for ${provider}`);
       assert.deepEqual(fake.calendars[google.email][0].events.map((e) => e.summary), [FUTURE, "Lunch"]);
       assert.deepEqual(report.manual_cleanup, []);
       assert.ok(report.results.some((r) => r.tool === "send_chat_message" && r.outcome === "pass"), "the chat message was not sent");
@@ -156,7 +172,12 @@ const SCENARIOS = [
     name: "switches as installed", accounts: [google, microsoft, zoho], exit: 0, env: { LIVE_ALLOW_SEND: "1" },
     check(report) {
       const refused = new Set(report.results.filter((r) => r.outcome === "refused").map((r) => r.tool));
-      for (const tool of ["send_draft", "write_range", "share_file", "delete_contact", "delete_task", "create_event", "send_chat_message", "create_filter"]) assert.ok(refused.has(tool), `${tool} was not checked`);
+      for (const tool of ["send_draft", "write_range", "share_file", "delete_contact", "delete_task", "delete_task_list", "create_event", "send_chat_message", "create_filter"]) assert.ok(refused.has(tool), `${tool} was not checked`);
+      // With Delete tasks off, a new list could not be removed again, so none is made.
+      for (const tool of ["create_task_list", "rename_task_list"]) {
+        const rows = report.results.filter((r) => r.tool === tool && r.provider !== "zoho");
+        assert.ok(rows.length && rows.every((r) => r.outcome === "skipped" && r.error_class === "no_cleanup"), `${tool} was not skipped`);
+      }
     },
   },
   {
@@ -166,8 +187,8 @@ const SCENARIOS = [
   {
     name: "every tool switched off one by one", accounts: [google, microsoft, zoho], allOff: true, exit: 0,
     check(report) {
-      assert.ok(report.results.every((r) => ["refused", "unsupported"].includes(r.outcome) || r.tool === "connect" || (r.outcome === "skipped" && r.tool.startsWith("copy_"))), "a tool did more than refuse");
-      assert.deepEqual(report.tools_not_exercised, ["add_account", "find_person", "list_accounts", "postie_status"]);
+      assert.ok(report.results.every((r) => ["refused", "unsupported"].includes(r.outcome) || ["connect", "list_accounts", "postie_status"].includes(r.tool) || (r.outcome === "skipped" && r.tool.startsWith("copy_"))), "a tool did more than refuse");
+      assert.deepEqual(report.tools_not_exercised, ["add_account", "find_person"]);
     },
   },
   {
