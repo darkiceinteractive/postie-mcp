@@ -1,4 +1,4 @@
-name: Stage stable npm release
+name: Stage npm release
 
 on:
   release:
@@ -11,18 +11,41 @@ concurrency:
   group: postie-npm-release
   cancel-in-progress: false
 
-env:
-  TAG: ${{ github.event.release.tag_name }}
-  PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
-  POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
-
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      integrity: ${{ steps.pack.outputs.integrity }}
+      integrity: ${{ steps.check.outputs.integrity }}
+      channel: ${{ steps.release.outputs.channel }}
     steps:
+      - name: Require an owner release
+        if: >-
+          github.repository != 'darkiceinteractive/postie-mcp' ||
+          github.ref_type != 'tag' ||
+          vars.POSTIE_RELEASE_OWNER_ID == '' ||
+          github.actor_id != vars.POSTIE_RELEASE_OWNER_ID ||
+          github.triggering_actor != github.actor
+        run: |
+          echo "::error::Only the configured owner may stage a release."
+          exit 1
+      - name: Require a passing CI run for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" --jq '.workflow_runs[].id')"
+          for run in $runs; do
+            passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq 'any(.jobs[]; .name == "check" and .conclusion == "success")')"
+            if [ "$passed" = "true" ]; then
+              echo "The check job passed for $GITHUB_SHA in run $run."
+              exit 0
+            fi
+          done
+          echo "::error::No CI run with a passing check job was found for $GITHUB_SHA. Wait for CI on this commit, then run this job again."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -31,23 +54,40 @@ jobs:
         with:
           node-version: 26.13.0
           package-manager-cache: false
-      - run: node scripts/verify-release.mjs
-      - run: npm ci
-      - run: npm run check
-      - name: Record the checked package integrity
-        id: pack
-        shell: bash
+      - name: Verify release tag, source and channel
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
+          POSTIE_ALPHA_1_SHA: ${{ vars.POSTIE_ALPHA_1_SHA }}
+          POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
         run: |
-          archive="$(npm pack --ignore-scripts --offline --silent)"
-          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+          channel="$(node scripts/verify-release.mjs)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - id: check
+        env:
+          POSTIE_FETCH_DEPENDENCIES: '1'
+        run: npm run check:release
+      - name: Check the performance budget
+        run: npm run perf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: performance-report
+          path: dist/perf-report.json
+          if-no-files-found: warn
+      - name: Prove the live runner against local fakes
+        run: npm run test:live:local
 
   stage:
     needs: verify
     if: >-
       needs.verify.outputs.integrity != '' &&
       github.repository == 'darkiceinteractive/postie-mcp' &&
-      github.ref_type == 'tag' && !github.event.release.prerelease &&
+      github.ref_type == 'tag' &&
+      ((needs.verify.outputs.channel == 'alpha' && github.event.release.prerelease) ||
+       (needs.verify.outputs.channel == 'stable' && !github.event.release.prerelease)) &&
       vars.POSTIE_RELEASE_OWNER_ID != '' &&
       github.actor_id == vars.POSTIE_RELEASE_OWNER_ID &&
       github.triggering_actor == github.actor
@@ -67,13 +107,21 @@ jobs:
           node-version: 26.13.0
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
-      - name: Recheck the release and stage the same archive for maintainer approval
-        shell: bash
+      - name: Reproduce the tested tarball and stage it for manual npm approval
         env:
           EXPECTED: ${{ needs.verify.outputs.integrity }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
+          POSTIE_ALPHA_1_SHA: ${{ vars.POSTIE_ALPHA_1_SHA }}
+          POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
         run: |
-          node scripts/verify-release.mjs
+          test "$(node scripts/verify-release.mjs)" = "$CHANNEL"
           archive="$(npm pack --ignore-scripts --offline --silent)"
           actual="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
           test "$actual" = "$EXPECTED"
-          npm stage publish --ignore-scripts --access public --tag latest "./$archive"
+          case "$CHANNEL" in
+            alpha) npm stage publish --ignore-scripts --access public --tag alpha "./$archive" ;;
+            stable) npm stage publish --ignore-scripts --access public --tag latest "./$archive" ;;
+            *) exit 1 ;;
+          esac

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.darkiceinteractive/postie-mcp",
+  "title": "Postie",
+  "description": "Self-hosted server for Google, Microsoft and Zoho accounts. Installer: npm package postie-mcp.",
+  "version": "0.3.0",
+  "websiteUrl": "https://github.com/darkiceinteractive/postie-mcp#readme",
+  "repository": {
+    "url": "https://github.com/darkiceinteractive/postie-mcp",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{server_address}/mcp",
+      "variables": {
+        "server_address": {
+          "description": "Host name of your own Postie deployment, without https:// or a path",
+          "isRequired": true
+        }
+      }
+    }
+  ]
+}

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Postie: every Gmail account you have, in Claude</title>
-<meta name="description" content="Use every Gmail account you have, personal and Google Workspace, in Claude through one connector. One command sets it up.">
+<title>Postie | One MCP connector for Gmail, Outlook and Zoho Mail</title>
+<meta name="description" content="Connect Google, Microsoft and Zoho accounts to one self-hosted MCP connector for mail, calendars, files, contacts, tasks, documents and chat.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -32,11 +32,11 @@
   <div class="hero-end">
     <div class="wrap hero">
       <div>
-        <h1>Every Gmail account you have, in Claude, through one connector</h1>
-        <p class="lede">Postie lets Claude use all of your Google accounts, personal and Google Workspace, through one connector. It is free, it runs in your own Cloudflare account, and one command sets it up.</p>
+        <h1>One connector for all your mailboxes</h1>
+        <p class="lede">Search Gmail, Outlook and Zoho Mail together or choose one account by name. Postie runs in your own Cloudflare account and also works with calendars, files, contacts, tasks, documents and chat.</p>
 
         <div class="notice">
-          <p class="notice-head"><span>Set up with one command</span><span>Run it in a terminal</span></p>
+          <p class="notice-head"><span>On npm · 0.3.0</span><span>Run in a terminal</span></p>
           <div class="notice-cmd">
             <code>npx postie-mcp</code>
             <button class="copy primary" type="button">Copy</button>
@@ -54,10 +54,10 @@
 
   <section class="band" id="problem">
     <div class="wrap margin">
-      <h2>The problem</h2>
+      <h2>Which inbox was it?</h2>
       <div>
-        <p class="lede">Claude's Gmail connector takes one Google account, and it cannot be added twice.</p>
-        <p>If you have a personal address and a work address, Claude can see only one of them. I built this because of that. Postie is one connector that holds all of your accounts, so Claude can search them together or work in one by name.</p>
+        <p class="lede">You remember the invoice. You can’t remember whether it went to your work or personal address.</p>
+        <p>Ask Postie to search both accounts. Each result tells you which inbox it came from, so you can open the right thread and draft a reply from that account.</p>
       </div>
     </div>
   </section>
@@ -65,12 +65,12 @@
   <section class="band" id="how">
     <div class="wrap">
       <h2>How it works</h2>
-      <p class="lede">The command puts a small server in your own Cloudflare account. The server keeps an encrypted access token for each mailbox and shows Claude a single connector.</p>
+      <p class="lede">The installer sets up a small server in your Cloudflare account. It keeps an encrypted refresh token for each mailbox and gives your MCP client one address to connect to.</p>
 
       <figure class="diagram">
         <svg class="d-wide" viewBox="0 0 1000 300" role="img" aria-labelledby="dw-t dw-d">
           <title id="dw-t">How the pieces connect</title>
-          <desc id="dw-d">Three mailboxes join into your own small server in your Cloudflare account. The server presents one connector. The connector goes to Claude.</desc>
+          <desc id="dw-d">Three mailboxes connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
           <defs><marker id="ah-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
 
           <rect class="d-box" x="2" y="14" width="224" height="64" rx="3"/>
@@ -81,7 +81,7 @@
           <text class="d-lab" x="60" y="155">Google Workspace</text>
           <rect class="d-box" x="2" y="222" width="224" height="64" rx="3"/>
           <path class="d-line" d="M18 244h28v20h-28zM18 244l14 11l14-11"/>
-          <text class="d-lab" x="60" y="259">Another account</text>
+          <text class="d-lab" x="60" y="259">Outlook</text>
 
           <path class="d-line" d="M226 46C272 46 256 150 302 150"/>
           <path class="d-line" d="M226 150H302"/>
@@ -101,12 +101,12 @@
           <path class="d-line" d="M810 150H850" marker-end="url(#ah-w)"/>
 
           <rect class="d-box" x="854" y="108" width="144" height="84" rx="3"/>
-          <text class="d-head" x="926" y="157" text-anchor="middle">Claude</text>
+          <text class="d-head" x="926" y="157" text-anchor="middle">MCP client</text>
         </svg>
 
         <svg class="d-tall" viewBox="0 0 360 470" role="img" aria-labelledby="dt-t dt-d">
           <title id="dt-t">How the pieces connect</title>
-          <desc id="dt-d">Three mailboxes join into your own small server in your Cloudflare account. The server presents one connector. The connector goes to Claude.</desc>
+          <desc id="dt-d">Three mailboxes connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
           <defs><marker id="ah-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
 
           <rect class="d-box" x="4" y="6" width="104" height="48" rx="3"/>
@@ -114,7 +114,7 @@
           <rect class="d-box" x="128" y="6" width="104" height="48" rx="3"/>
           <text class="d-head" x="180" y="36" text-anchor="middle" style="font-size:15px">Workspace</text>
           <rect class="d-box" x="252" y="6" width="104" height="48" rx="3"/>
-          <text class="d-head" x="304" y="36" text-anchor="middle" style="font-size:15px">Another</text>
+          <text class="d-head" x="304" y="36" text-anchor="middle" style="font-size:15px">Outlook</text>
 
           <path class="d-line" d="M56 54C56 100 180 90 180 126"/>
           <path class="d-line" d="M180 54V126"/>
@@ -134,9 +134,9 @@
           <path class="d-line" d="M180 352V396" marker-end="url(#ah-t)"/>
 
           <rect class="d-box" x="100" y="400" width="160" height="56" rx="3"/>
-          <text class="d-head" x="180" y="434" text-anchor="middle">Claude</text>
+          <text class="d-head" x="180" y="434" text-anchor="middle">MCP client</text>
         </svg>
-        <figcaption>Several mailboxes, one small server that you own, one connector, Claude.</figcaption>
+        <figcaption>Your MCP client uses the same connector for every linked mailbox.</figcaption>
       </figure>
 
       <div class="split even">
@@ -150,12 +150,17 @@
             <li><p>Checks that the server answers.</p></li>
             <li><p>Tells you how to connect your client.</p></li>
           </ol>
-          <p class="small muted" style="margin-top:1rem">Running it again later updates your copy and keeps your settings.</p>
+          <p class="small muted" style="margin-top:1rem">Already installed? See <a href="using.html#update">how to update your copy</a>.</p>
         </div>
 
         <figure class="shot">
-          <img src="assets/board.png" width="1440" height="900" loading="lazy" decoding="async" alt="The account page: one row for each Gmail account, with its short name, its status and its permission switches.">
-          <figcaption>The account page, on your own server. You add and remove accounts here, give each a short name, choose a default, check that an account is working, and set its permissions.</figcaption>
+          <h3>Example account settings</h3>
+          <dl class="board">
+            <div><dt><code>home</code></dt><dd>Personal Gmail. Read and organise mail.</dd></div>
+            <div><dt><code>work</code></dt><dd>Microsoft 365. Read mail and draft replies.</dd></div>
+            <div><dt><code>club</code></dt><dd>Google Workspace. Read mail only.</dd></div>
+          </dl>
+          <figcaption>Set the short name, default account and permissions on your <a href="using.html#accounts">accounts page</a>.</figcaption>
         </figure>
       </div>
     </div>
@@ -163,20 +168,33 @@
 
   <section class="band" id="permissions">
     <div class="wrap">
-      <h2>What Claude can do, account by account</h2>
-      <p class="lede">Each account has its own permission switches, so Claude can read your work mail without being able to touch your personal mail, or the other way round.</p>
+      <h2>Permissions for each account</h2>
+      <p class="lede">Choose what your client can do in each account. The first five groups cover mail. The other areas need extra permissions at the provider, and what each provider supports differs.</p>
 
       <div class="split">
         <div>
           <table class="stack">
             <caption>Permission groups, set separately for each account</caption>
-            <thead><tr><th scope="col">Group</th><th scope="col">What Claude can do</th><th scope="col">Note</th></tr></thead>
+            <thead><tr><th scope="col">Group</th><th scope="col">Allowed actions</th><th scope="col">Note</th></tr></thead>
             <tbody>
-              <tr><th class="rowhead" scope="row">Read</th><td data-label="What Claude can do">Search, open threads, attachments, labels.</td><td data-label="Note"></td></tr>
-              <tr><th class="rowhead" scope="row">Organise</th><td data-label="What Claude can do">Archive, mark read, star, label, trash.</td><td data-label="Note"></td></tr>
-              <tr><th class="rowhead" scope="row">Draft</th><td data-label="What Claude can do">Write, reply and forward as drafts.</td><td data-label="Note"></td></tr>
-              <tr><th class="rowhead" scope="row">Send</th><td data-label="What Claude can do">Send a draft.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
-              <tr><th class="rowhead" scope="row">Settings</th><td data-label="What Claude can do">Filters and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional settings permission at Google.</td></tr>
+              <tr><th class="rowhead" scope="row">Read</th><td data-label="Allowed actions">Search, open threads, attachments, labels.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Organise</th><td data-label="Allowed actions">Archive, mark read, star, label, trash.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Draft</th><td data-label="Allowed actions">Write, reply and forward as drafts.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Send</th><td data-label="Allowed actions">Send a draft.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Settings</th><td data-label="Allowed actions">Filters and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional Mail settings permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Calendar</th><td data-label="Allowed actions">List calendars and events, open an event, find free time.</td><td data-label="Note">Needs the optional Calendar permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Calendar changes</th><td data-label="Allowed actions">Create, change and delete events with no guests.</td><td data-label="Note">Needs the optional Calendar permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Invites</th><td data-label="Allowed actions">Events with guests, and answering invitations.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+
+              <tr><th class="rowhead" scope="row">Files</th><td data-label="Allowed actions">Search, list, open and read files in Google Drive, OneDrive or Zoho WorkDrive.</td><td data-label="Note">Needs the optional Files permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">File changes</th><td data-label="Allowed actions">Create folders, upload, rename, move or trash files where supported.</td><td data-label="Note">Needs the Files permission.</td></tr>
+              <tr><th class="rowhead" scope="row">Share</th><td data-label="Allowed actions">Share a file with people by email.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the Files permission.</td></tr>
+              <tr><th class="rowhead" scope="row">Contacts</th><td data-label="Allowed actions">Search and read contacts, list contact groups.</td><td data-label="Note">Needs the optional Contacts permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Contact changes</th><td data-label="Allowed actions">Create and update contacts, save a suggested contact.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Delete contacts</th><td data-label="Allowed actions">Delete a contact.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Tasks</th><td data-label="Allowed actions">List task lists, list and read tasks.</td><td data-label="Note">Needs the optional Tasks permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Task changes</th><td data-label="Allowed actions">Create, update and complete tasks, create and rename task lists.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Delete tasks</th><td data-label="Allowed actions">Delete a task or a task list.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
             </tbody>
           </table>
           <p class="small muted" style="margin-top:1rem">Individual tools can be switched on and off as well. The switches are enforced on the server.</p>
@@ -191,7 +209,7 @@
       <div class="cols">
         <div>
           <h3>Naming accounts</h3>
-          <p>In Claude you can name an account by its short name, or search all accounts at once. Results say which account each came from.</p>
+          <p>Ask for one account by its short name, or search all linked accounts. Each result names the account it came from.</p>
         </div>
         <div>
           <h3>Sending is separate</h3>
@@ -207,13 +225,13 @@
     <div class="wrap margin">
       <h2>Where your mail goes</h2>
       <div>
-        <p class="lede">Nowhere new. The server runs in your Cloudflare account and talks to Google with your own Google app.</p>
+        <p class="lede">Postie runs in your Cloudflare account and connects to each provider using the apps you register.</p>
         <dl class="board">
-          <div><dt>Tokens</dt><dd>Access tokens are encrypted and stored in your account.</dd></div>
-          <div><dt>Mail</dt><dd>Fetched when Claude asks and passed straight through, not kept.</dd></div>
+          <div><dt>Tokens</dt><dd>Postie encrypts stored refresh tokens.</dd></div>
+          <div><dt>Mail</dt><dd>Your client receives the results of its requests. With notifications enabled, Postie checks for changes in the background and can hold message details pending delivery.</dd></div>
           <div><dt>Sign-in</dt><dd>Only the owner address, or the addresses you set, can sign in.</dd></div>
-          <div><dt>Removing an account</dt><dd>Deletes its token and revokes it at Google.</dd></div>
-          <div><dt>Why you run your own copy</dt><dd>Reading other people's Gmail needs Google to verify the app, and an independent security assessment every year, and I would be holding everyone's mailbox access. Running your own copy avoids both.</dd></div>
+          <div><dt>Removing an account</dt><dd>Postie deletes the stored tokens. See <a href="help.html#security">how provider revocation works</a>.</dd></div>
+          <div><dt>Why you run your own copy</dt><dd>Your own installation keeps the provider credentials and account settings under your control.</dd></div>
         </dl>
         <p class="small"><a href="help.html#security">Security and privacy, in more detail</a></p>
       </div>
@@ -246,7 +264,7 @@
         </div>
       </div>
       <dl class="board">
-        <div><dt>Which accounts</dt><dd>Personal Gmail and Google Workspace accounts, mixed. A Workspace administrator can block unverified apps, so if adding a work account is refused, the administrator has to allow the app.</dd></div>
+        <div><dt>Which accounts</dt><dd>Personal Gmail, Google Workspace, Outlook.com, Microsoft 365 and Zoho Mail. Register a separate app for each provider you use.</dd></div>
         <div><dt>Docker</dt><dd>A Docker image is included for running it on your own machine instead of Cloudflare. It is experimental.</dd></div>
       </dl>
     </div>
@@ -268,7 +286,7 @@
           <tr>
             <th class="rowhead" scope="row" style="white-space:normal">Google has not verified the app</th>
             <td data-label="What you will see">Google shows "Google hasn't verified this app" when you add a mailbox. An unverified app can be used by up to 100 Google accounts.</td>
-            <td data-label="What to do">Expected for your own app. Choose Advanced, then continue, and tick every permission.</td>
+            <td data-label="What to do">Check that the app is yours and review the permissions for the services you selected.</td>
           </tr>
           <tr>
             <th class="rowhead" scope="row" style="white-space:normal">Workspace administrator policy</th>
@@ -297,18 +315,17 @@
 
   <section class="band" id="contribute">
     <div class="wrap">
-      <h2>Contribute, and what is planned</h2>
+      <h2>Contribute and check</h2>
       <div class="cols">
         <div>
           <h3>Contribute</h3>
           <p>It is free, under the AGPL-3.0 licence, and contributions are welcome. The code and the issue list are at <a href="https://github.com/darkiceinteractive/postie-mcp">https://github.com/darkiceinteractive/postie-mcp</a>.</p>
         </div>
         <div>
-          <h3>Planned, not built</h3>
+          <h3>What has been checked</h3>
           <ul class="ruled">
-            <li>Telling Claude when new mail arrives without it asking. It can already ask what came in since it last checked.</li>
-            <li>Calendar.</li>
-            <li>Other mail providers.</li>
+            <li>The automated checks use synthetic providers. Live provider acceptance is separate.</li>
+            <li>See the <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">handbook</a> and <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/provider-coverage.md">provider differences</a>.</li>
           </ul>
         </div>
       </div>
@@ -321,12 +338,12 @@
       <div>
         <p class="lede">One command, about half an hour.</p>
         <div class="notice">
-          <p class="notice-head"><span>Set up with one command</span><span>Run it in a terminal</span></p>
+          <p class="notice-head"><span>On npm · 0.3.0</span><span>Run in a terminal</span></p>
           <div class="notice-cmd">
             <code>npx postie-mcp</code>
             <button class="copy primary" type="button">Copy</button>
           </div>
-          <p class="notice-foot">Next: <a href="guide.html">the setup guide</a>, with the exact values to type in the Google console.</p>
+          <p class="notice-foot">Follow <a href="guide.html">the setup guide</a> for the exact values to type in the Google console.</p>
         </div>
       </div>
     </div>

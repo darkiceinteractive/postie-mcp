@@ -1,10 +1,17 @@
 import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER, fake, gmailMessage, installFake } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, FOLDER_IDS, msFake, msMessage } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
+import { MS_CALENDAR_SCOPES } from "../src/calendar-tools";
 import { MS_BASE_SCOPES, MS_SCOPES } from "../src/microsoft";
+import { MS_CHAT_SCOPES } from "../src/chat-tools";
+import { GraphClient } from "../src/graph";
+import type { Env } from "../src/env";
+import type { TokenCache } from "../src/gmail";
+import type { ToolCtx } from "../src/tools";
+import { search as searchOutlook } from "../src/outlook-tools";
 
 const ORIGIN = "https://example.com";
 const BASE = "https://example.com";
@@ -78,7 +85,8 @@ describe("Microsoft app setup on the accounts page", () => {
     const before = (await (await go(jar, "/api/state")).json()) as any;
     expect(before.microsoft).toMatchObject({ configured: false, fromEnv: false, redirectUri: `${ORIGIN}/microsoft/callback` });
     expect(before.microsoft.scopes.required).toEqual(expect.arrayContaining(["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read", "User.Read"]));
-    expect(before.microsoft.scopes.optional).toEqual(["MailboxSettings.ReadWrite"]);
+    expect(before.microsoft.scopes.optional).toEqual(expect.arrayContaining(["MailboxSettings.ReadWrite", MS_CALENDAR_SCOPES.read, MS_CALENDAR_SCOPES.readWrite, "Files.ReadWrite", "Contacts.ReadWrite", "People.Read", "Tasks.ReadWrite"]));
+    expect(before.microsoft.scopes.optional).toEqual(expect.arrayContaining(["MailboxSettings.ReadWrite", MS_CHAT_SCOPES.chat, MS_CHAT_SCOPES.send, MS_CHAT_SCOPES.teams, MS_CHAT_SCOPES.channels, MS_CHAT_SCOPES.messages, MS_CHAT_SCOPES.channelSend]));
 
     const bad = await go(jar, "/api/microsoft", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clientId: "nope", clientSecret: MS_CLIENT_SECRET }) });
     expect(bad.status).toBe(400);
@@ -192,10 +200,82 @@ describe("Microsoft account linking", () => {
     const cb = await go(jar, `/microsoft/callback?code=unknown&state=${encodeURIComponent(state)}`);
     expect(cb.headers.get("location")).toBe("/?link_error=invalid_grant");
   });
+
+  it("asks for a service's scopes from services=, and ignores unknown ids", async () => {
+    const jar = await uiLogin();
+    await configure();
+    const scopesFor = async (query: string) => new URL((await go(jar, `/microsoft/start${query}`)).headers.get("location")!).searchParams.get("scope")!.split(" ");
+    const plain = await scopesFor("");
+    expect(plain).not.toContain(MS_SCOPES.settingsWrite);
+    expect(await scopesFor("?services=settings")).toEqual([...plain, MS_SCOPES.settingsWrite]);
+    expect(await scopesFor("?services=nope,settings")).toEqual([...plain, MS_SCOPES.settingsWrite]);
+    expect(await scopesFor("?services=nope,constructor")).toEqual(plain);
+  });
+
+  it("adds both Microsoft Contacts grants and preserves the existing account grants", async () => {
+    const jar = await uiLogin();
+    const held = [...MS_BASE_SCOPES, MS_CALENDAR_SCOPES.read];
+    const acct = await seedMs("pat@contoso.test", held);
+    const expected = [...held, MS_SCOPES.contactsWrite, MS_SCOPES.people];
+    const grant = { id: "id-pat@contoso.test", email: acct.email, scope: expected.join(" "), refresh: "msrt-pat2" };
+    const { target, cb } = await link(jar, "contacts", grant, `?account=${encodeURIComponent(acct.sub)}&services=contacts`);
+    expect(target.searchParams.get("scope")!.split(" ")).toEqual(expect.arrayContaining(expected));
+    expect(cb.headers.get("location")).toBe("/?linked=pat");
+    expect((await stub().listAccounts())[0]).toMatchObject({ scopes: expect.arrayContaining(expected), services: { contacts: true } });
+  });
+
+  it("with account= asks for every scope the account holds plus the service, and keeps its alias and switches", async () => {
+    const jar = await uiLogin();
+    const held = ["openid", "email", "offline_access", "profile", ...MS_BASE_SCOPES];
+    const acct = await seedMs("pat@contoso.test", held);
+    expect(acct.services.settings).toBe(false);
+    expect(acct.services.calendar).toBe(false);
+    expect(acct.services.files).toBe(false);
+    expect(acct.services.contacts).toBe(false);
+    expect(acct.services.tasks).toBe(false);
+    await stub().setAlias(acct.sub, "office");
+    await stub().setSwitch(acct.sub, { group: "send" }, true);
+    const grant = { id: "id-pat@contoso.test", email: "pat@contoso.test", scope: [...held, MS_SCOPES.settingsWrite].join(" "), refresh: "msrt-pat2" };
+    const { target, cb } = await link(jar, "mc10", grant, `?account=${encodeURIComponent(acct.sub)}&services=settings`);
+    const asked = target.searchParams.get("scope")!.split(" ");
+    expect(asked).toEqual(expect.arrayContaining([...held, MS_SCOPES.settingsWrite]));
+    expect(new Set(asked.map((s) => s.toLowerCase())).size).toBe(asked.length);
+    expect(target.searchParams.get("login_hint")).toBe("pat@contoso.test");
+    expect(cb.headers.get("location")).toBe("/?linked=office");
+    const [after] = await stub().listAccounts();
+    expect(after).toMatchObject({ sub: acct.sub, alias: "office", status: "ok", services: { settings: true } });
+    expect(after.groups.send).toBe(true);
+  });
+
+  it("refuses a callback for a different mailbox than account= named, and stores nothing", async () => {
+    const jar = await uiLogin();
+    const acct = await seedMs("pat@contoso.test", MS_BASE_SCOPES);
+    const { cb } = await link(jar, "mc11", { id: "someone-else", email: "eve@contoso.test", scope: ALL_MS.join(" "), refresh: "msrt-eve" }, `?account=${encodeURIComponent(acct.sub)}&services=settings`);
+    expect(cb.headers.get("location")).toBe("/?link_error=wrong_account");
+    const accounts = await stub().listAccounts();
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({ sub: acct.sub, scopes: MS_BASE_SCOPES, services: { settings: false } });
+  });
+
+  it("shows granted services on Microsoft accounts, from scopes stored before services existed", async () => {
+    await seedMs("a@contoso.test", MS_BASE_SCOPES);
+    await seedMs("b@contoso.test", ALL_MS);
+    const services = Object.fromEntries((await stub().listAccounts()).map((a) => [a.email, a.services]));
+    expect(services["a@contoso.test"].settings).toBe(false);
+    expect(services["b@contoso.test"].settings).toBe(true);
+    expect(services["a@contoso.test"].calendar).toBe(false);
+    expect(services["b@contoso.test"].calendar).toBe(false);
+    expect(services["a@contoso.test"].files).toBe(false);
+    expect(services["b@contoso.test"].files).toBe(false);
+    expect(services["a@contoso.test"].contacts).toBe(false);
+    expect(services["b@contoso.test"].contacts).toBe(false);
+    expect(services["a@contoso.test"].tasks).toBe(false);
+    expect(services["b@contoso.test"].tasks).toBe(false);
+  });
 });
 
 describe("mail tools on a Microsoft account", () => {
-  it("searches, groups messages into conversations, hides junk, and tags the account", async () => {
+  it("searches, groups messages into conversations newest first, hides junk, and tags the account", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
     const r = await call("search", { account: "pat", query: "quarterly" });
@@ -208,7 +288,7 @@ describe("mail tools on a Microsoft account", () => {
     expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(1);
 
     const withJunk = await call("search", { account: "pat", query: "quarterly", include_spam_trash: true });
-    expect(withJunk.json.threads.map((t: any) => t.thread_id)).toEqual(["conv1", "conv2"]);
+    expect(withJunk.json.threads.map((t: any) => t.thread_id)).toEqual(["conv2", "conv1"]);
     // Folder ids are looked up once per account.
     expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(1);
   });
@@ -373,6 +453,73 @@ describe("mail tools on a Microsoft account", () => {
 });
 
 describe("review follow-ups", () => {
+  it("propagates Graph successful body read failures and accepts empty action responses", async () => {
+    const prior = globalThis.fetch;
+    const tokens = { get: async () => ({ token: "fake", gen: 1, scope: "" }) } as unknown as TokenCache;
+    const client = new GraphClient({ GRAPH_API_BASE: "https://graph.test" } as Env, tokens, {}, false);
+    try {
+      globalThis.fetch = vi.fn(async () => new Response(new ReadableStream({ start(controller) { controller.error(new Error("broken body")); } }))) as typeof fetch;
+      await expect(client.request("GET", "messages")).rejects.toThrow("broken body");
+      globalThis.fetch = vi.fn(async () => new Response(null, { status: 202 })) as typeof fetch;
+      expect(await client.request("POST", "messages", { maxJsonBytes: 1000 })).toEqual({});
+      globalThis.fetch = vi.fn(async () => new Response(null, { status: 204 })) as typeof fetch;
+      expect(await client.request("DELETE", "messages/m1")).toEqual({});
+    } finally { globalThis.fetch = prior; }
+  });
+
+  it("never retries Graph throttling when the client is budgeted", async () => {
+    const prior = globalThis.fetch;
+    const fakeFetch = vi.fn(async () => new Response(JSON.stringify({ error: { message: "throttled" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "0" } }));
+    const tokens = { get: async () => ({ token: "fake", gen: 1, scope: "" }) } as unknown as TokenCache;
+    try {
+      globalThis.fetch = fakeFetch as typeof fetch;
+      const client = new GraphClient({ GRAPH_API_BASE: "https://graph.test" } as Env, tokens, {}, false);
+      await expect(client.request("GET", "messages", { retryOnThrottle: true })).rejects.toMatchObject({ status: 429 });
+      expect(fakeFetch).toHaveBeenCalledTimes(1);
+    } finally { globalThis.fetch = prior; }
+  });
+
+  it("checks the full Outlook folder-search budget before any call", async () => {
+    const requests: string[] = [];
+    const graph = {
+      request: async (_method: string, path: string) => { requests.push(path); return { value: [] }; },
+      folders: async () => { requests.push("folders"); return {}; },
+    };
+    const ctx = { alias: "pat", graph, callBudget: 3 } as unknown as ToolCtx;
+    await expect(searchOutlook(ctx, { query: "quarterly", max_results: 1, include_spam_trash: true })).rejects.toThrow(/request budget/);
+    expect(requests).toEqual([]);
+    ctx.callBudget = 4;
+    const result = await searchOutlook(ctx, { query: "quarterly", max_results: 1, include_spam_trash: true });
+    expect(result.threads).toEqual([]);
+    expect(requests).toHaveLength(4);
+  });
+
+  it("keeps ten cold Microsoft searches and a 429 within the fan-out budget", async () => {
+    for (let i = 0; i < 10; i++) await seedMs(`m${i}@contoso.test`);
+    await abortAllDurableObjects();
+    msFake.calls = [];
+    msFake.throttleOnce.add("messages");
+    const result = await call("search", { account: "all", query: "quarterly" });
+    expect(result.ok).toBe(true);
+    expect(result.json.errors).toHaveLength(1);
+    expect(result.json.results).toHaveLength(9);
+    expect(msFake.calls.filter((c) => c.kind === "graph" && c.path === "messages")).toHaveLength(10);
+    expect(msFake.calls.length).toBeLessThanOrEqual(36);
+  });
+
+  it("searches as many full Outlook mailboxes as fit and names the skipped accounts", async () => {
+    for (let i = 0; i < 10; i++) await seedMs(`m${i}@contoso.test`);
+    await abortAllDurableObjects();
+    msFake.calls = [];
+    const result = await call("search", { account: "all", query: "quarterly", include_spam_trash: true });
+    expect(result.ok).toBe(true);
+    expect(result.json.results).toHaveLength(7);
+    expect(result.json.errors).toHaveLength(3);
+    expect(result.json.errors.every((entry: any) => entry.account && /request budget/.test(entry.error))).toBe(true);
+    expect(msFake.calls.filter((c) => c.kind === "graph")).toHaveLength(21);
+    expect(msFake.calls.filter((c) => c.kind === "batch")).toHaveLength(7);
+    expect(msFake.calls.length).toBeLessThanOrEqual(36);
+  });
   it("asks for immutable ids on every Graph call and retries once when throttled", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");
@@ -417,15 +564,15 @@ describe("review follow-ups", () => {
     expect(graphCalls().some((c) => c.path.endsWith("/move"))).toBe(false);
   });
 
-  it("finds trashed mail when asked, though a mailbox-wide Outlook search skips Deleted Items", async () => {
+  it("finds trashed mail when asked, in date order with the rest, though a mailbox-wide Outlook search skips Deleted Items", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = [
       ...conversation("pat@contoso.test"),
-      msMessage({ id: "om4", conv: "conv4", from: "bob@example.test", to: "pat@contoso.test", subject: "Quarterly old", body: "Binned", folder: "deleteditems" }),
+      msMessage({ id: "om4", conv: "conv4", from: "bob@example.test", to: "pat@contoso.test", subject: "Quarterly old", body: "Binned", folder: "deleteditems", date: "2026-11-20T12:00:00Z" }),
     ];
     expect((await call("search", { account: "pat", query: "quarterly" })).json.threads.map((t: any) => t.thread_id)).toEqual(["conv1"]);
     const all = await call("search", { account: "pat", query: "quarterly", include_spam_trash: true });
-    expect(all.json.threads.map((t: any) => t.thread_id)).toEqual(["conv1", "conv2", "conv4"]);
+    expect(all.json.threads.map((t: any) => t.thread_id)).toEqual(["conv2", "conv1", "conv4"]);
   });
 
   it("refuses to star a conversation that holds only a draft instead of claiming it did", async () => {

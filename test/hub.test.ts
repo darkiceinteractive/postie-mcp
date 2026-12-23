@@ -6,6 +6,7 @@ import { seed, stub } from "./helpers";
 import { subrequestBudget, type Env } from "../src/env";
 import { GmailClient, TokenCache } from "../src/gmail";
 import { SCOPES, TOOLS } from "../src/tools";
+import { SERVICES } from "../src/providers";
 
 const BASE = "https://example.com";
 const call = async (name: string, args: Record<string, unknown>) => {
@@ -25,6 +26,38 @@ beforeEach(async () => {
 });
 
 describe("tool gating, enforced in the Durable Object", () => {
+  it("requires a unique account alias when two providers share an email address", async () => {
+    const email = "shared@example.test";
+    const google = await seed(email);
+    const microsoft = await stub().upsertAccount({ sub: "ms:shared", email, refreshToken: `msrt-${email}`, provider: "microsoft", scopes: ["Mail.ReadWrite"] });
+    expect(microsoft.alias).not.toBe(google.alias);
+    const account = email.toUpperCase();
+    expect((await call("trash", { account, thread_id: "t1" })).ok).toBe(false);
+    await stub().setDefault(microsoft.sub);
+    expect((await call("search", { account, query: "" })).text).toMatch(/alias/i);
+    expect((await call("check_new_mail", { account })).ok).toBe(false);
+    expect(await stub().pollEvents({ name: "email.received", arguments: { account } })).toHaveProperty("error");
+    expect(fake.calls).toHaveLength(0);
+    expect((await call("search", { account: google.alias, query: "" })).ok).toBe(true);
+  });
+
+  it("offers compact search results while keeping the existing full shape by default", async () => {
+    await seed("a@example.test");
+    const message = gmailMessage({ id: "m1", threadId: "t1", from: "b@example.test", to: "a@example.test", subject: "Hello", body: "body", messageId: "<m1@example.test>", labels: Array.from({ length: 30 }, (_, i) => `label-${i}`) });
+    message.snippet = "x".repeat(200);
+    fake.mailboxes["a@example.test"] = [[message]];
+    const full = await call("search", { account: "a", query: "" });
+    const compact = await call("search", { account: "a", query: "", detail: "compact" });
+    expect(full.json.threads[0].labels).toHaveLength(30);
+    expect(full.json.threads[0].snippet).toHaveLength(200);
+    expect(compact.json.threads[0].labels).toBeUndefined();
+    expect(compact.json.threads[0].snippet).toHaveLength(100);
+    expect(compact.text.length).toBeLessThan(full.text.length * 0.7);
+    const request = fake.calls.find((c) => c.path.startsWith("threads/t1?"))!;
+    const query = new URL(`https://example.test/${request.path}`).searchParams;
+    expect(query.getAll("metadataHeaders")).toEqual(["Subject", "From", "Date"]);
+    expect(query.get("fields")).toContain("snippet");
+  });
   it("refuses send_draft when the Send switch is off even though the scope is granted", async () => {
     const acct = await seed("a@example.test");
     expect(acct.scopes).toContain(SCOPES.compose);
@@ -111,6 +144,39 @@ describe("tool gating, enforced in the Durable Object", () => {
 
   it("lists only the account tools while no account exists", async () => {
     expect(await stub().listEnabledTools()).toEqual(["list_accounts", "add_account"]);
+  });
+});
+
+describe("services", () => {
+  const BASE = [SCOPES.read, SCOPES.modify, SCOPES.compose];
+
+  it("shows a service as granted only when its scopes are, without changing the account status", async () => {
+    const without = await seed("a@example.test", { scopes: BASE });
+    const withIt = await seed("b@example.test", { scopes: [...BASE, SCOPES.settings] });
+    const onlySettings = await seed("c@example.test", { scopes: [SCOPES.settings] });
+    expect(without).toMatchObject({ status: "ok", services: { settings: false } });
+    expect(withIt).toMatchObject({ status: "ok", services: { settings: true } });
+    expect(onlySettings).toMatchObject({ status: "needs_scopes", services: { settings: true } });
+  });
+
+  it("gives the scopes to ask for when adding a service: every held scope plus the service's, once each", async () => {
+    const acct = await seed("a@example.test", { sub: "g-1", scopes: ["openid", "email", ...BASE] });
+    expect(await stub().linkScopes(acct.sub, "google", ["settings"])).toEqual({ sub: "g-1", email: "a@example.test", scopes: ["openid", "email", ...BASE, SCOPES.settings] });
+    expect(await stub().linkScopes(acct.sub, "google", [])).toEqual({ sub: "g-1", email: "a@example.test", scopes: ["openid", "email", ...BASE] });
+    const full = await seed("b@example.test", { sub: "g-2", scopes: [...BASE, SCOPES.settings] });
+    expect((await stub().linkScopes(full.sub, "google", ["settings"]))!.scopes).toEqual([...BASE, SCOPES.settings]);
+  });
+
+  it("can request Chat on relink before eligibility has been established", async () => {
+    const account = await seed("a@example.test");
+    expect(account.chatEligible).toBe(false);
+    expect((await stub().linkScopes(account.sub, "google", ["chat"]))?.scopes).toEqual(expect.arrayContaining(SERVICES.chat.scopes.google));
+  });
+
+  it("gives nothing for an unknown account or one of another provider", async () => {
+    await seed("a@example.test", { sub: "g-1", scopes: BASE });
+    expect(await stub().linkScopes("nope", "google", ["settings"])).toBeNull();
+    expect(await stub().linkScopes("g-1", "microsoft", ["settings"])).toBeNull();
   });
 });
 
@@ -451,6 +517,23 @@ describe("tool behaviour", () => {
     expect((put.body as any).message.threadId).toBe("t1");
   });
 
+  it("update_draft keeps a send-as From and the display names on To, Cc and Bcc", async () => {
+    await seed("a@example.test");
+    fake.draftHeaders = [
+      { name: "From", value: "Sales Desk <sales@example.test>" },
+      { name: "To", value: '"Doe, Jo" <jo@example.test>, Bob Smith <bob@example.test>' },
+      { name: "Cc", value: "Carol Jones <carol@example.test>" },
+      { name: "Bcc", value: "Dave Hill <dave@example.test>" },
+      { name: "Subject", value: "Plan" },
+    ];
+    expect((await call("update_draft", { account: "a", draft_id: "d1", body: "new body" })).ok).toBe(true);
+    const raw = rawOf(fake.calls.find((c) => c.method === "PUT")!);
+    expect(raw).toMatch(/^From: "Sales Desk" <sales@example.test>\r\n/m);
+    expect(raw).toMatch(/^To: "Doe, Jo" <jo@example.test>, "Bob Smith" <bob@example.test>\r\n/m);
+    expect(raw).toMatch(/^Cc: "Carol Jones" <carol@example.test>\r\n/m);
+    expect(raw).toMatch(/^Bcc: "Dave Hill" <dave@example.test>\r\n/m);
+  });
+
   it("modify_labels resolves names and archive removes INBOX", async () => {
     await seed("a@example.test");
     await call("modify_labels", { account: "a", thread_id: "t1", add: ["clients"], remove: ["INBOX"] });
@@ -464,7 +547,7 @@ describe("tool behaviour", () => {
     const l = await call("list_accounts", {});
     expect(l.json.accounts[0]).toMatchObject({ alias: "a", email: "a@example.test", isDefault: true, status: "ok" });
     expect(JSON.stringify(l.json)).not.toMatch(/rt-a|refresh/);
-    expect((await call("add_account", {})).json.url).toBe(`${BASE}/`);
+    expect((await call("add_account", {})).json.url).toBe(`${BASE}/?add`);
   });
 
   it("stores the refresh token encrypted, never in clear", async () => {

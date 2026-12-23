@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { listClients, checkConnectorUrl, realDetect } from "../lib/clients.mjs";
 import { ValidationError } from "../lib/validate.mjs";
 import { call, makeRunner, fakeDetect, WORKER_URL } from "./support.mjs";
@@ -150,7 +150,7 @@ test("the setup pages say what connect does", () => {
   const read = (file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8");
   const step7 = read("AI-AUTO-SETUP.md").split(/^## 7\. .*$/m)[1].split(/^## 8\. /m)[0];
   assert.match(step7, /no `add_command` is added by hand: the person does its `manual_steps` first, and you run its `login_command` only after that/);
-  assert.match(step7, /no `clients`.*run the `claude_code` command.*`codex\.command`, then `codex\.login`/);
+  assert.match(step7, /no `clients`.*legacy command.*`command` followed by `login`/);
   assert.match(step7, /Use `clients` and do not run those as well/);
   assert.match(step7, /Apps are only looked for on a Mac/);
   assert.match(step7, /This command only looks/);
@@ -183,10 +183,11 @@ test("detection reads file names on PATH and in the applications folder, and not
     writeFileSync(join(bin, "claude"), "", { mode: 0o755 });
     writeFileSync(join(bin, "codex"), "", { mode: 0o644 });
     writeFileSync(join(bin, "qwen.cmd"), "", { mode: 0o755 });
-    const env = { PATH: [join(root, "missing"), bin].join(":") };
+    const env = { PATH: [join(root, "missing"), bin].join(delimiter) };
     const mac = realDetect({ env, platform: "darwin", appsDir: apps });
     assert.equal(mac.hasBinary("claude"), true);
-    assert.equal(mac.hasBinary("codex"), false, "not executable");
+    // Windows has no executable bit.
+    if (process.platform !== "win32") assert.equal(mac.hasBinary("codex"), false, "not executable");
     assert.equal(mac.hasBinary("gemini"), false, "a directory");
     assert.equal(mac.hasBinary("qwen"), false);
     assert.equal(mac.hasBinary("grok"), false);

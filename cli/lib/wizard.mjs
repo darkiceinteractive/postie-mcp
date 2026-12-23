@@ -6,6 +6,7 @@ import { googleSteps } from "./google.mjs";
 import { applySecrets, listSecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { runChecks, deployPlan, connectInfo } from "./commands.mjs";
+import { AREAS, parseAreas } from "./areas.mjs";
 
 const PROMPTS = {
   GOOGLE_CLIENT_ID: "Client ID",
@@ -86,12 +87,11 @@ async function deployStep(ctx, io) {
   io.say("Step 1: deploy the Worker");
   io.say("  Plan:");
   for (const line of deployPlan(ctx)) io.say(`    ${line}`);
-  io.say("  Re-running is safe: it redeploys and keeps your existing secrets.");
-  if (!(await confirm(io, "Deploy now?", false))) {
+  if (!(await confirm(io, `Deploy to ${ctx.workerName}? Selected areas: ${ctx.areas.join(", ")}. This can replace an existing Worker and disable areas not selected.`, false))) {
     io.say("Nothing was changed.");
     return null;
   }
-  const d = await withTerminal(io, () => wr(ctx, ["deploy"], { mode: "tee" }));
+  const d = await withTerminal(io, () => wr(ctx, ["deploy", "--var", `POSTIE_AREAS:${ctx.areas.join(",")}`], { mode: "tee" }));
   if (d.code !== 0) {
     io.say("");
     io.say("Deploy failed (wrangler output is above). With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID and run again.");
@@ -113,7 +113,7 @@ async function deployStep(ctx, io) {
 async function googleStep(ctx, io, url) {
   io.say("");
   io.say("Step 2: set up Google sign-in (done in the Google Cloud console, about 10 minutes)");
-  const { steps } = googleSteps(url);
+  const { steps } = googleSteps(url, ctx.areas);
   for (const s of steps) {
     io.say("");
     io.say(`  ${s.n}. ${s.title}`);
@@ -194,9 +194,18 @@ async function connectStep(ctx, io, url) {
 
 /** The guided setup. Returns an exit code. */
 export async function runWizard(ctx, io) {
-  io.say(`${ctx.pkg.name} ${ctx.pkg.version}: set up your own Gmail MCP server on Cloudflare`);
+  io.say(`${ctx.pkg.name} ${ctx.pkg.version}: set up your own MCP server for Google, Microsoft and Zoho accounts on Cloudflare`);
   io.say("");
   if (!(await ensureReady(ctx, io))) return 1;
+
+  if (!ctx.areas) {
+    io.say(`Available areas: ${AREAS.join(", ")}. Enter all for every area. For an existing Worker, include every area you want to keep; unselected areas will be disabled.`);
+    for (let attempt = 0; attempt < 3 && !ctx.areas; attempt++) {
+      const answer = (await io.ask("Areas to install [mail]: ")).trim() || "mail";
+      try { ctx.areas = parseAreas(answer); } catch (error) { io.say(error.message); }
+    }
+    if (!ctx.areas) return 1;
+  }
 
   const url = await deployStep(ctx, io);
   if (!url) return 1;

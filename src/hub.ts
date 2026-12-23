@@ -1,9 +1,15 @@
 // The Hub: one Durable Object (see hubStub in env.ts) that holds Postie's own state in SQLite (MCP client sign-ins are in OAUTH_KV): linked accounts, sealed refresh tokens,
 // switches, the stored setup config and event subscriptions. mcp.ts and api.ts call it over RPC; tool handlers from tools.ts run inside it.
 // Rule: whether a tool may run is decided only here, in gate(), from the grant AND the switches. Never move that decision to a client or the page.
+import { installedTool, hasArea, hasService, previewBlocked } from "./features";
+import { connectionReport, setupStep, statusInput } from "./discovery";
+import { findPerson, personInput } from "./person-search";
+import { extraSearchFolders } from "./outlook-tools";
+import { budgetedEnv, providerFetch, PROVIDER_MAX_BYTES, type ProviderBudget, type Refusal } from "./provider-fetch";
 import { DurableObject } from "cloudflare:workers";
 import { decryptToken, encryptToken, fromB64, randomToken, toB64 } from "./crypto";
 import { missingSecrets, ownerEmails, subrequestBudget, type Env } from "./env";
+import { GoogleSlidesClient } from "./google-slides";
 import {
   DROP_AFTER_FAILING_MS,
   ERR,
@@ -36,22 +42,24 @@ import {
   type EventName,
   type MailEvent,
 } from "./events";
-import { GmailClient, GmailError, ReauthRequired, TokenCache } from "./gmail";
-import { revokeToken } from "./google";
+import { GmailClient, GmailError, gmailSearchBatchSize, ReauthRequired, TokenCache } from "./gmail";
+import { revokeToken, type TokenResponse } from "./google";
+import { GoogleApiClient, GoogleApiError } from "./google-api";
 import { type Folders, GraphClient, GraphError } from "./graph";
 import {
   MS_BASE_SCOPES,
-  MS_SCOPES,
   MS_SIGN_IN_SCOPES,
   MicrosoftAuthError,
   exchangeMicrosoftCode,
-  hasMsScope,
   microsoftIdentity,
   normaliseScopes,
   refreshMicrosoftToken,
   type MicrosoftClient,
 } from "./microsoft";
 import { MimeError } from "./mime";
+import { PROVIDERS, mergeScopes, serviceScopes, servicesGranted, unknownProvider, type ServiceId } from "./providers";
+import { googleChatRequest } from "./google-chat";
+import { microsoftWorkAccount } from "./outlook-chat";
 import {
   decryptConfig,
   encryptConfig,
@@ -65,10 +73,9 @@ import {
   type StoredRow,
 } from "./setup";
 import {
-  BASE_SCOPES,
+  AREA_BY_TOOL_NAME,
   GROUPS,
   MAX_FAN_OUT,
-  SCOPES,
   TOOL_BY_NAME,
   TOOLS,
   ToolError,
@@ -79,6 +86,27 @@ import {
   type ToolCtx,
   type ToolDef,
 } from "./tools";
+import {
+  ZOHO_SCOPES,
+  ZohoAuthError,
+  exchangeZohoCode,
+  normaliseZohoScopes,
+  refreshZohoToken,
+  revokeZohoToken,
+  zohoDc,
+  zohoFolders,
+  zohoIdentity,
+  type ZohoClientCredentials,
+  type ZohoMeta,
+} from "./zoho";
+import { ZohoClient, ZohoError, zohoServiceAvailable } from "./zoho-client";
+import { WORKDRIVE_ROOT_READS } from "./zoho-workdrive";
+import { recentMail } from "./zoho-tools";
+import { CONTACT_SCOPES } from "./contacts-tools";
+import { AREAS } from "./areas";
+import { CalendarWatches } from "./calendar-watches";
+import type { CalendarHint } from "./calendar-push";
+import { calendarBinding, calendarPollArgs, calendarSnapshot, decodeCalendarCursor, digest, encodeCalendarCursor } from "./calendar-events";
 
 /** Account health: usable, missing a required permission (needs_scopes), or its grant is dead and it must be linked again (reauth_needed). */
 export type Status = "ok" | "needs_scopes" | "reauth_needed";
@@ -89,9 +117,12 @@ export interface AccountView {
   email: string;
   provider: Provider;
   alias: string;
+  chatEligible: boolean;
   isDefault: boolean;
   status: Status;
   scopes: string[];
+  // True for each service (SERVICES in providers.ts) whose scopes this account has granted.
+  services: Record<ServiceId, boolean>;
   groups: Record<Group, boolean>;
   tools: Record<string, boolean>;
 }
@@ -123,28 +154,18 @@ type Row = {
   tool_switches: string;
   created_at: number;
   photo_url: string | null;
+  // JSON, Zoho only: ZohoMeta, filled when the account is linked.
+  meta: string | null;
+  chat_eligible: number;
 };
 
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 const RESERVED_ALIASES = new Set(["all", "default"]);
 
-/** True if the Google scopes granted cover `required`. gmail.modify also covers gmail.readonly. */
-export function hasScope(granted: string[], required: string): boolean {
-  if (granted.includes(required)) return true;
-  return required === SCOPES.read && granted.includes(SCOPES.modify);
-}
-
-// Graph permission for a tool: its own msScope, else the one that matches its Gmail scope.
-const MS_FOR_GOOGLE: Record<string, string> = {
-  [SCOPES.read]: MS_SCOPES.read,
-  [SCOPES.modify]: MS_SCOPES.readWrite,
-  [SCOPES.compose]: MS_SCOPES.readWrite,
-  [SCOPES.settings]: MS_SCOPES.settingsWrite,
+const baseScopesOk = (provider: Provider, scopes: string[]) => {
+  const p = PROVIDERS[provider];
+  return p.baseScopes.every((s) => p.hasScope(scopes, s));
 };
-export const msScopeFor = (def: ToolDef): string | null => def.msScope ?? (def.scope ? MS_FOR_GOOGLE[def.scope] ?? def.scope : null);
-
-const baseScopesOk = (provider: Provider, scopes: string[]) =>
-  provider === "microsoft" ? MS_BASE_SCOPES.every((s) => hasMsScope(scopes, s)) : BASE_SCOPES.every((s) => hasScope(scopes, s));
 
 /** Whether a Microsoft app is set up and where it came from. Carries the client id only, never the secret. */
 export interface MicrosoftState {
@@ -159,10 +180,28 @@ const MS_CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
 // Additional data bound into the sealed client secret, so it cannot be swapped with a refresh token.
 const MS_SECRET_AAD = "provider-config:microsoft";
 
+/** Whether a Zoho app is set up and where it came from (ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET, or the page). Carries the client id only, never the secret. */
+export interface ZohoState {
+  configured: boolean;
+  fromEnv: boolean;
+  clientId: string;
+}
+
+// Zoho API console client ids are "1000." and an upper-case code.
+const ZOHO_CLIENT_ID_RE = /^1000\.[A-Z0-9]{20,64}$/i;
+const ZOHO_CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
+const ZOHO_SECRET_AAD = "provider-config:zoho";
+// A stored Zoho access token is bound to its account, as the refresh token is.
+const accessTokenAad = (sub: string) => `access-token:${sub}`;
+
 const defaultGroups = (): Record<Group, boolean> =>
   Object.fromEntries(Object.entries(GROUPS).map(([g, v]) => [g, v.defaultOn])) as Record<Group, boolean>;
 
 const fail = (text: string): CallResult => ({ ok: false, text });
+
+// Provider calls a handler may make out of `share` subrequests. One goes to a token refresh; a 401 retry costs a second
+// refresh and the repeated call. The minimum budget over MAX_FAN_OUT accounts, with no retry, still leaves 2.
+const callBudget = (share: number, retryOn401: boolean) => Math.max(2, share - (retryOn401 ? 3 : 1));
 
 const SETUP_WINDOW_MS = 3600_000;
 const SETUP_MAX_FAILURES = 10;
@@ -204,10 +243,16 @@ export class Hub extends DurableObject<Env> {
     const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
     if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
+    if (!cols.some((c) => c.name === "meta")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN meta TEXT");
+    // Zoho access tokens, sealed, kept until they expire: Zoho mints only 10 in 10 minutes, and this object's memory is lost when it is evicted.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS access_tokens (sub TEXT PRIMARY KEY, token TEXT, iv TEXT, key_version INTEGER, expires INTEGER)");
+    if (!cols.some((c) => c.name === "chat_eligible")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN chat_eligible INTEGER NOT NULL DEFAULT 0");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS photos (sub TEXT PRIMARY KEY, type TEXT NOT NULL, data BLOB, fetched_at INTEGER NOT NULL)");
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS event_subs (id TEXT PRIMARY KEY, principal TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL, prev_secret TEXT, prev_iv TEXT, prev_key_version INTEGER, prev_until INTEGER, refresh_before INTEGER, cursor TEXT NOT NULL, next_cursor TEXT, pending TEXT NOT NULL, active INTEGER NOT NULL, last_delivery_at INTEGER, last_error TEXT, failed_since INTEGER, created_at INTEGER NOT NULL)",
     );
+    const subCols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(event_subs)").toArray();
+    if (!subCols.some(c => c.name === "mail_binding")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN mail_binding TEXT");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_verified (principal TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (principal, url))");
   }
 
@@ -271,6 +316,7 @@ export class Hub extends DurableObject<Env> {
     if (rekeyed) {
       this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed'");
       this.ctx.storage.sql.exec("DELETE FROM provider_config");
+      this.ctx.storage.sql.exec("DELETE FROM access_tokens");
       // Webhook signing secrets were sealed with the old key too, so those subscriptions cannot sign; clients subscribe again.
       this.ctx.storage.sql.exec("DELETE FROM event_subs");
     }
@@ -288,14 +334,17 @@ export class Hub extends DurableObject<Env> {
   }
 
   private view(r: Row): AccountView {
+    const scopes = r.scopes.split(" ").filter(Boolean);
     return {
       sub: r.sub,
       email: r.email,
       provider: r.provider,
       alias: r.alias,
+      chatEligible: r.chat_eligible === 1,
       isDefault: r.is_default === 1,
       status: r.status,
-      scopes: r.scopes.split(" ").filter(Boolean),
+      scopes,
+      services: servicesGranted(r.provider, scopes),
       groups: { ...defaultGroups(), ...JSON.parse(r.group_switches) },
       tools: JSON.parse(r.tool_switches),
     };
@@ -305,16 +354,30 @@ export class Hub extends DurableObject<Env> {
     return a.groups[def.group] && (a.tools[def.name] ?? true);
   }
 
-  private gate(a: AccountView, def: ToolDef): string | null {
+  private gate(a: AccountView, def: ToolDef, args?: unknown, baseUrl?: string): string | null {
+    if (!installedTool(this.env, def)) return "This feature is not installed.";
+    if (previewBlocked(this.env, def)) return "Delivery, sharing and calendar changes are disabled in the local preview.";
     if (a.status === "reauth_needed") return "the account must be linked again (reauth_needed)";
-    if (a.provider === "microsoft" && !def.outlook) return `${def.name} is not available for Microsoft accounts`;
-    if (!this.toolOn(a, def)) return `${def.name} is switched off for this account`;
-    if (a.provider === "microsoft") {
-      const need = msScopeFor(def);
-      if (need && !hasMsScope(a.scopes, need)) return `Microsoft has not granted ${need} for this account (needs_scopes); link it again and allow it`;
-      return null;
+    const p = PROVIDERS[a.provider];
+    const area = AREA_BY_TOOL_NAME.get(def.name);
+    if (!area?.scopes[a.provider]?.length || !p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
+    if (def.chat && a.provider !== "zoho" && !a.chatEligible) return "Chat is unavailable until a supported work or school account is linked again";
+    if (area.eligible && !area.eligible(a)) return `${area.label} is unavailable for this account's data centre`;
+    if (!this.toolOn(a, def)) {
+      const reason = a.groups[def.group] ? `its ${def.name} checkbox is unticked` : `the ${GROUPS[def.group].label} switch is off`;
+      return `${def.name} is switched off for this account (${reason}). Check the switches for ${a.alias} on the Postie accounts page${baseUrl ? ` at ${baseUrl}/` : ""}. Changes apply on the next call without reconnecting.`;
     }
-    if (def.scope && !hasScope(a.scopes, def.scope)) return `Google has not granted ${def.scope} for this account (needs_scopes); link it again and allow it`;
+    for (const need of [p.scopeFor(def), def.additionalScope]) {
+      if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    }
+    if (def.requiredScopes) {
+      const variants = args === undefined ? [{ kind: "chat", space_id: "chat:x" }, { kind: "channel", space_id: "channel:x:y" }] : [args];
+      const requirements = variants.map((v) => def.requiredScopes!(a.provider, v));
+      if (!requirements.some((scopes) => scopes.every((scope) => p.hasScope(a.scopes, scope)))) {
+        const missing = requirements[0].find((scope) => !p.hasScope(a.scopes, scope));
+        return `${p.label} has not granted ${missing} for this account (needs_scopes); link it again and allow it`;
+      }
+    }
     return null;
   }
 
@@ -352,19 +415,22 @@ export class Hub extends DurableObject<Env> {
   }
 
   // The code is exchanged here so the client secret never leaves the Durable Object.
-  async linkMicrosoft(code: string, redirectUri: string, scopes: string[]): Promise<{ account: AccountView } | { error: string }> {
+  // `expectSub` is set when the link adds services to an existing account: a different mailbox is then refused and nothing is stored.
+  async linkMicrosoft(code: string, redirectUri: string, scopes: string[], expectSub?: string): Promise<{ account: AccountView } | { error: string }> {
     const env = await this.live();
     const client = await this.microsoftClient(env);
     if (!client) return { error: "microsoft_not_set_up" };
     try {
       const tokens = await exchangeMicrosoftCode(env, client, code, redirectUri, scopes);
       const identity = await microsoftIdentity(env, tokens.access_token);
+      if (expectSub && identity.sub !== expectSub) return { error: "wrong_account" };
       const account = await this.upsertAccount({
         sub: identity.sub,
         email: identity.email,
         refreshToken: tokens.refresh_token,
         scopes: normaliseScopes(tokens.scope),
         provider: "microsoft",
+        chatEligible: microsoftWorkAccount(tokens.id_token),
       });
       this.folders.delete(identity.sub);
       return { account };
@@ -375,21 +441,142 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
+  // The Zoho app's client id and secret: env wins, else the values the owner saved on the page.
+  private async zohoClient(env: Env): Promise<ZohoClientCredentials | null> {
+    if (env.ZOHO_CLIENT_ID && env.ZOHO_CLIENT_SECRET) return { clientId: env.ZOHO_CLIENT_ID, clientSecret: env.ZOHO_CLIENT_SECRET };
+    const row = this.ctx.storage.sql.exec<{ client_id: string; secret: string; iv: string; key_version: number }>("SELECT * FROM provider_config WHERE provider = 'zoho'").toArray()[0];
+    if (!row) return null;
+    try {
+      return { clientId: row.client_id, clientSecret: await decryptToken(env.TOKEN_KEY, { ciphertext: row.secret, iv: row.iv, keyVersion: row.key_version }, ZOHO_SECRET_AAD) };
+    } catch {
+      return null;
+    }
+  }
+
+  async zohoState(): Promise<ZohoState> {
+    const env = await this.live();
+    const fromEnv = !!(env.ZOHO_CLIENT_ID && env.ZOHO_CLIENT_SECRET);
+    const client = await this.zohoClient(env);
+    return { configured: !!client, fromEnv, clientId: client?.clientId ?? "" };
+  }
+
+  async saveZohoClient(clientId: string, clientSecret: string): Promise<{ ok: true } | { error: string }> {
+    const env = await this.live();
+    if (env.ZOHO_CLIENT_ID && env.ZOHO_CLIENT_SECRET) return { error: "set_in_env" };
+    const id = clientId.trim();
+    const secret = clientSecret.trim();
+    if (!ZOHO_CLIENT_ID_RE.test(id)) return { error: "bad_client_id" };
+    if (!ZOHO_CLIENT_SECRET_RE.test(secret)) return { error: "bad_client_secret" };
+    const sealed = await encryptToken(env.TOKEN_KEY, secret, ZOHO_SECRET_AAD);
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO provider_config (provider, client_id, secret, iv, key_version) VALUES ('zoho', ?, ?, ?, ?)", id, sealed.ciphertext, sealed.iv, sealed.keyVersion);
+    // Access tokens, cached or stored, were issued to the old client; refresh with the new one.
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub IN (SELECT sub FROM accounts WHERE provider = 'zoho')");
+    for (const r of this.rows()) if (r.provider === "zoho") this.tokens.delete(r.sub);
+    return { ok: true };
+  }
+
+  // As linkMicrosoft. `location` is the callback's data centre; the callback's accounts-server is never used, so no host comes from the query.
+  // `scopes` are those asked for, used only when Zoho's token answer does not list the granted ones.
+  async linkZoho(code: string, redirectUri: string, scopes: string[], location: string, expectSub?: string): Promise<{ account: AccountView } | { error: string }> {
+    const dc = zohoDc(location);
+    if (!dc) return { error: "zoho_dc_unsupported" };
+    const env = await this.live();
+    const client = await this.zohoClient(env);
+    if (!client) return { error: "zoho_not_set_up" };
+    try {
+      const tokens = await exchangeZohoCode(env, client, dc, code, redirectUri);
+      const identity = await zohoIdentity(env, dc, tokens.access_token);
+      if (expectSub && identity.sub !== expectSub) return { error: "wrong_account" };
+      const folders = await zohoFolders(env, dc, tokens.access_token, identity.accountId);
+      const account = await this.upsertAccount({
+        sub: identity.sub,
+        email: identity.email,
+        refreshToken: tokens.refresh_token,
+        scopes: tokens.scope ? normaliseZohoScopes(tokens.scope) : scopes,
+        provider: "zoho",
+        chatEligible: zohoServiceAvailable(dc, "cliq"),
+        meta: { dc, accountId: identity.accountId, folders },
+      });
+      // The token from the exchange is kept, so the first tool call does not spend one of Zoho's token mints.
+      await this.saveAccessToken(env, identity.sub, tokens);
+      return { account };
+    } catch (e) {
+      if (e instanceof ZohoAuthError) return { error: e.code };
+      console.error("zoho link failure", e instanceof Error ? e.message : e);
+      return { error: "failed" };
+    }
+  }
+
+  // The stored Zoho mailbox details. A row without them cannot be used until it is linked again.
+  private zohoMeta(r: Row): ZohoMeta {
+    let meta: Partial<ZohoMeta> | null = null;
+    try {
+      meta = r.meta ? (JSON.parse(r.meta) as Partial<ZohoMeta>) : null;
+    } catch {
+      meta = null;
+    }
+    const dc = zohoDc(meta?.dc);
+    const f = meta?.folders;
+    if (!dc || !meta?.accountId || !f?.inbox || !f.drafts || !f.sent || !f.spam || !f.trash) throw new ToolError("This Zoho account has no stored mailbox details; link it again");
+    return { dc, accountId: meta.accountId, folders: f };
+  }
+
+  // Seals and stores a Zoho access token until it expires. A failed save only costs a token mint later, so it never throws.
+  private async saveAccessToken(env: Env, sub: string, t: TokenResponse): Promise<void> {
+    try {
+      if (!this.row(sub)) return;
+      const sealed = await encryptToken(env.TOKEN_KEY, t.access_token, accessTokenAad(sub));
+      this.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO access_tokens (sub, token, iv, key_version, expires) VALUES (?,?,?,?,?)",
+        sub, sealed.ciphertext, sealed.iv, sealed.keyVersion, Date.now() + t.expires_in * 1000,
+      );
+    } catch (e) {
+      console.error("could not store an access token", e instanceof Error ? e.message : e);
+    }
+  }
+
+  // The stored access token while it has over two minutes left (TokenCache treats the last minute as expired), else null.
+  private async storedAccessToken(env: Env, sub: string): Promise<TokenResponse | null> {
+    const row = this.ctx.storage.sql.exec<{ token: string; iv: string; key_version: number; expires: number }>("SELECT token, iv, key_version, expires FROM access_tokens WHERE sub = ?", sub).toArray()[0];
+    const left = row ? row.expires - Date.now() : 0;
+    if (!row || left <= 120_000) return null;
+    try {
+      return { access_token: await decryptToken(env.TOKEN_KEY, { ciphertext: row.token, iv: row.iv, keyVersion: row.key_version }, accessTokenAad(sub)), expires_in: Math.floor(left / 1000) };
+    } catch {
+      return null;
+    }
+  }
+
   listAccounts(): AccountView[] {
     return this.rows().map((r) => this.view(r));
   }
 
+  /**
+   * For a link that adds services to an existing account: its address (the login hint) and the scopes to ask for,
+   * which are every scope it already holds plus the services' scopes, so the new grant drops none.
+   * Null when there is no such account for this provider.
+   */
+  linkScopes(sub: string, provider: Provider, services: ServiceId[]): { sub: string; email: string; scopes: string[] } | null {
+    const r = this.row(sub);
+    if (!r || r.provider !== provider) return null;
+    const account = this.view(r);
+    // A relink can establish Chat eligibility. Only the Zoho region is fixed for an existing account.
+    const eligible = services.filter(id => hasService(this.env, id) && (provider !== "zoho" || AREAS.find(area => area.id === id)?.eligible?.(account) !== false));
+    return { sub: r.sub, email: r.email, scopes: mergeScopes(account.scopes, serviceScopes(provider, eligible)) };
+  }
+
   /** Creates or updates an account by its provider `sub`. A new account needs a refresh token (throws without one); an existing one keeps its stored token if none is given. */
-  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string }): Promise<AccountView> {
+  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string; meta?: ZohoMeta; chatEligible?: boolean }): Promise<AccountView> {
     const existing = this.row(input.sub);
     const provider: Provider = input.provider ?? "google";
-    const scopesOk = baseScopesOk(provider, input.scopes);
+    const scopesOk = !hasArea(this.env, "mail") || baseScopesOk(provider, input.scopes);
     // Without a new refresh token the stored one is unchanged, so a dead one stays dead.
     const status: Status = existing?.status === "reauth_needed" && !input.refreshToken ? "reauth_needed" : scopesOk ? "ok" : "needs_scopes";
     const scopes = input.scopes.join(" ");
     const { TOKEN_KEY } = await this.live();
     this.tokens.delete(input.sub);
     this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", input.sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", input.sub);
     if (existing) {
       const sealed = input.refreshToken ? await encryptToken(TOKEN_KEY, input.refreshToken, input.sub) : null;
       this.ctx.storage.sql.exec(
@@ -397,7 +584,7 @@ export class Hub extends DurableObject<Env> {
         ...[input.email, scopes, status, ...(sealed ? [sealed.ciphertext, sealed.iv, sealed.keyVersion] : []), input.sub],
       );
     } else {
-      if (!input.refreshToken) throw new Error(`${provider === "microsoft" ? "Microsoft" : "Google"} returned no refresh token`);
+      if (!input.refreshToken) throw new Error(`${PROVIDERS[provider].label} returned no refresh token`);
       const sealed = await encryptToken(TOKEN_KEY, input.refreshToken, input.sub);
       const first = this.rows().length === 0;
       this.ctx.storage.sql.exec(
@@ -407,6 +594,8 @@ export class Hub extends DurableObject<Env> {
       );
     }
     if (input.photoUrl) this.ctx.storage.sql.exec("UPDATE accounts SET photo_url = ? WHERE sub = ?", input.photoUrl, input.sub);
+    if (input.meta) this.ctx.storage.sql.exec("UPDATE accounts SET meta = ? WHERE sub = ?", JSON.stringify(input.meta), input.sub);
+    if (input.chatEligible !== undefined) this.ctx.storage.sql.exec("UPDATE accounts SET chat_eligible = ? WHERE sub = ?", input.chatEligible ? 1 : 0, input.sub);
     return this.view(this.row(input.sub)!);
   }
 
@@ -428,9 +617,10 @@ export class Hub extends DurableObject<Env> {
     return { account: this.view(this.row(sub)!) };
   }
 
-  setDefault(sub: string): void {
-    if (!this.row(sub)) throw new Error("No such account");
+  setDefault(sub: string): { ok: true } | { error: string } {
+    if (!this.row(sub)) return { error: "No such account" };
     this.ctx.storage.sql.exec("UPDATE accounts SET is_default = (sub = ?)", sub);
+    return { ok: true };
   }
 
   /** Turns a whole group or one tool on or off for an account. Throws for an unknown account, group or tool. Takes effect through gate(). */
@@ -449,37 +639,108 @@ export class Hub extends DurableObject<Env> {
     return this.view(this.row(sub)!);
   }
 
-  /** Deletes an account and its cached photo. `revoked` is whether Google accepted the token revocation; it is always false for Microsoft. If the default was removed, the first alias takes over. */
+  /** Deletes an account and its cached photo. `revoked` is whether Google or Zoho accepted the token revocation; it is always false for Microsoft. If the default was removed, the first alias takes over. */
   async removeAccount(sub: string): Promise<{ revoked: boolean }> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
     let revoked = false;
-    // Microsoft has no endpoint for an app to revoke one refresh token; the owner removes the app's access in their account.
-    if (r.provider !== "microsoft") {
-      try {
-        const env = await this.live();
-        revoked = await revokeToken(env, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
-      } catch {
-        revoked = false;
-      }
+    switch (r.provider) {
+      case "google":
+        try {
+          const env = await this.live();
+          revoked = await revokeToken(env, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
+        } catch {
+          revoked = false;
+        }
+        break;
+      case "microsoft":
+        // Microsoft has no endpoint for an app to revoke one refresh token; the owner removes the app's access in their account.
+        break;
+      case "zoho":
+        try {
+          const env = await this.live();
+          revoked = await revokeZohoToken(env, this.zohoMeta(r).dc, await decryptToken(env.TOKEN_KEY, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub));
+        } catch {
+          revoked = false;
+        }
+        break;
+      default:
+        unknownProvider(r.provider);
     }
     this.tokens.delete(sub);
     this.folders.delete(sub);
     this.ctx.storage.sql.exec("DELETE FROM accounts WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", sub);
     this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", sub);
     if (r.is_default) this.ctx.storage.sql.exec("UPDATE accounts SET is_default = 1 WHERE sub = (SELECT sub FROM accounts ORDER BY alias LIMIT 1)");
     return { revoked };
   }
 
-  /** Tool names mcp.ts registers: those at least one account allows. This only shapes what clients see; callTool checks gate() again on every call. */
+  /** Tools at least one account can use right now. Discovery is independent of this snapshot. */
   listEnabledTools(): string[] {
+    return this.enabledFor(this.listAccounts());
+  }
+
+  accountState() {
     const accounts = this.listAccounts();
-    return TOOLS.filter((t) => (t.noAccount ? accounts.length === 0 || accounts.some((a) => this.toolOn(a, t)) : accounts.some((a) => this.gate(a, t) === null))).map((t) => t.name);
+    return { accounts, enabled: this.enabledFor(accounts) };
+  }
+
+  private enabledFor(accounts: AccountView[]): string[] {
+    return TOOLS.filter(t => installedTool(this.env, t)).filter((t) => (t.noAccount ? accounts.length === 0 || accounts.some((a) => this.toolOn(a, t)) : accounts.some((a) => this.gate(a, t) === null))).map((t) => t.name);
   }
 
   private markReauth(sub: string) {
     this.ctx.storage.sql.exec("UPDATE accounts SET status = 'reauth_needed' WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", sub);
     this.tokens.delete(sub);
+  }
+
+  // After a refused call: takes the permission the provider says is missing off the account, so its area asks for that
+  // permission and the rest keeps working. Returns true when it did. `needs` are the scopes the call relied on.
+  // The token's own scope list decides, as Graph also answers 403 for one refused item. Without a list, only an
+  // answer that names the permission as the cause counts, and it does not say which one: `needs` starts with the tool's own
+  // scope, which other tools share, so it is taken off only when the call relied on nothing more.
+  // Throws ReauthRequired when the grant turns out to be dead.
+  private async dropRefusedScopes(r: Row, refusal: Refusal, needs: (string | null | undefined)[]): Promise<boolean> {
+    if (!refusal.scope && !(refusal.forbidden && r.provider === "microsoft")) return false;
+    const p = PROVIDERS[r.provider];
+    const wanted = needs.filter((n): n is string => !!n);
+    let carried: string[] = [];
+    try {
+      carried = normaliseScopes((await this.tokenCache(r, await this.live()).get()).scope);
+    } catch (e) {
+      if (e instanceof ReauthRequired) throw e;
+      // No token, so no list.
+    }
+    const cur = this.row(r.sub);
+    // A link that landed meanwhile may have brought the permission.
+    if (!cur || cur.scopes !== r.scopes) return false;
+    const held = cur.scopes.split(" ").filter(Boolean);
+    let refused: string[] = [];
+    if (carried.length) refused = wanted.filter((n) => !p.hasScope(carried, n));
+    else if (refusal.scope) {
+      const base = held.filter((s) => p.hasScope([s], wanted[0]));
+      const extra = wanted.filter((n) => !p.hasScope(base, n));
+      refused = extra.length ? extra : wanted.slice(0, 1);
+    }
+    const kept = held.filter((s) => !refused.some((n) => p.hasScope([s], n)));
+    if (kept.length === held.length) return false;
+    const status: Status = cur.status === "ok" && hasArea(this.env, "mail") && !baseScopesOk(r.provider, kept) ? "needs_scopes" : cur.status;
+    this.ctx.storage.sql.exec("UPDATE accounts SET scopes = ?, status = ? WHERE sub = ?", kept.join(" "), status, r.sub);
+    return true;
+  }
+
+  // What a failed call says about the account: the error when the grant is dead, now marked so, else whether a permission was taken off.
+  private async afterRefusal(r: Row, error: unknown, refusal: Refusal, needs: (string | null | undefined)[]): Promise<ReauthRequired | boolean> {
+    try {
+      if (error instanceof ReauthRequired) throw error;
+      return await this.dropRefusedScopes(r, refusal, needs);
+    } catch (e) {
+      if (!(e instanceof ReauthRequired)) throw e;
+      this.markReauth(r.sub);
+      return e;
+    }
   }
 
   private tokenCache(r: Row, env: Env): TokenCache {
@@ -500,30 +761,81 @@ export class Hub extends DurableObject<Env> {
           console.error("could not store a rotated refresh token", e instanceof Error ? e.message : e);
         }
       };
-      const issue =
-        r.provider === "microsoft"
-          ? async (refreshToken: string) => {
-              const client = await this.microsoftClient(env);
-              if (!client) throw new ToolError("The Microsoft app is not set up on this server");
-              const cur = this.row(r.sub);
-              const granted = normaliseScopes(cur?.scopes).filter((s) => !MS_SIGN_IN_SCOPES.includes(s.toLowerCase()) && s.toLowerCase() !== "profile");
-              return refreshMicrosoftToken(env, client, refreshToken, granted.length ? granted : MS_BASE_SCOPES);
-            }
-          : undefined;
-      cache = new TokenCache(env, stored, { issue, onRotate });
+      cache = new TokenCache(env, stored, { issue: this.issuer(r, env), onRotate });
       this.tokens.set(r.sub, cache);
     }
     return cache;
   }
 
-  private clientFor(r: Row, env: Env, retryOn401 = true): GmailClient {
-    return new GmailClient(env, this.tokenCache(r, env), retryOn401);
+  // How an access token is issued from the stored refresh token. Undefined means Google's token endpoint, TokenCache's default.
+  private issuer(r: Row, env: Env): ((refreshToken: string) => Promise<TokenResponse>) | undefined {
+    switch (r.provider) {
+      case "google":
+        return undefined;
+      case "microsoft":
+        return async (refreshToken: string) => {
+          const client = await this.microsoftClient(env);
+          if (!client) throw new ToolError("The Microsoft app is not set up on this server");
+          const cur = this.row(r.sub);
+          const granted = normaliseScopes(cur?.scopes).filter((s) => !MS_SIGN_IN_SCOPES.includes(s.toLowerCase()) && s.toLowerCase() !== "profile");
+          return refreshMicrosoftToken(env, client, refreshToken, granted.length ? granted : MS_BASE_SCOPES);
+        };
+      case "zoho": {
+        // The first token a new cache asks for may be the stored one. Any later ask is a real refresh: the cached token
+        // expired or was refused, and the stored one is the same token.
+        let fromStore = true;
+        return async (refreshToken: string) => {
+          const cur = this.row(r.sub);
+          if (!cur) throw new ToolError("Account was removed");
+          const meta = this.zohoMeta(cur);
+          if (fromStore) {
+            fromStore = false;
+            const kept = await this.storedAccessToken(env, r.sub);
+            if (kept) return kept;
+          }
+          const client = await this.zohoClient(env);
+          if (!client) throw new ToolError("The Zoho app is not set up on this server");
+          const issued = await refreshZohoToken(env, client, meta.dc, refreshToken);
+          await this.saveAccessToken(env, r.sub, issued);
+          return issued;
+        };
+      }
+      default:
+        return unknownProvider(r.provider);
+    }
   }
 
-  private graphFor(r: Row, env: Env, retryOn401 = true): GraphClient {
+  private clientFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): GmailClient {
+    return new GmailClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), retryOn401);
+  }
+
+  private graphFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): GraphClient {
     let folders = this.folders.get(r.sub);
     if (!folders) this.folders.set(r.sub, (folders = {}));
-    return new GraphClient(env, this.tokenCache(r, env), folders, retryOn401);
+    return new GraphClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), folders, retryOn401);
+  }
+
+  private zohoFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): ZohoClient {
+    return new ZohoClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), this.zohoMeta(r), retryOn401, r.sub);
+  }
+
+  // The API clients a handler gets for one account.
+  private apiClients(r: Row, env: Env, retryOn401: boolean, bytes?: ProviderBudget, refusal?: Refusal): Pick<ToolCtx, "gmail" | "google" | "graph" | "zoho" | "slides"> {
+    switch (r.provider) {
+      case "google":
+        return { gmail: this.clientFor(r, env, retryOn401, bytes, refusal), google: new GoogleApiClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), retryOn401), graph: undefined, slides: new GoogleSlidesClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env)) };
+      case "microsoft": {
+        // A Microsoft account gets a Gmail client that throws if a handler touches it.
+        const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
+        return { gmail: none, google: undefined, graph: this.graphFor(r, env, retryOn401, bytes, refusal) };
+      }
+      case "zoho": {
+        const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
+        return { gmail: none, graph: undefined, zoho: this.zohoFor(r, env, retryOn401, bytes, refusal) };
+      }
+      default:
+        return unknownProvider(r.provider);
+    }
   }
 
   private resolve(ref: string): Row | undefined {
@@ -537,50 +849,136 @@ export class Hub extends DurableObject<Env> {
     return matches.length === 1 ? matches[0] : undefined;
   }
 
-  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true): Promise<unknown> {
+  // `share` is the subrequests this account may use: the whole budget for one account, an equal part of it in a fan-out.
+  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env), bytes?: ProviderBudget): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
-    const reason = this.gate(this.view(r), def);
+    const view = this.view(r);
+    const reason = this.gate(view, def, args, baseUrl);
     if (reason) throw new ToolError(`Refused for ${r.alias}: ${reason}`);
+    if (r.provider === "zoho" && def.readOnly && AREA_BY_TOOL_NAME.get(def.name)?.id !== "mail") {
+      bytes ??= { remaining: PROVIDER_MAX_BYTES };
+    }
     const env = await this.live();
-    const ms = r.provider === "microsoft";
-    // A Microsoft account gets a Gmail client that throws if a handler touches it.
-    const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
+    const refusal: Refusal = { forbidden: false, scope: false };
+    const asked = args;
     const ctx: ToolCtx = {
-      gmail: ms ? none : this.clientFor(r, env, retryOn401),
-      graph: ms ? this.graphFor(r, env, retryOn401) : undefined,
+      ...this.apiClients(r, env, retryOn401, bytes, refusal),
       provider: r.provider,
       alias: r.alias,
       email: r.email,
       accounts: [],
       baseUrl,
+      callBudget: callBudget(share, retryOn401),
+      capabilities: Object.fromEntries((def.optionalMsScopes ?? []).map((scope) => [scope, PROVIDERS[r.provider].hasScope(view.scopes, scope)])),
+      chatRequest: r.provider === "google" && def.chat ? googleChatRequest(budgetedEnv(env, undefined, refusal), this.tokenCache(r, env)) : undefined,
     };
     try {
-      return await (ms ? def.outlook! : def.handler)(ctx, args);
-    } catch (e) {
-      if (e instanceof ReauthRequired) {
-        this.markReauth(r.sub);
-        throw new ToolError(`${r.alias}: ${e.message} (status reauth_needed)`);
+      // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
+      // (it may read the stored event to find out); the decision is made here. The read is skipped when Invites is on.
+      if (def.withAttendees && !view.groups.invite && (await def.withAttendees(ctx, args)))
+        throw new ToolError(`Refused for ${r.alias}: ${def.name} needs the ${GROUPS.invite.label} switch, which is off for this account`);
+      // Optional reads can be refused independently of the main operation. Never change shared fan-out input.
+      let note: string | undefined;
+      const input = args as Record<string, unknown>;
+      if (def.name === "create_task" && (r.provider === "microsoft" || r.provider === "zoho") && input.link_message_id &&
+          this.gate(view, TOOL_BY_NAME.get("get_thread")!) !== null) {
+        args = { ...input, link_message_id: undefined };
+        note = "The link was not added because reading mail is off for this account.";
       }
+      if (def.name === "search_contacts" && input.include_suggested) {
+        let scope: string | undefined;
+        switch (r.provider) {
+          case "google": scope = CONTACT_SCOPES.google.other; break;
+          case "microsoft": scope = CONTACT_SCOPES.microsoft.people; break;
+          case "zoho": break; // The saved contacts handler explains its search limits.
+          default: unknownProvider(r.provider);
+        }
+        if (scope && !PROVIDERS[r.provider].hasScope(view.scopes, scope)) {
+          args = { ...input, include_suggested: false };
+          note = `Suggested contacts were skipped: this account has not granted ${scope}. Add the account again with Contacts ticked`;
+        }
+      }
+      const result = await PROVIDERS[r.provider].handlerFor(def)!(ctx, args);
+      if (!note || !result || typeof result !== "object") return result;
+      return { ...result, note: ["note" in result && result.note, note].filter(Boolean).join(" ") };
+    } catch (e) {
+      const needs = [PROVIDERS[r.provider].scopeFor(def), def.additionalScope, ...(def.requiredScopes?.(r.provider, asked) ?? [])];
+      const outcome = await this.afterRefusal(r, e, refusal, needs);
+      if (outcome instanceof ReauthRequired) throw new ToolError(`${r.alias}: ${outcome.message} (status reauth_needed)`);
+      if (outcome) throw new ToolError(`${this.describe(e)} (needs_scopes). Allow this permission on the Postie accounts page.`);
       throw e;
     }
   }
 
   /** Entry point for every tool call from mcp.ts. Failures come back as { ok: false } with a message, not as exceptions. */
+  private async discover(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
+    const listing = TOOL_BY_NAME.get("list_accounts")!;
+    const visible = this.listAccounts().filter(a => this.toolOn(a, listing));
+    if (name === "postie_status") {
+      const input = statusInput.safeParse(args ?? {});
+      if (!input.success) return fail("Invalid status filter.");
+      const env = await this.live();
+      const [microsoft, zoho] = await Promise.all([this.microsoftState(), this.zohoState()]);
+      const current = this.listAccounts().filter(a => this.toolOn(a, listing));
+      const report = connectionReport(env, baseUrl, input.data, current, (a, def) => this.gate(a, def), {
+        google: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), microsoft: microsoft.configured, zoho: zoho.configured,
+      });
+      return { ok: true, text: JSON.stringify(report) };
+    }
+    const parsed = personInput.safeParse(args);
+    if (!parsed.success) return fail("Use a plain name and, optionally, an exact email, account alias, area and calendar window.");
+    const allowedTools = new Set(["search_contacts", "search", "list_events", "search_files"]);
+    const lookup = (tool: string, alias: string) => {
+      const def = TOOL_BY_NAME.get(tool);
+      const saved = visible.find(a => a.alias === alias);
+      const row = saved && this.row(saved.sub);
+      if (!allowedTools.has(tool) || !def?.readOnly || !row || !saved || row.alias !== alias ||
+          row.email !== saved.email || row.provider !== saved.provider) return;
+      const current = this.view(row);
+      if (this.toolOn(current, listing) && !this.gate(current, def)) return { row, def };
+    };
+    const used = new Map<string, () => boolean>();
+    const current = () => [...used.values()].every(valid => valid());
+    // All stages share one request and decoded-byte budget. Reserve a token refresh per account.
+    const budget: ProviderBudget = { remaining: PROVIDER_MAX_BYTES, calls: Math.max(0, subrequestBudget(this.env) - 7), allowed: current };
+    try {
+      const result = await findPerson(parsed.data, async (tool, input) => {
+        const alias = String(input.account);
+        const target = lookup(tool, alias);
+        if (!target || !current()) return fail("Unavailable");
+        const checked = target.def.input.safeParse(input);
+        if (!checked.success) return fail("Invalid search");
+        used.set(tool + ":" + alias, () => !!lookup(tool, alias));
+        const value = await this.runOn(target.row, target.def, checked.data, baseUrl, false, Math.min(10, budget.calls ?? 0), budget);
+        return { ok: true, text: JSON.stringify(value) };
+      }, (tool, alias) => !!lookup(tool, alias), visible.map(a => a.alias), (tool, alias) => {
+        const saved = visible.find(a => a.alias === alias);
+        const row = saved && this.row(saved.sub);
+        const def = TOOL_BY_NAME.get(tool);
+        if (!row || row.alias !== alias || !def || !this.toolOn(this.view(row), listing)) return;
+        return setupStep(this.env, baseUrl, AREA_BY_TOOL_NAME.get(tool)!.id, this.gate(this.view(row), def));
+      });
+      if (!current()) return fail("Access changed during this read. Check postie_status and retry.");
+      return { ok: true, text: JSON.stringify(result) };
+    } catch {
+      return fail("Could not complete this search. Use a calendar window of at most 31 days.");
+    }
+  }
+
   async callTool(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
+    if (name === "postie_status" || name === "find_person") return this.discover(name, args, baseUrl);
     const def = TOOL_BY_NAME.get(name);
-    if (!def) return fail(`Unknown tool: ${name}`);
+    if (!def || !installedTool(this.env, def)) return fail(`Unknown tool: ${name}`);
     const parsed = def.input.safeParse(args ?? {});
     if (!parsed.success) return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
     const input = parsed.data as { account?: string };
     try {
-      if (def.name === "check_new_mail") return await this.checkNewMail(def, parsed.data as unknown as NewMailInput);
+      if (def.name === "check_new_mail") return await this.checkNewMail(def, parsed.data as unknown as NewMailInput, baseUrl);
       if (def.noAccount) {
         const accounts = this.listAccounts();
         const enabled = accounts.filter((a) => this.toolOn(a, def));
-        if (accounts.length > 0 && !enabled.length) return fail(`${name} is switched off`);
-        const summaries: AccountSummary[] = name === "list_accounts"
-          ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status }))
-          : [];
+        if (accounts.length > 0 && !enabled.length) return fail(`${name} is switched off for every account. Check the Postie accounts page at ${baseUrl}/. Changes apply on the next call without reconnecting.`);
+        const summaries: AccountSummary[] = name === "list_accounts" ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status })) : [];
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
         return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: summaries, baseUrl }, input)) };
       }
@@ -590,40 +988,56 @@ export class Hub extends DurableObject<Env> {
       }
       const r = this.resolve(input.account ?? "");
       if (!r) return fail(`No account matches "${input.account}" uniquely. Call list_accounts and use an alias.`);
-      return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl)) };
+      return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl, !def.chat)) };
     } catch (e) {
       return fail(this.describe(e));
     }
   }
 
   private describe(e: unknown): string {
+    if (e instanceof DOMException && e.name === "TimeoutError") return "Provider timed out. Check the outcome of any change before retrying.";
     if (e instanceof ToolError || e instanceof MimeError) return e.message;
     if (e instanceof GmailError) return `Gmail API error ${e.status}: ${e.message}`;
+    if (e instanceof GoogleApiError) return `Google API error ${e.status}: ${e.message}`;
     if (e instanceof GraphError) return `Microsoft Graph error ${e.status}: ${e.message}`;
     if (e instanceof MicrosoftAuthError) return e.message;
+    // ZohoError text already reads "Zoho Mail <status>: ...".
+    if (e instanceof ZohoError || e instanceof ZohoAuthError) return e.message;
     console.error("tool failure", e instanceof Error ? e.message : e);
     return "Unexpected error";
   }
 
   // The account's own picture, fetched once and kept: a week when there is one, a day when there is none.
   async accountPhoto(sub: string): Promise<{ type: string; bytes: ArrayBuffer } | null> {
+    if (this.env.DEMO_MODE === "1") return null;
     const r = this.row(sub);
     if (!r) return null;
     const cached = this.ctx.storage.sql.exec<{ type: string; data: ArrayBuffer | null; fetched_at: number }>("SELECT type, data, fetched_at FROM photos WHERE sub = ?", sub).toArray()[0];
     if (cached && Date.now() - cached.fetched_at < (cached.data ? 7 : 1) * 86_400_000) return cached.data ? { type: cached.type, bytes: cached.data } : null;
     let photo: { type: string; bytes: ArrayBuffer } | null = null;
     try {
-      if (r.provider === "microsoft") {
-        const g = this.graphFor(r, await this.live(), false);
-        // Personal accounts may not offer sized photos, so fall back to the stored one.
-        photo = await g
-          .request<{ type: string; bytes: ArrayBuffer }>("GET", "photos/96x96/$value", { binary: true })
-          .catch((e) => (e instanceof GraphError && e.status !== 401 ? g.request<{ type: string; bytes: ArrayBuffer }>("GET", "photo/$value", { binary: true }) : Promise.reject(e)));
-      } else if (r.photo_url) {
-        // Google picture URLs end in a size suffix; swap it for 96 pixels square.
-        const res = await fetch(r.photo_url.replace(/=s\d+(-c)?$/, "") + "=s96-c");
-        if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
-        else await res.body?.cancel();
+      switch (r.provider) {
+        case "microsoft": {
+          const g = this.graphFor(r, await this.live(), false);
+          // Personal accounts may not offer sized photos, so fall back to the stored one.
+          photo = await g
+            .request<{ type: string; bytes: ArrayBuffer }>("GET", "photos/96x96/$value", { binary: true })
+            .catch((e) => (e instanceof GraphError && e.status !== 401 ? g.request<{ type: string; bytes: ArrayBuffer }>("GET", "photo/$value", { binary: true }) : Promise.reject(e)));
+          break;
+        }
+        case "google":
+          if (r.photo_url) {
+            // Google picture URLs end in a size suffix; swap it for 96 pixels square.
+            const res = await providerFetch(this.env, r.photo_url.replace(/=s\d+(-c)?$/, "") + "=s96-c", { redirect: "manual" });
+            if (res.ok) photo = { type: res.headers.get("content-type") ?? "", bytes: await res.arrayBuffer() };
+            else await res.body?.cancel();
+          }
+          break;
+        case "zoho":
+          // No picture is fetched for Zoho accounts.
+          break;
+        default:
+          unknownProvider(r.provider);
       }
     } catch (e) {
       if (e instanceof ReauthRequired) return null;
@@ -650,26 +1064,41 @@ export class Hub extends DurableObject<Env> {
 
   private async runCheck(sub: string): Promise<CheckResult> {
     const r = this.row(sub)!;
+    const refusal: Refusal = { forbidden: false, scope: false };
     try {
-      if (r.provider === "microsoft") await this.graphFor(r, await this.live()).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
-      else await this.clientFor(r, await this.live()).request("GET", "profile");
-    } catch (e) {
-      if (e instanceof ReauthRequired) {
-        this.markReauth(sub);
-        return { status: "reauth_needed" };
+      const env = await this.live();
+      switch (r.provider) {
+        case "microsoft":
+          await this.graphFor(r, env, true, undefined, refusal).request("GET", "mailFolders/inbox", { query: { $select: "id" } });
+          break;
+        case "google":
+          await this.clientFor(r, env, true, undefined, refusal).request("GET", "profile");
+          break;
+        case "zoho":
+          await this.zohoFor(r, env, true, undefined, refusal).request("mail", "GET", "/accounts");
+          break;
+        default:
+          unknownProvider(r.provider);
       }
+    } catch (e) {
+      const need = r.provider === "zoho" ? ZOHO_SCOPES.accounts : PROVIDERS[r.provider].scopeFor(TOOL_BY_NAME.get("search")!);
+      const outcome = await this.afterRefusal(r, e, refusal, [need]);
+      if (outcome instanceof ReauthRequired) return { status: "reauth_needed" };
+      if (outcome) return { status: this.row(sub)?.status ?? r.status };
       const error =
         e instanceof GmailError ? `Gmail answered ${e.status}`
         : e instanceof GraphError && e.status === 404 ? "This Microsoft account has no mailbox"
         : e instanceof GraphError ? `Microsoft Graph answered ${e.status}`
+        : e instanceof ZohoError ? `Zoho Mail answered ${e.status}`
+        : e instanceof ZohoAuthError ? e.message
         : e instanceof ToolError ? e.message
-        : r.provider === "microsoft" ? "Could not reach Microsoft" : "Could not reach Google";
+        : `Could not reach ${PROVIDERS[r.provider].label}`;
       return { status: this.row(sub)?.status ?? r.status, error };
     }
     // The request worked, so a reauth_needed account is usable again; its status is recomputed from the granted scopes.
     const cur = this.row(sub) ?? r;
     if (cur.status === "reauth_needed") {
-      const status: Status = baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
+      const status: Status = !hasArea(this.env, "mail") || baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
       this.ctx.storage.sql.exec("UPDATE accounts SET status = ? WHERE sub = ?", status, sub);
       return { status };
     }
@@ -682,35 +1111,87 @@ export class Hub extends DurableObject<Env> {
     const errors: { account: string; error: string }[] = [];
     const eligible: Row[] = [];
     for (const r of this.rows()) {
-      const reason = this.gate(this.view(r), def);
+      const reason = this.gate(this.view(r), def, input, baseUrl);
       if (reason) errors.push({ account: r.alias, error: reason });
       else if (eligible.length < MAX_FAN_OUT) eligible.push(r);
       else errors.push({ account: r.alias, error: `skipped: fan-out is capped at ${MAX_FAN_OUT} accounts` });
     }
+    if (!eligible.length) throw new ToolError(this.noEligibleAccount(def, errors, baseUrl));
     let args = input;
     let limit: number | undefined;
+    let fitNote: string | undefined;
     const asked = (input as { max_results?: number }).max_results;
+    // Reserve a refresh and the provider requests needed for one cold read.
+    const shares = new Map<string, number>();
+    let available = subrequestBudget(this.env);
+    if (def.name === "list_folder" && !(input as { folder_id?: string }).folder_id && eligible.some((r) => r.provider === "zoho")) {
+      // Drive and OneDrive read one page. Divide the rest among roots that can finish WorkDrive discovery.
+      const roots = eligible.filter((r) => r.provider === "zoho");
+      for (const row of eligible) {
+        if (row.provider === "zoho") continue;
+        shares.set(row.sub, 2);
+        available -= 2;
+      }
+      const fit = Math.floor(available / (1 + WORKDRIVE_ROOT_READS));
+      for (const row of roots.slice(fit)) {
+        eligible.splice(eligible.indexOf(row), 1);
+        errors.push({ account: row.alias, error: "Skipped to stay within the request budget. List this account by name." });
+      }
+    }
+    if (def.name === "search" && eligible.some((r) => r.provider === "microsoft")) {
+      const search = input as { query: string; include_spam_trash: boolean };
+      let extra = false;
+      try { extra = extraSearchFolders(search.query, search.include_spam_trash); }
+      catch (e) { if (!(e instanceof ToolError)) throw e; } // Let the handler report an invalid Outlook query per account.
+      if (extra) {
+        const outlook = eligible.filter((r) => r.provider === "microsoft");
+        const reserve = 3 * (eligible.length - outlook.length);
+        for (const row of outlook) {
+          if (available - reserve >= 5) {
+            shares.set(row.sub, 5);
+            available -= 5;
+          } else {
+            eligible.splice(eligible.indexOf(row), 1);
+            errors.push({ account: row.alias, error: "Skipped to stay within the request budget. Search this account by name." });
+          }
+        }
+      }
+    }
     if (def.budgeted && typeof asked === "number" && eligible.length > 0) {
-      // Per account: 1 list call, 1 call per thread, and up to 1 token refresh.
-      const cap = Math.max(1, Math.floor(subrequestBudget(this.env) / eligible.length) - 2);
+      // Search reserves one token and one list request, then one request per batch of Gmail summaries.
+      const batchSize = def.name === "search" ? gmailSearchBatchSize(this.env) : 1;
+      const cap = eligible.some((r) => r.provider === "google")
+        ? Math.max(1, Math.floor(available / (eligible.length - shares.size)) - 2) * batchSize : asked;
       if (cap < asked) {
         limit = cap;
         args = { ...(input as object), max_results: cap };
       }
     }
-    // A 401 retry costs another subrequest, so it is off for budgeted tools.
-    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, !def.budgeted)));
+    // A 401 retry costs subrequests the account's share does not cover, so fan-out never retries.
+    const share = Math.floor(available / Math.max(1, eligible.length - shares.size));
+    if (def.fitBudget && eligible.length > 0) {
+      const fit = def.fitBudget(args, share);
+      args = fit.args;
+      fitNote = fit.note;
+    }
+    const bytes = { remaining: PROVIDER_MAX_BYTES };
+    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, shares.get(r.sub) ?? share, bytes)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });
     });
-    if (limit === undefined) return { results, errors };
+    if (limit === undefined) return fitNote ? { results, errors, note: fitNote } : { results, errors };
     return {
       results,
       errors,
       limited_to: limit,
       note: `Results are limited to ${limit} per account to stay within request limits. Search one account by name for more.`,
     };
+  }
+
+  private noEligibleAccount(def: ToolDef, errors: { account: string; error: string }[], baseUrl: string): string {
+    if (!errors.length) return `No accounts are linked. Add an account at ${baseUrl}/.`;
+    return `No account can run ${def.name}. ${errors.map(e => `${e.account}: ${e.error}`).join("\n")}`;
   }
 
   // --- MCP Events (see events.ts) ---
@@ -729,17 +1210,26 @@ export class Hub extends DurableObject<Env> {
     return ok;
   }
 
+  // A saved selector must never silently start following a different mailbox.
+  private mailBinding(args: EventArgs): string | null {
+    if (args.account.toLowerCase() === "all") return null;
+    const row = this.resolve(args.account);
+    if (!row) throw new EventError(ERR.NotFound, "Mail account no longer available");
+    return canonical([row.provider, row.sub]);
+  }
+
   // Brings a cursor up to date with the account list and the replay limits. Costs no provider calls.
   // Accounts that still exist but are left out for now keep their position, so their mail is
   // caught up when they come back.
-  private normaliseCursor(name: EventName, rows: Row[], cursor: Cursor | null, maxAgeMs?: number): { cursor: Cursor; truncated: boolean } {
+  private normaliseCursor(name: EventName, account: string, rows: Row[], cursor: Cursor | null, maxAgeMs?: number): { cursor: Cursor; truncated: boolean } {
     const now = Date.now();
     const out: Cursor = { v: 1, n: name, a: {} };
     let truncated = false;
     const floor = typeof maxAgeMs === "number" && maxAgeMs >= 0 ? now - maxAgeMs : -Infinity;
     const eligible = new Set(rows.map((r) => r.sub));
-    for (const r of this.rows()) {
+    for (const r of account.toLowerCase() === "all" ? this.rows() : rows) {
       const p = cursor?.a[r.sub];
+      const turn = { ...(p?.c !== undefined ? { c: p.c } : {}), ...(p?.m ? { m: p.m } : {}) };
       if (!eligible.has(r.sub)) {
         out.a[r.sub] = p ?? { w: now, s: [], f: now - 2000 };
         continue;
@@ -748,9 +1238,9 @@ export class Hub extends DurableObject<Env> {
       if (!p) out.a[r.sub] = { w: now, s: [], f: now - 2000 };
       else if (p.w < now - MAX_REPLAY_MS - REPLAY_GRACE_MS || p.w < floor) {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
-        out.a[r.sub] = { w, s: [], f: w };
+        out.a[r.sub] = { w, s: [], f: w, ...turn };
         truncated = true;
-      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}) };
+      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}), ...turn };
     }
     return { cursor: out, truncated };
   }
@@ -759,7 +1249,7 @@ export class Hub extends DurableObject<Env> {
   // `gap` means mail was skipped: more sat in the Gmail window than could be listed, or a Microsoft tie of
   // one received time was bigger than a listing. Otherwise a Microsoft backlog is worked through over several
   // looks, and `more` says there is still some. `start` is a new start point `f` for the account.
-  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: number }> {
+  private async newMailFor(r: Row, name: EventName, pos: AccountPos, cap: number, pages: number, budget: Budget, bytes: ProviderBudget, refusal: Refusal): Promise<{ items: Item[]; more: boolean; gap: boolean; start?: number }> {
     const env = await this.live();
     // Mail from before the start (`f`) is never reported, so the window does not reach back past it.
     const since = Math.max(pos.w - OVERLAP_MS, pos.f ?? 0);
@@ -769,100 +1259,120 @@ export class Hub extends DurableObject<Env> {
     let gap = false;
     let start: number | undefined;
     budget.left -= 1; // token refresh, when one is needed
-    if (r.provider === "microsoft") {
-      const g = this.graphFor(r, env);
-      const folder = name === "email.sent" ? "sentitems" : "inbox";
-      // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
-      // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
-      type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
-      const listed: GMsg[] = [];
-      let complete = false;
-      for (let page = 0; page < pages; page++) {
-        budget.left -= 1;
-        const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
-          query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
-        });
-        const value = list.value ?? [];
-        listed.push(...value);
-        if (value.length < 100) {
-          complete = true;
-          break;
+    switch (r.provider) {
+      case "microsoft": {
+        const g = this.graphFor(r, env, false, bytes, refusal);
+        const folder = name === "email.sent" ? "sentitems" : "inbox";
+        // Oldest first, so a long backlog is worked through in order. Pages go on past mail already
+        // seen until there is new mail to take, so a burst of seen mail cannot hold the position still.
+        type GMsg = { id: string; conversationId?: string; subject?: string; from?: Address; toRecipients?: Address[]; receivedDateTime?: string };
+        const listed: GMsg[] = [];
+        let complete = false;
+        for (let page = 0; page < pages; page++) {
+          budget.left -= 1;
+          const list = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+            query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,conversationId,subject,from,toRecipients,receivedDateTime", $top: 100, $skip: page * 100 },
+          });
+          const value = list.value ?? [];
+          listed.push(...value);
+          if (value.length < 100) {
+            complete = true;
+            break;
+          }
+          if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
+          if (page === pages - 1) more = true;
         }
-        if (listed.filter((m) => !seen.has(m.id)).length > cap) break;
-        if (page === pages - 1) more = true;
-      }
-      const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
-      const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
-      // A full listing of mail already seen leaves nothing to take, and the next look would list the same
-      // mail again, so move the start to its last mail, which is how a burst of more than a listing is
-      // passed. If the whole listing shares one time, moving to that time would list it again, so the start
-      // goes just past it and the rest of that tie is skipped, which is reported as a gap. Moving the start
-      // gives up the overlap guard for the mail before it: one indexed late with a time in there is not seen.
-      const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
-      if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
-        const tie = timeOf(listed[0]) === last;
-        start = tie ? last + 1 : last;
-        if (tie) {
-          // The listing may be the whole tie. One row past its end says so; with no budget to look, assume mail was skipped.
-          if (budget.left > 0) {
-            budget.left -= 1;
-            const probe = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
-              query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,receivedDateTime", $top: 1, $skip: listed.length },
-            });
-            const past = probe.value?.[0];
-            more = !!past;
-            gap = !!past && timeOf(past) === last;
-          } else gap = true;
+        const addr = (a?: Address) => (a?.emailAddress?.name ? `${a.emailAddress.name} <${a.emailAddress.address ?? ""}>` : a?.emailAddress?.address ?? "");
+        const timeOf = (m: GMsg) => Date.parse(m.receivedDateTime ?? "");
+        // A full listing of mail already seen leaves nothing to take, and the next look would list the same
+        // mail again, so move the start to its last mail, which is how a burst of more than a listing is
+        // passed. If the whole listing shares one time, moving to that time would list it again, so the start
+        // goes just past it and the rest of that tie is skipped, which is reported as a gap. Moving the start
+        // gives up the overlap guard for the mail before it: one indexed late with a time in there is not seen.
+        const last = listed.length ? timeOf(listed[listed.length - 1]) : NaN;
+        if (!complete && Number.isFinite(last) && listed.every((m) => seen.has(m.id))) {
+          const tie = timeOf(listed[0]) === last;
+          start = tie ? last + 1 : last;
+          if (tie) {
+            // The listing may be the whole tie. One row past its end says so; with no budget to look, assume mail was skipped.
+            if (budget.left > 0) {
+              budget.left -= 1;
+              const probe = await g.request<{ value?: GMsg[] }>("GET", `mailFolders/${folder}/messages`, {
+                query: { $filter: `receivedDateTime ge ${new Date(since).toISOString()}`, $orderby: "receivedDateTime asc", $select: "id,receivedDateTime", $top: 1, $skip: listed.length },
+              });
+              const past = probe.value?.[0];
+              more = !!past;
+              gap = !!past && timeOf(past) === last;
+            } else gap = true;
+          }
         }
-      }
-      let fresh = 0;
-      for (const m of listed) {
-        const t = timeOf(m);
-        if (!Number.isFinite(t)) continue;
-        // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
-        if (!seen.has(m.id) && ++fresh > cap) {
-          more = true;
-          continue;
+        let fresh = 0;
+        for (const m of listed) {
+          const t = timeOf(m);
+          if (!Number.isFinite(t)) continue;
+          // Past the cap, unseen mail waits for the next look; seen ids are still carried over.
+          if (!seen.has(m.id) && ++fresh > cap) {
+            more = true;
+            continue;
+          }
+          items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
         }
-        items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.conversationId ?? "", from: addr(m.from), to: (m.toRecipients ?? []).map(addr).join(", "), subject: m.subject ?? "", date: new Date(t).toISOString() });
+        // A listing cut short can leave out seen mail: a late mail listed ahead of it pushes it past the end,
+        // and it would come back as new. Keep the latest ids from before, sorted last so the next look keeps them too.
+        if (!complete) {
+          const listedIds = new Set(listed.map((m) => m.id));
+          for (const id of pos.s.slice(-MAX_CARRIED)) if (!listedIds.has(id)) items.push({ id, t: Number.MAX_SAFE_INTEGER, account: "", accountEmail: "", messageId: id, threadId: "", from: "", to: "", subject: "", date: "" });
+        }
+        break;
       }
-      // A listing cut short can leave out seen mail: a late mail listed ahead of it pushes it past the end,
-      // and it would come back as new. Keep the latest ids from before, sorted last so the next look keeps them too.
-      if (!complete) {
-        const listedIds = new Set(listed.map((m) => m.id));
-        for (const id of pos.s.slice(-MAX_CARRIED)) if (!listedIds.has(id)) items.push({ id, t: Number.MAX_SAFE_INTEGER, account: "", accountEmail: "", messageId: id, threadId: "", from: "", to: "", subject: "", date: "" });
+      case "google": {
+        const gm = this.clientFor(r, env, false, bytes, refusal);
+        const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
+        // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
+        // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
+        // skipped, and the result says so (truncated).
+        const ids: { id: string; threadId: string }[] = [];
+        let pageToken: string | undefined;
+        for (let page = 0; page < pages; page++) {
+          budget.left -= 1;
+          const list = await gm.request<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>("GET", "messages", { query: { q, maxResults: 100, pageToken } });
+          ids.push(...(list.messages ?? []));
+          pageToken = list.nextPageToken;
+          if (!pageToken) break;
+        }
+        if (pageToken) gap = true;
+        const fresh = ids.filter((m) => !seen.has(m.id));
+        const take = fresh.slice(-cap);
+        more = fresh.length > take.length;
+        budget.left -= take.length;
+        const got = await Promise.all(
+          take.map((m) => gm.request<{ id: string; threadId: string; internalDate?: string; payload?: { headers?: { name: string; value: string }[] } }>("GET", `messages/${encodeURIComponent(m.id)}`, { query: { format: "metadata", metadataHeaders: ["From", "To", "Subject"] } })),
+        );
+        for (const m of got) {
+          const h = (n: string) => m.payload?.headers?.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value ?? "";
+          const t = Number(m.internalDate);
+          if (!Number.isFinite(t)) continue;
+          items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.threadId, from: h("From"), to: h("To"), subject: h("Subject"), date: new Date(t).toISOString() });
+        }
+        // Ids already seen are still in the window, so carry them over.
+        for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+        break;
       }
-    } else {
-      const gm = this.clientFor(r, env);
-      const q = `${name === "email.sent" ? "in:sent" : "in:inbox"} after:${Math.floor(since / 1000)}`;
-      // Gmail lists newest first, so read the window's pages (4, or 1 when the share of the budget is
-      // small) to find the oldest unseen mail. Past that, 400 messages at 4 pages, the oldest are
-      // skipped, and the result says so (truncated).
-      const ids: { id: string; threadId: string }[] = [];
-      let pageToken: string | undefined;
-      for (let page = 0; page < pages; page++) {
-        budget.left -= 1;
-        const list = await gm.request<{ messages?: { id: string; threadId: string }[]; nextPageToken?: string }>("GET", "messages", { query: { q, maxResults: 100, pageToken } });
-        ids.push(...(list.messages ?? []));
-        pageToken = list.nextPageToken;
-        if (!pageToken) break;
+      case "zoho": {
+        // As Gmail: listed newest first, so the window's pages are read to find the oldest unseen mail. Mail past
+        // the pages read is skipped and reported as a gap. Seen ids are Zoho's own message ids, which do not change
+        // when a message moves folder.
+        const got = await recentMail(this.zohoFor(r, env, false, bytes, refusal), name === "email.sent" ? "sent" : "received", since, pages, () => { budget.left--; });
+        if (!got.complete) gap = true;
+        const fresh = got.items.filter((m) => !seen.has(m.id) && Number.isFinite(m.t) && m.t > 0);
+        const take = fresh.slice(-cap);
+        more = fresh.length > take.length;
+        for (const m of take) items.push({ id: m.id, t: m.t, account: r.alias, accountEmail: r.email, messageId: m.messageId, threadId: m.threadId, from: m.from, to: m.to, subject: m.subject, date: new Date(m.t).toISOString() });
+        for (const m of got.items) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+        break;
       }
-      if (pageToken) gap = true;
-      const fresh = ids.filter((m) => !seen.has(m.id));
-      const take = fresh.slice(-cap);
-      more = fresh.length > take.length;
-      budget.left -= take.length;
-      const got = await Promise.all(
-        take.map((m) => gm.request<{ id: string; threadId: string; internalDate?: string; payload?: { headers?: { name: string; value: string }[] } }>("GET", `messages/${encodeURIComponent(m.id)}`, { query: { format: "metadata", metadataHeaders: ["From", "To", "Subject"] } })),
-      );
-      for (const m of got) {
-        const h = (n: string) => m.payload?.headers?.find((x) => x.name.toLowerCase() === n.toLowerCase())?.value ?? "";
-        const t = Number(m.internalDate);
-        if (!Number.isFinite(t)) continue;
-        items.push({ id: m.id, t, account: r.alias, accountEmail: r.email, messageId: m.id, threadId: m.threadId, from: h("From"), to: h("To"), subject: h("Subject"), date: new Date(t).toISOString() });
-      }
-      // Ids already seen are still in the window, so carry them over.
-      for (const m of ids) if (seen.has(m.id)) items.push({ id: m.id, t: pos.w, account: "", accountEmail: "", messageId: m.id, threadId: "", from: "", to: "", subject: "", date: "" });
+      default:
+        unknownProvider(r.provider);
     }
     items.sort((a, b) => a.t - b.t);
     return { items, more, gap, start };
@@ -870,14 +1380,38 @@ export class Hub extends DurableObject<Env> {
 
   // One look for new mail across the covered accounts. Returns events oldest first and the cursor to continue from.
   // `hasMore` means more mail is waiting than maxEvents or the per-account cap allowed; `gap` means too much mail sat in the window to list it all.
+  // When the budget cannot cover every account, each look takes the next ones in turn. A pass is one turn for each of them, and
+  // its number is kept per account in the cursor. `hasMore` then also covers the rest of the pass, and is false at its end, so a client waits as usual.
   private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def?: ToolDef) {
-    const rows = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
+    const covered = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
     const next: Cursor = { v: 1, n: name, a: { ...start.a } };
     const failed: { account: string; reason: unknown }[] = [];
+    const rotating = covered.length > 0 && !eventShare(budget.left, covered.length);
+    let pass = 0;
+    let rows = covered;
+    if (rotating) {
+      const turn = (r: Row) => start.a[r.sub].c ?? 0;
+      pass = Math.max(...covered.map(turn));
+      let due = covered.filter((r) => turn(r) < pass);
+      if (!due.length) {
+        pass++;
+        due = covered;
+      }
+      rows = [...due].sort((a, b) => turn(a) - turn(b)).slice(0, Math.max(0, Math.floor(budget.left / MIN_EVENT_SHARE)));
+    }
     const fit = eventShare(budget.left, rows.length);
-    if (rows.length && !fit) return { events: [] as MailEvent[], cursor: next, hasMore: true, gap: false, failed };
+    if (covered.length && !(rows.length && fit)) return { events: [] as MailEvent[], eventOwners: [] as string[], cursor: next, hasMore: true, gap: false, failed };
     const { cap, pages } = fit ?? { cap: 0, pages: 0 };
-    const settled = await Promise.allSettled(rows.map((r) => this.newMailFor(r, name, start.a[r.sub], cap, pages, budget)));
+    const bytes = { remaining: PROVIDER_MAX_BYTES };
+    const settled = await Promise.allSettled(rows.map(async (r) => {
+      const refusal: Refusal = { forbidden: false, scope: false };
+      try {
+        return await this.newMailFor(r, name, start.a[r.sub], cap, pages, budget, bytes, refusal);
+      } catch (e) {
+        if (!(e instanceof ReauthRequired)) await this.dropRefusedScopes(r, refusal, [PROVIDERS[r.provider].scopeFor(def ?? TOOL_BY_NAME.get("search")!)]);
+        throw e;
+      }
+    }));
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
     let gap = false;
@@ -906,69 +1440,112 @@ export class Hub extends DurableObject<Env> {
     fresh.sort((a, b) => a.item.t - b.item.t);
     const taken = fresh.slice(0, maxEvents);
     if (taken.length < fresh.length) hasMore = true;
+    const waiting = new Set(fresh.slice(maxEvents).map(({ r }) => r.sub));
+    settled.forEach((s, i) => {
+      const { c: _c, m: _m, ...pos } = next.a[rows[i].sub];
+      const more = (s.status === "fulfilled" && s.value.more) || waiting.has(rows[i].sub);
+      next.a[rows[i].sub] = rotating ? { ...pos, c: pass, ...(more ? { m: 1 as const } : {}) } : pos;
+    });
+    if (rotating) hasMore = covered.some((r) => next.a[r.sub].c !== pass || next.a[r.sub].m);
     const events: MailEvent[] = [];
+    const eventOwners: string[] = [];
     for (const { r, item } of taken) {
       const p = next.a[r.sub];
       // The position moves past every message taken, matched by the filters or not, so a filter does not bring the same mail back.
       p.w = Math.max(p.w, item.t);
       p.s.push(item.id);
       const { t, id, ...data } = item;
-      if (matches(args, data)) events.push({ eventId: `${r.email}/${id}`, name, timestamp: data.date, data });
+      if (matches(args, data)) {
+        events.push({ eventId: `${r.email}/${id}`, name, timestamp: data.date, data });
+        eventOwners.push(r.sub);
+      }
     }
     // Keep only ids still inside the overlap window of the new position.
     for (const r of rows) {
+      if (failed.some((f) => f.account === r.alias)) continue;
       const p = next.a[r.sub];
-      const accountTimes = times.get(r.sub);
-      p.s = [...new Set(p.s)].filter((id) => (accountTimes?.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
+      p.s = [...new Set(p.s)].filter((id) => (times.get(r.sub)?.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
     }
-    return { events, cursor: next, hasMore, gap, failed };
+    return { events, eventOwners, cursor: next, hasMore, gap, failed };
   }
 
   /** Handles events/poll. With no cursor it returns only a starting cursor and no events; later calls return what arrived since. */
   async pollEvents(params: Record<string, unknown>): Promise<RpcOut> {
     try {
+      if (params.name === "calendar.changed") return await this.pollCalendarEvents(params);
       const name = parseName(params.name);
       const args = parseArgs(params.arguments);
       const rows = this.eventAccounts(args);
-      const { cursor, truncated } = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+      const { cursor, truncated } = this.normaliseCursor(name, args.account, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
       const base = { resultType: "complete", nextPollMs: POLL_MS };
       if (params.cursor === null || params.cursor === undefined) return { result: { ...base, truncated, events: [], cursor: encodeCursor(cursor), hasMore: false } };
       const maxEvents = Math.max(1, Math.min(50, typeof params.maxEvents === "number" ? Math.floor(params.maxEvents) : 25));
       const got = await this.collectEvents(name, args, cursor, maxEvents, { left: subrequestBudget(this.env) - 2 });
-      return { result: { ...base, truncated: truncated || got.gap, events: got.events, cursor: encodeCursor(got.cursor), hasMore: got.hasMore } };
+      const errors = got.failed.map((f) => ({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) }));
+      return { result: { ...base, truncated: truncated || got.gap, events: got.events, cursor: encodeCursor(got.cursor), hasMore: got.hasMore, ...(errors.length ? { errors } : {}) } };
     } catch (e) {
       return rpcError(e);
     }
   }
 
+  private async pollCalendarEvents(params: Record<string, unknown>, bytes?: ProviderBudget): Promise<RpcOut> {
+    if (Object.keys(params).some(key => !["name", "arguments", "cursor", "maxEvents"].includes(key)) ||
+        (params.maxEvents !== undefined && (!Number.isSafeInteger(params.maxEvents) || Number(params.maxEvents) < 1))) throw new EventError(ERR.InvalidParams, "Invalid calendar poll parameters");
+    const args = calendarPollArgs(params.arguments);
+    const row = this.resolve(args.account);
+    if (!row) throw new EventError(ERR.InvalidParams, "No unique calendar account found. Use an alias.");
+    const def = TOOL_BY_NAME.get("list_events")!;
+    const input = def.input.safeParse({ ...args, max_results: 250 });
+    if (!input.success) throw new EventError(ERR.InvalidParams, "Invalid calendar poll arguments");
+    const allowed = (current: Row | undefined) => current && this.resolve(args.account)?.sub === row.sub && current.provider === row.provider && current.sub === row.sub && current.status !== "reauth_needed" && this.gate(this.view(current), def, input.data) === null;
+    if (!allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
+    const binding = await calendarBinding(row.provider, row.sub, args);
+    const prior = await decodeCalendarCursor(params.cursor, binding);
+    let result: unknown;
+    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), bytes ?? { remaining: PROVIDER_MAX_BYTES, allowed: () => !!allowed(this.row(row.sub)) }); }
+    catch (error) {
+      if (error instanceof ReauthRequired || !allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
+      throw new EventError(ERR.ResourceExhausted, "Calendar snapshot could not be completed. Keep the previous cursor and retry, or start with a smaller window.");
+    }
+    if (!allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
+    const snapshot = await calendarSnapshot(result);
+    const changed = prior !== null && prior.s !== snapshot;
+    const sequence = (prior?.q ?? 0) + (changed ? 1 : 0);
+    if (!Number.isSafeInteger(sequence)) throw new EventError(ERR.InvalidParams, "Calendar cursor sequence exhausted");
+    const cursor = await encodeCalendarCursor(binding, snapshot, sequence);
+    const eventId = changed ? `cal_${await digest([binding, prior!.s, snapshot, sequence])}` : "";
+    return { result: { resultType: "complete", nextPollMs: POLL_MS, truncated: false, events: changed ? [{ eventId, name: "calendar.changed", timestamp: new Date().toISOString(), data: { message: "Calendar changed; read it again with list_events." } }] : [], cursor, hasMore: false } };
+  }
+
   // check_new_mail: the event poll as an ordinary tool, for clients that are not sent events.
   // It runs here and not in a handler per account because one cursor and one request budget cover
-  // every account, and the Gmail and Graph code is the poll's (newMailFor). The row's two handlers
-  // are never called; the `outlook` one is there so the gate lets Microsoft accounts through.
-  private async checkNewMail(def: ToolDef, a: NewMailInput): Promise<CallResult> {
+  // every account, and the Gmail, Graph and Zoho code is the poll's (newMailFor). The row's handlers
+  // are never called; the `outlook` and `zoho` ones are there so the gate lets those accounts through.
+  private async checkNewMail(def: ToolDef, a: NewMailInput, baseUrl: string): Promise<CallResult> {
     const name: EventName = a.kind === "sent" ? "email.sent" : "email.received";
     const args: EventArgs = { account: a.account };
     const errors: { account: string; error: string }[] = [];
     if (a.account.toLowerCase() === "all") {
       // An account left out is named, so "no new mail" is not read as covering it.
       for (const r of this.rows()) {
-        const reason = this.gate(this.view(r), def);
+        const reason = this.gate(this.view(r), def, a, baseUrl);
         if (reason) errors.push({ account: r.alias, error: reason });
       }
     } else {
       const r = this.resolve(a.account);
       if (!r) return fail(`No account matches "${a.account}" uniquely. Call list_accounts and use an alias.`);
-      const reason = this.gate(this.view(r), def);
+      const reason = this.gate(this.view(r), def, a, baseUrl);
       if (reason) return fail(`Refused for ${r.alias}: ${reason}`);
     }
     const rows = this.eventAccounts(args, true, def);
+    if (!rows.length) return fail(this.noEligibleAccount(def, errors, baseUrl));
     let start: Cursor | null;
     try {
       start = decodeCursor(a.cursor || null, name);
     } catch {
       return fail("Invalid cursor. Pass the cursor from the last check_new_mail call of the same kind, or leave it out to start from now.");
     }
-    const norm = this.normaliseCursor(name, rows, start);
+    const norm = this.normaliseCursor(name, a.account, rows, start);
     const done = (out: Record<string, unknown>): CallResult => ({ ok: true, text: JSON.stringify({ ...out, ...(errors.length ? { errors } : {}) }) });
     if (!start) {
       if (a.since_minutes === undefined) {
@@ -977,11 +1554,7 @@ export class Hub extends DurableObject<Env> {
       const from = Date.now() - a.since_minutes * 60_000;
       for (const r of rows) norm.cursor.a[r.sub] = { w: from, s: [], f: from };
     }
-    const budget: Budget = { left: subrequestBudget(this.env) - 2 };
-    if (rows.length && !eventShare(budget.left, rows.length)) {
-      return fail(`${rows.length} accounts are too many to check in one call on this server. Name one account, or raise SUBREQUEST_BUDGET.`);
-    }
-    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, budget, def);
+    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, { left: subrequestBudget(this.env) - 2 }, def);
     for (const f of got.failed) errors.push({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) });
     // One line per field, so text in a subject cannot pass for another field.
     const flat = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
@@ -1009,16 +1582,23 @@ export class Hub extends DurableObject<Env> {
 
   /** Handles events/subscribe for webhook delivery. The same principal, URL, event and arguments always map to one subscription, so repeating the call refreshes it. */
   async subscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
+    if (this.env.DEMO_MODE === "1") return { error: { code: ERR.Forbidden, message: "Events are unavailable in demo" } };
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
-      const name = parseName(params.name);
-      const args = parseArgs(params.arguments);
+      const name = params.name === "calendar.changed" ? "calendar.changed" : parseName(params.name);
+      const calendar = name === "calendar.changed" ? calendarPollArgs(params.arguments) : undefined;
+      const args = calendar ?? parseArgs(params.arguments);
       const delivery = (params.delivery ?? {}) as Record<string, unknown>;
       if (delivery.mode !== undefined && delivery.mode !== "webhook") throw new EventError(ERR.Unsupported, "Only webhook delivery uses events/subscribe", { feature: "deliveryMode", value: delivery.mode });
       const url = parseCallbackUrl(delivery.url);
       const secretBytes = parseSecret(delivery.secret);
       const secret = delivery.secret as string;
-      const rows = this.eventAccounts(args);
+      const rows = calendar ? [] : this.eventAccounts(args);
+      const binding = calendar ? null : this.mailBinding(args);
+      const source = calendar ? await this.calendarAccess(calendar) : undefined;
+      if (source && calendar && params.cursor != null) {
+        await decodeCalendarCursor(params.cursor, await calendarBinding(source.row.provider, source.row.sub, calendar));
+      }
       const id = await subscriptionId(principal, url, name, args);
       const now = Date.now();
       const refreshBefore = grantTtl(params.ttlMs, now);
@@ -1028,8 +1608,25 @@ export class Hub extends DurableObject<Env> {
       // The signing secret is stored sealed, with the subscription id as additional data, like the account tokens.
       const sealed = await encryptToken(TOKEN_KEY, secret, aad);
       const refresh = async (existing: SubRow): Promise<RpcOut> => {
+        if (calendar) {
+          const valid = await this.calendarAccess(calendar, existing.cursor);
+          if (!valid.allowed() || valid.row.sub !== source?.row.sub) throw new EventError(ERR.Forbidden, "Calendar access changed");
+        }
         // A new secret rotates: the old one keeps signing for a short grace window.
         const old = await decryptToken(TOKEN_KEY, { ciphertext: existing.secret, iv: existing.iv, keyVersion: existing.key_version }, aad);
+        if (!calendar && (existing.mail_binding !== binding || this.mailBinding(args) !== binding)) {
+          throw new EventError(ERR.Forbidden, "Mail account changed. Remove the subscription and subscribe again.");
+        }
+        if (!this.sameSubscription(existing)) throw new EventError(ERR.NotFound, "Subscription changed. Retry.");
+        if (calendar || !existing.active) {
+          if (calendar && !source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+          const latest = this.subRows().find(s => s.id === id)!;
+          const pending = JSON.parse(latest.pending) as Pending[];
+          if (pending[0] && pending[0].attempts >= MAX_ATTEMPTS) {
+            pending[0].attempts = 0;
+            this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ? WHERE id = ?", JSON.stringify(pending), id);
+          }
+        }
         if (old !== secret) {
           this.ctx.storage.sql.exec(
             "UPDATE event_subs SET prev_secret = secret, prev_iv = iv, prev_key_version = key_version, prev_until = ? WHERE id = ?",
@@ -1041,16 +1638,16 @@ export class Hub extends DurableObject<Env> {
           sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, id,
         );
         await this.scheduleEvents();
-        return { result: { resultType: "complete", id, refreshBefore, cursor: existing.cursor, truncated: false, deliveryStatus: this.status(existing) } };
+        return { result: { resultType: "complete", id, refreshBefore, cursor: existing.cursor, truncated: false, deliveryStatus: this.status({ ...existing, active: 1, failed_since: null }) } };
       };
       const existing = this.subRows().find((s) => s.id === id);
-      if (existing) return refresh(existing);
+      if (existing) return await refresh(existing);
       if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
       // A callback URL is verified once per principal: it must echo a random challenge, delivered signed with the new secret, before mail events go to it.
       const verified = this.ctx.storage.sql.exec("SELECT 1 FROM event_verified WHERE principal = ? AND url = ?", principal.toLowerCase(), url).toArray().length > 0;
       if (!verified) {
         const challenge = randomToken(24);
-        const res = await deliver(url, secretBytes, id, webhookId("verification"), JSON.stringify({ type: "verification", challenge }), true);
+        const res = await deliver(url, secretBytes, id, webhookId("verification"), JSON.stringify({ type: "verification", challenge }), true, source?.allowed);
         if (!res.ok) throw new EventError(ERR.CallbackEndpointError, "The callback endpoint could not be verified", { reason: res.error });
         let echoed = "";
         try {
@@ -1061,17 +1658,29 @@ export class Hub extends DurableObject<Env> {
         if (!timingSafeEqual(echoed, challenge)) throw new EventError(ERR.CallbackEndpointError, "The callback endpoint did not echo the challenge", { reason: "challenge_failed" });
         this.ctx.storage.sql.exec("INSERT OR REPLACE INTO event_verified (principal, url, at) VALUES (?,?,?)", principal.toLowerCase(), url, now);
       }
-      const { cursor, truncated } = this.normaliseCursor(name, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
-      const encoded = encodeCursor(cursor);
+      let encoded: string, truncated = false;
+      if (name === "calendar.changed") {
+        if (!source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+        const base = await this.pollCalendarEvents({ name, arguments: args, cursor: params.cursor });
+        if ("error" in base) return base;
+        if (!source.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
+        // Keep a validated resume cursor until changes since that point are delivered.
+        encoded = typeof params.cursor === "string" ? params.cursor : String(base.result.cursor);
+      } else {
+        if (binding !== this.mailBinding(args)) throw new EventError(ERR.Forbidden, "Mail account changed");
+        const norm = this.normaliseCursor(name, args.account, rows, decodeCursor(params.cursor, name), params.maxAgeMs as number | undefined);
+        encoded = encodeCursor(norm.cursor);
+        truncated = norm.truncated;
+      }
       // A second subscribe for the same key may have landed while this one waited on the challenge.
       // Nothing awaits between this check and the insert, so it cannot land in between.
       const raced = this.subRows().find((s) => s.id === id);
-      if (raced) return refresh(raced);
+      if (raced) return await refresh(raced);
       if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
       this.ctx.storage.sql.exec(
-        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?)`,
-        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now,
+        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at, mail_binding)
+         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?,?)`,
+        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now, binding,
       );
       await this.scheduleEvents();
       const row = this.subRows().find((s) => s.id === id)!;
@@ -1085,11 +1694,13 @@ export class Hub extends DurableObject<Env> {
   async unsubscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
-      const name = parseName(params.name);
-      const args = parseArgs(params.arguments);
+      const name = params.name === "calendar.changed" ? "calendar.changed" : parseName(params.name);
+      const calendar = name === "calendar.changed" ? calendarPollArgs(params.arguments) : undefined;
+      const args = calendar ?? parseArgs(params.arguments);
       const url = parseCallbackUrl(((params.delivery ?? {}) as Record<string, unknown>).url);
       const id = await subscriptionId(principal, url, name, args);
       if (!this.subRows().some((s) => s.id === id)) throw new EventError(ERR.NotFound, "No such subscription", { kind: "subscription" });
+      if (calendar) new CalendarWatches(this.ctx.storage).remove(id);
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", id);
       return { result: { resultType: "complete" } };
     } catch (e) {
@@ -1110,55 +1721,199 @@ export class Hub extends DurableObject<Env> {
 
   /** Durable Object alarm: runs one round, then sets the next alarm while any subscription remains, even if the round threw. */
   async alarm() {
+    if (this.env.DEMO_MODE === "1") return;
+    const storage = this.ctx.storage;
+    const due = await storage.get<number>("calendarRegularAlarm");
+    const hints = await storage.list<boolean>({ prefix: "calendarHint:" });
+    await storage.delete(["calendarRegularAlarm", ...hints.keys()]);
+    const early = due !== undefined && due > Date.now() && hints.size > 0;
     try {
-      await this.runEvents();
+      await this.runEvents(early ? [...hints.keys()].map(key => key.slice("calendarHint:".length)) : undefined);
     } finally {
-      if (this.subRows().length) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
+      if (this.subRows().length) {
+        const next = await storage.getAlarm();
+        const target = early ? due! : Date.now() + POLL_MS;
+        if (next === null || target < next) await storage.setAlarm(target);
+      }
     }
   }
 
   // One round: drop expired subscriptions, look for new mail, deliver what is pending in order.
   // Every subscription shares one subrequest budget. A later one looks with what is left, so with
   // fewer pages and messages per account (eventShare); what does not fit at all waits for the next round.
-  async runEvents(): Promise<void> {
+  async runEvents(only?: string[]): Promise<void> {
     const now = Date.now();
-    const owners = ownerEmails(this.env);
-    const budget: Budget = { left: subrequestBudget(this.env) - 2 };
-    const { TOKEN_KEY } = await this.live();
-    for (const s of this.subRows()) {
+    // A stored setup can change owners without rotating the token key.
+    const setup = this.setupRow()?.iv;
+    const setupCurrent = () => this.setupRow()?.iv === setup;
+    const env = await this.live();
+    const owners = ownerEmails(env);
+    const budget: Budget = { left: subrequestBudget(env) - 2 };
+    const { TOKEN_KEY } = env;
+    const rows = this.subRows().filter(s => !only || only.includes(s.id));
+    const start = (await this.ctx.storage.get<number>("subscriptionOffset") ?? 0) % (rows.length || 1);
+    if (!only && rows.length > 1) await this.ctx.storage.put("subscriptionOffset", start + 1);
+    for (const s of [...rows.slice(start), ...rows.slice(0, start)]) {
       if (budget.left < 1) break;
       try {
-        await this.runSubscription(s, now, owners, TOKEN_KEY, budget);
+        await this.runSubscription(s, now, owners, TOKEN_KEY, budget, setupCurrent);
       } catch (e) {
         console.error("event subscription round failed", s.id, e instanceof Error ? e.message : e);
       }
     }
   }
 
-  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget): Promise<void> {
+  private async calendarAccess(args: ReturnType<typeof calendarPollArgs>, cursor?: string) {
+    const row = this.resolve(args.account);
+    const def = TOOL_BY_NAME.get("list_events")!;
+    if (!row) throw new EventError(ERR.InvalidParams, "No unique calendar account found. Use an alias.");
+    const allowed = () => {
+      const current = this.resolve(args.account);
+      return !!current && current.sub === row.sub && current.provider === row.provider &&
+        this.gate(this.view(current), def, args) === null;
+    };
+    if (!allowed()) throw new EventError(ERR.Forbidden, "Calendar reading is unavailable");
+    if (cursor !== undefined) await decodeCalendarCursor(cursor, await calendarBinding(row.provider, row.sub, args));
+    return { row, allowed };
+  }
+
+  private sameSubscription(s: SubRow) {
+    return this.ctx.storage.sql.exec("SELECT 1 FROM event_subs WHERE id = ? AND secret = ? AND cursor = ? AND created_at = ? AND refresh_before IS ? AND active = ?",
+      s.id, s.secret, s.cursor, s.created_at, s.refresh_before, s.active).toArray().length === 1;
+  }
+
+  private currentSubscription(s: SubRow) {
+    return s.active === 1 && (s.refresh_before === null || s.refresh_before > Date.now()) && this.sameSubscription(s);
+  }
+
+  // Push payloads are hints only. Bind them to a current, authorised watch and coalesce bursts.
+  async calendarHint(hint: CalendarHint): Promise<boolean> {
+    if (this.env.DEMO_MODE === "1" || this.env.CALENDAR_PUSH !== "1" || !this.env.PUBLIC_URL) return false;
+    const ids = await new CalendarWatches(this.ctx.storage).acceptAll(hint);
+    if (!ids.length) return false;
+    const owners = ownerEmails(await this.live());
+    const storage = this.ctx.storage;
+    let accepted = false;
+    for (const s of this.subRows()) {
+      if (s.name !== "calendar.changed" || !ids.includes(s.id) || !owners.includes(s.principal)) continue;
+      try {
+        const { row, allowed } = await this.calendarAccess(calendarPollArgs(JSON.parse(s.args)), s.cursor);
+        if (row.provider !== hint.provider || !allowed() || !this.currentSubscription(s)) continue;
+        await storage.put("calendarHint:" + s.id, true);
+        accepted = true;
+      } catch { continue; }
+    }
+    if (!accepted) return false;
+    const next = await storage.getAlarm();
+    const wake = Date.now() + 5_000;
+    if (next === null || next > wake) {
+      if (await storage.get("calendarRegularAlarm") === undefined) await storage.put("calendarRegularAlarm", next ?? Date.now() + POLL_MS);
+      await storage.setAlarm(wake);
+    }
+    return true;
+  }
+
+  private async runCalendarSubscription(s: SubRow, secrets: Uint8Array[], budget: Budget, setupCurrent: () => boolean) {
+    const sql = this.ctx.storage.sql;
+    const watches = new CalendarWatches(this.ctx.storage);
+    const args = calendarPollArgs(JSON.parse(s.args));
+    const env = await this.live();
+    let access;
+    try { access = await this.calendarAccess(args, s.cursor); }
+    catch {
+      watches.remove(s.id);
+      sql.exec("UPDATE event_subs SET active = 0, last_error = 'Calendar unavailable', pending = '[]', next_cursor = NULL WHERE id = ? AND secret = ?", s.id, s.secret);
+      return;
+    }
+    const { row, allowed } = access;
+    const active = () => setupCurrent() && this.currentSubscription(s) && allowed() && ownerEmails(env).includes(s.principal);
+    if (!active()) return;
+    const queued = JSON.parse(s.pending) as Pending[];
+    let pending: Pending | undefined = queued[0];
+    let next = s.next_cursor;
+    if (pending && pending.attempts >= MAX_ATTEMPTS) return;
+    if (!pending) {
+      if (budget.left < 5) return;
+      // Reserve refresh, retry and delivery even when those are not needed.
+      const bytes: ProviderBudget = { remaining: PROVIDER_MAX_BYTES, calls: Math.min(8, budget.left - 3), allowed: active };
+      const before = bytes.calls!;
+      let result;
+      try {
+        const out = await this.pollCalendarEvents({ name: s.name, arguments: args, cursor: s.cursor }, bytes);
+        if ("error" in out) throw new Error();
+        result = out.result;
+      } catch {
+        sql.exec("UPDATE event_subs SET last_error = 'Calendar snapshot incomplete. Retaining the last cursor.' WHERE id = ? AND secret = ?", s.id, s.secret);
+        return;
+      } finally { budget.left -= before - Math.max(0, bytes.calls!) + 2; }
+      if (!active()) return;
+      const change = (result.events as Record<string, unknown>[])[0];
+      if (change) {
+        next = String(result.cursor);
+        pending = { wid: webhookId(), body: JSON.stringify({ ...change, cursor: next }), attempts: 0 };
+        sql.exec("UPDATE event_subs SET pending = ?, next_cursor = ? WHERE id = ?", JSON.stringify([pending]), next, s.id);
+      } else {
+        sql.exec("UPDATE event_subs SET active = 1, last_error = NULL WHERE id = ?", s.id);
+      }
+      if (env.CALENDAR_PUSH === "1" && env.PUBLIC_URL && row.provider !== "zoho" && budget.left >= 3) {
+        const clients = this.apiClients(row, env, false, { remaining: PROVIDER_MAX_BYTES, calls: 1, allowed: active });
+        budget.left -= 2;
+        await watches.maintain({ id: s.id, accountKey: row.sub, provider: row.provider, calendarId: args.calendar_id, publicUrl: env.PUBLIC_URL,
+          google: clients.google, graph: clients.graph, active });
+      }
+    }
+    if (!pending || !next || budget.left < 1 || !active()) return;
+    budget.left--;
+    const response = await deliver(s.url, secrets, s.id, pending.wid, pending.body, false, active);
+    if (!active()) return;
+    const now = Date.now();
+    if (response.ok) {
+      sql.exec("UPDATE event_subs SET cursor = ?, pending = '[]', next_cursor = NULL, last_delivery_at = ?, failed_since = NULL, last_error = NULL, active = 1 WHERE id = ?", next, now, s.id);
+    } else {
+      pending.attempts++;
+      const pause = pending.attempts >= MAX_ATTEMPTS;
+      sql.exec("UPDATE event_subs SET pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = ? WHERE id = ?",
+        JSON.stringify([pending]), pause ? "Calendar delivery paused. Refresh the subscription to retry." : "Calendar delivery failed. Retrying.", now, pause ? 0 : 1, s.id);
+    }
+  }
+
+  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget, setupCurrent: () => boolean): Promise<void> {
     const aad = `event-sub:${s.id}`;
     // The stored secret keeps its whsec_ prefix, which slice(6) drops before decoding. The previous secret signs too while its grace window is open.
     const secrets = [fromB64((await decryptToken(tokenKey, { ciphertext: s.secret, iv: s.iv, keyVersion: s.key_version }, aad)).slice(6))];
     if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
       secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
     }
+    if (!setupCurrent() || !this.sameSubscription(s)) return;
     const terminate = async (code: number, message: string) => {
       budget.left -= 1;
-      await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }));
+      await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }), false, () => this.sameSubscription(s));
+      if (!this.sameSubscription(s)) return;
+      if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
     };
     if (s.refresh_before !== null && s.refresh_before < now) {
+      if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
       this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
       return;
     }
     // The owner list is checked every round, so removing an address from OWNER_EMAILS ends its subscriptions.
     if (!owners.includes(s.principal)) return terminate(ERR.Forbidden, "Forbidden");
     if (s.refresh_before === null && s.failed_since && now - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
+    if (!s.active) return;
+    if (s.name === "calendar.changed") return this.runCalendarSubscription(s, secrets, budget, setupCurrent);
     const pending = JSON.parse(s.pending) as Pending[];
+    const args = JSON.parse(s.args) as EventArgs;
+    try {
+      if (s.mail_binding !== this.mailBinding(args)) return terminate(ERR.Forbidden, "Mail account changed. Subscribe again.");
+    } catch (e) {
+      if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
+      throw e;
+    }
     let next = s.next_cursor ?? s.cursor;
+    let scanError: string | null = null;
     if (pending.length === 0) {
       const name = s.name as EventName;
-      const args = JSON.parse(s.args) as EventArgs;
       let rows: Row[];
       try {
         rows = this.eventAccounts(args, false);
@@ -1167,43 +1922,117 @@ export class Hub extends DurableObject<Env> {
         if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
         throw e;
       }
-      const norm = this.normaliseCursor(name, rows, decodeCursor(next, name));
+      if (!rows.length && s.mail_binding !== null) return;
+      const norm = this.normaliseCursor(name, args.account, rows, decodeCursor(next, name));
       const got = await this.collectEvents(name, args, norm.cursor, 10, budget);
+      if (!this.currentSubscription(s)) return;
+      if (got.failed.length) scanError = `Could not check mail for: ${got.failed.map((f) => f.account).join(", ")}`;
       const after = encodeCursor(got.cursor);
-      if (norm.truncated || got.gap) pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0 });
+      const cursorAccounts = this.rows().map((r) => ({ sub: r.sub, alias: r.alias, email: r.email }));
+      if (norm.truncated || got.gap) pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts });
       // The cursor in each body is safe to persist: the position before this batch, and after it on the last event.
-      got.events.forEach((e, i) => pending.push({ wid: webhookId(), body: JSON.stringify({ ...e, cursor: i === got.events.length - 1 ? after : s.cursor }), attempts: 0 }));
+      got.events.forEach((e, i) => pending.push({ wid: webhookId(), body: JSON.stringify({ ...e, cursor: i === got.events.length - 1 ? after : s.cursor }), attempts: 0, accountSub: got.eventOwners[i], cursorAccounts }));
       next = after;
     }
     let outcome: "none" | "ok" | "fail" = "none";
     let error: string | null = null;
-    // Deliver in order and stop at the first failure. A 410 or 413 drops the message; other failures retry next round, up to MAX_ATTEMPTS.
+    const upgradeGap = "Some queued events were skipped during upgrade because their account could not be verified.";
+    const isLegacy = (p: Pending) => {
+      if (!p.cursorAccounts) return true;
+      if (p.accountSub) return false;
+      try { return JSON.parse(p.body)?.type !== "gap"; } catch { return true; }
+    };
+    const hasLegacy = pending.some(isLegacy);
+    const skippedLegacy = hasLegacy || s.last_error?.includes(upgradeGap);
+    if (hasLegacy) {
+      // A queue from before account binding cannot safely replay its bodies. Offer the last delivered
+      // cursor to still-authorized accounts so the receiver can poll for any missed messages.
+      const kept = pending.filter((p) => !isLegacy(p));
+      pending.splice(0, pending.length, ...kept);
+      const cursorAccounts = this.rows().map(({ sub, alias, email }) => ({ sub, alias, email }));
+      pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts });
+    }
+    // Preserve retry IDs even if a renewal interrupts the first delivery.
+    if (pending.length && (hasLegacy || s.pending === "[]")) {
+      this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ?, next_cursor = ? WHERE id = ?", JSON.stringify(pending), next, s.id);
+    }
+    // Deliver in order and stop at the first failure. A 410 or 413 drops an ordinary message.
     while (pending.length && budget.left > 0) {
-      budget.left -= 1;
       const p = pending[0];
-      const res = await deliver(s.url, secrets, s.id, p.wid, p.body);
-      if (res.ok || res.status === 410 || res.status === 413) {
+      let event: MailEvent | undefined;
+      let gap = false;
+      let body: MailEvent & { type?: string; cursor?: string };
+      try { body = JSON.parse(p.body) as MailEvent & { type?: string; cursor?: string }; if (body.eventId) event = body; else gap = body.type === "gap"; } catch { pending.shift(); continue; }
+      if ((!event && !gap) || !p.cursorAccounts || typeof body.cursor !== "string") {
+        pending.shift();
+        continue;
+      }
+      let allowed: Row[] = [];
+      try { allowed = this.eventAccounts(args, false); } catch (e) { if (!(e instanceof EventError)) throw e; }
+      if (!allowed.length) { pending.shift(); continue; }
+      if (event) {
+        const account = p.accountSub ? this.row(p.accountSub) : undefined;
+        if (!account || !event.data || account.email !== event.data.accountEmail || account.alias !== event.data.account || !allowed.some((r) => r.sub === account.sub)) {
+          pending.shift();
+          continue;
+        }
+      }
+      let stillAllowed: () => boolean;
+      try {
+        const cursor = decodeCursor(body.cursor, s.name as EventName);
+        if (!cursor) { pending.shift(); continue; }
+        const safe = new Set(p.cursorAccounts.filter((saved) => allowed.some((r) => r.sub === saved.sub && r.alias === saved.alias && r.email === saved.email)).map((saved) => saved.sub));
+        const visible = Object.fromEntries(Object.entries(cursor.a).filter(([sub]) => safe.has(sub)));
+        // Signing yields control. Recheck the event and cursor accounts just before dispatch.
+        stillAllowed = () => {
+          if (!setupCurrent() || !this.currentSubscription(s)) return false;
+          try {
+            if (s.mail_binding !== this.mailBinding(args)) return false;
+            const current = this.eventAccounts(args, false);
+            return allowed.filter(r => r.sub === p.accountSub || r.sub in visible).every(saved =>
+              current.some(r => r.sub === saved.sub && r.provider === saved.provider && r.email === saved.email && r.alias === saved.alias));
+          } catch { return false; }
+        };
+        if (Object.keys(visible).length !== Object.keys(cursor.a).length) p.body = JSON.stringify({ ...body, cursor: encodeCursor({ ...cursor, a: visible }) });
+      } catch { pending.shift(); continue; }
+      budget.left -= 1;
+      // A client can unsubscribe or rotate the secret while the request is being signed or sent.
+      const res = await deliver(s.url, secrets, s.id, p.wid, p.body, false, stillAllowed);
+      if (!stillAllowed()) return;
+      const permanent = res.status === 410 || res.status === 413;
+      if (res.ok || (permanent && !gap)) {
         pending.shift();
         if (res.ok) outcome = "ok";
         continue;
       }
       outcome = "fail";
       error = res.error ?? "http_5xx";
-      p.attempts++;
-      if (p.attempts >= MAX_ATTEMPTS) pending.shift();
+      p.attempts = permanent ? MAX_ATTEMPTS : p.attempts + 1;
+      if (p.attempts >= MAX_ATTEMPTS) {
+        if (gap) {
+          error = "Gap delivery paused. Refresh the subscription to retry.";
+        } else {
+          // Leave the last confirmed cursor in place until the receiver can recover by polling.
+          pending[0] = { wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts: p.cursorAccounts };
+          error = "Mail delivery exhausted. Gap notification pending.";
+        }
+      }
       break;
     }
     // The cursor clients see stays at the last fully delivered batch until this one is done.
     const cursor = pending.length ? s.cursor : next;
     // Delivery status is written with SQL expressions, so a refresh that ran meanwhile is not overwritten.
     const t = Date.now();
+    const statusError = [outcome === "fail" ? error : scanError, skippedLegacy ? upgradeGap : null].filter(Boolean).join(" ") || null;
     if (outcome === "ok") {
-      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_delivery_at = ?, last_error = NULL, failed_since = NULL, active = 1 WHERE id = ?", cursor, next, JSON.stringify(pending), t, s.id);
+      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_delivery_at = ?, last_error = ?, failed_since = NULL, active = 1 WHERE id = ?", cursor, next, JSON.stringify(pending), t, statusError, s.id);
     } else if (outcome === "fail") {
       this.ctx.storage.sql.exec(
-        "UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = CASE WHEN COALESCE(failed_since, ?) < ? THEN 0 ELSE active END WHERE id = ?",
-        cursor, next, JSON.stringify(pending), error, t, t, t - 3_600_000, s.id,
+        "UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = CASE WHEN ? OR COALESCE(failed_since, ?) < ? THEN 0 ELSE active END WHERE id = ?",
+        cursor, next, JSON.stringify(pending), statusError, t, pending[0].attempts >= MAX_ATTEMPTS ? 1 : 0, t, t - 3_600_000, s.id,
       );
+    } else if (statusError) {
+      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ? WHERE id = ?", cursor, next, JSON.stringify(pending), statusError, s.id);
     } else {
       this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ? WHERE id = ?", cursor, next, JSON.stringify(pending), s.id);
     }
@@ -1211,9 +2040,10 @@ export class Hub extends DurableObject<Env> {
 }
 
 type Address = { emailAddress?: { name?: string; address?: string } };
-type Pending = { wid: string; body: string; attempts: number };
+type Pending = { wid: string; body: string; attempts: number; accountSub?: string; cursorAccounts?: { sub: string; alias: string; email: string }[] };
 type SubRow = {
   id: string;
+  mail_binding: string | null;
   principal: string;
   url: string;
   name: string;
@@ -1250,6 +2080,9 @@ function rpcError(e: unknown): RpcOut {
   return { error: { code: -32603, message: "Internal error" } };
 }
 
+// The least an account can use: a token refresh, one page and one message.
+const MIN_EVENT_SHARE = 3;
+
 // What one account may spend in a look for new mail: a token refresh, list pages, then one call per
 // new Gmail message. A share of 6 or more gives 4 pages and the rest to messages. A smaller share
 // (many accounts, or a webhook round where earlier subscriptions spent the budget) gives 1 page, as
@@ -1257,7 +2090,7 @@ function rpcError(e: unknown): RpcOut {
 // when the share cannot cover one page and one message.
 function eventShare(left: number, accounts: number): { pages: number; cap: number } | null {
   const share = Math.floor(left / Math.max(1, accounts));
-  if (share < 3) return null;
+  if (share < MIN_EVENT_SHARE) return null;
   const pages = share < 6 ? 1 : 4;
   return { pages, cap: Math.min(10, share - 1 - pages) };
 }

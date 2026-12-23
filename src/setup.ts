@@ -4,7 +4,8 @@
 import { fromB64, toB64 } from "./crypto";
 import { hubStub, missingSecrets, type Env } from "./env";
 import { HINT_MAX, HINT_RE } from "./google-link";
-import { BASE_SCOPES, SCOPES } from "./tools";
+import { SERVICE_IDS, serviceScopes } from "./providers";
+import { BASE_SCOPES } from "./tools";
 
 export const MIN_SETUP_CODE = 12;
 
@@ -36,8 +37,8 @@ export interface SetupInput {
 /** `status` is the HTTP status for api.ts to return with the error. */
 export type SetupResult = { ok: true } | { error: string; status: number };
 
-/** Google scopes the setup page tells the owner to enable. */
-export const SETUP_SCOPES = { required: ["openid", "email", ...BASE_SCOPES], optional: [SCOPES.settings] };
+/** Google scopes the setup page tells the owner to enable. `optional` holds every service's scopes. */
+export const SETUP_SCOPES = { required: ["openid", "email", ...BASE_SCOPES], optional: serviceScopes("google", SERVICE_IDS) };
 
 const enc = new TextEncoder();
 const CLIENT_ID_RE = /^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/;

@@ -1,11 +1,12 @@
-// One handler per JSON subcommand (check, deploy, google-steps, microsoft-steps, secrets, verify, doctor, connect).
+// One handler per JSON subcommand (check, deploy, google-steps, microsoft-steps, zoho-steps, secrets, verify, doctor, connect).
 // Each handler returns [result, exitCode]; main.mjs prints the result as the one JSON object. next_action tells the agent or person what to do next.
 // No secret value may appear in a result. wizard.mjs reuses runChecks, deployPlan and connectInfo for the guided setup.
 import { normUrl, readInputs, collectSecretValues, clip } from "./validate.mjs";
 import { MIN_NODE, nodeVersionOk, nodeVersionMessage } from "../node-check.mjs";
 import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
-import { googleSteps, GOOGLE_SCOPES, GCLOUD_NOTE } from "./google.mjs";
-import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES } from "./microsoft.mjs";
+import { googleSteps, CALENDAR_SCOPES, FILES_SCOPES, CONTACTS_SCOPES, GCLOUD_NOTE } from "./google.mjs";
+import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES, MICROSOFT_CALENDAR_SCOPES, MICROSOFT_FILES_SCOPES, MICROSOFT_CONTACTS_SCOPES, MICROSOFT_TASKS_SCOPES } from "./microsoft.mjs";
+import { zohoSteps, ZOHO_SCOPES, ZOHO_OPTIONAL_SCOPES } from "./zoho.mjs";
 import { applySecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { listClients, isConnectorUrl } from "./clients.mjs";
@@ -49,12 +50,15 @@ export async function cmdCheck(ctx) {
 /** `google-steps`: console steps for the given URL. Step 1 is marked agent_with_approval and the rest human; a final step covers handing over the secrets. */
 export function cmdGoogleSteps(ctx, args) {
   const url = normUrl(args.url);
-  const { redirects, domain, steps } = googleSteps(url);
+  const { redirects, domain, steps } = googleSteps(url, ctx.areas);
   const all = [...steps.map((s) => ({ ...s, who: s.n === 1 ? "agent_with_approval" : "human" })),
     { n: steps.length + 1, who: "human", title: "Hand the client ID and secret to the secrets step, by environment variable or stdin only",
       detail: "Export GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and OWNER_EMAILS (comma-separated addresses allowed to sign in) in the shell that runs `secrets`, " +
         "or pipe them as JSON with `secrets --stdin`. Never paste them into chat or a file in a repository." }];
-  return [{ ok: true, url, redirect_uris: redirects, authorized_domain: domain, scopes: [...GOOGLE_SCOPES], steps: all,
+  return [{ ok: true, url, redirect_uris: redirects, authorized_domain: domain, scopes: steps[4].values.Scopes,
+    calendar_scopes: !ctx.areas || ctx.areas.includes("calendar") ? [...CALENDAR_SCOPES] : [],
+    files_scopes: !ctx.areas || ctx.areas.includes("files") ? [...FILES_SCOPES] : [],
+    contacts_scopes: !ctx.areas || ctx.areas.includes("contacts") ? [...CONTACTS_SCOPES] : [], steps: all,
     human_only_steps: all.filter((s) => s.who === "human").map((s) => s.n), gcloud: GCLOUD_NOTE,
     next_action: "Person completes the human steps, then exports the three values and runs `secrets`" }, 0];
 }
@@ -68,9 +72,23 @@ export function cmdMicrosoftSteps(ctx, args) {
       console: `${url}/`,
       detail: "Sign in as the owner, then fill in Add a Microsoft account. To keep them as server secrets instead, set MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET " +
         "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
-  return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES], steps: all,
+  return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES, ...MICROSOFT_CONTACTS_SCOPES, ...MICROSOFT_TASKS_SCOPES], calendar_scopes: [...MICROSOFT_CALENDAR_SCOPES], files_scopes: [...MICROSOFT_FILES_SCOPES], steps: all,
     human_only_steps: all.map((s) => s.n),
     next_action: "Person completes the steps, then adds Microsoft accounts on the accounts page" }, 0];
+}
+
+/** `zoho-steps`: every step is for the person. The Zoho client details go in on the accounts page, not through this CLI. */
+export function cmdZohoSteps(ctx, args) {
+  const url = normUrl(args.url);
+  const { redirect, steps } = zohoSteps(url);
+  const all = [...steps.map((s) => ({ ...s, who: "human" })),
+    { n: steps.length + 1, who: "human", title: "Paste the client ID and secret on the accounts page",
+      console: `${url}/`,
+      detail: "Sign in as the owner, then fill in Add a Zoho account. To keep them as server secrets instead, set ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET " +
+        "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
+  return [{ ok: true, url, redirect_uri: redirect, scopes: [...ZOHO_SCOPES], optional_scopes: [...ZOHO_OPTIONAL_SCOPES], steps: all,
+    human_only_steps: all.map((s) => s.n),
+    next_action: "Person completes the steps, then adds Zoho accounts on the accounts page" }, 0];
 }
 
 /** `secrets`: validates values from the environment and stdin, then sets them with applySecrets. */
@@ -81,26 +99,30 @@ export async function cmdSecrets(ctx, args) {
 
 /** What deploy will run, as lines of text. Shown to the person before they approve. */
 export function deployPlan(ctx) {
-  return [`wrangler deploy${ctx.nameFlag ? ` --name ${ctx.nameFlag}` : ""}  (from ${ctx.projectDir})`, KV_WORDING];
+  const selection = ctx.areas ? `--var POSTIE_AREAS:${ctx.areas.join(",")}` : "--areas REQUIRED";
+  return [`wrangler deploy${ctx.nameFlag ? ` --name ${ctx.nameFlag}` : ""} ${selection}  (from ${ctx.projectDir})`, `This deploy can replace an existing Worker named ${ctx.workerName}; omitted areas will be disabled.`, KV_WORDING];
 }
 
 /** `deploy`: without --yes it only returns the plan and exits 1. With --yes it runs wrangler deploy and returns the workers.dev URL if one is printed. */
 export async function cmdDeploy(ctx, args) {
   const plan = deployPlan(ctx);
+  if (!ctx.areas) return [{ ok: false, ran: false, will_do: plan, error: "Select all areas to retain using --areas before deploying; the existing selection is unknown.",
+    next_action: "Review the existing Worker configuration, then provide the full area list or all with --areas" }, 1];
   if (!args.yes) {
     return [{ ok: false, ran: false, will_do: plan, error: "deploy changes a real Cloudflare account and needs the person's approval",
       next_action: "Show will_do to the person, get a clear yes, then re-run with --yes" }, 1];
   }
+  if (ctx.research && !args["allow-replace"]) return [{ ok: false, ran: false, will_do: plan, error: "This may replace an existing Worker. Review the target and add --allow-replace to confirm." }, 1];
   // Redaction only: another command's invalid secret values must not make a deploy fail.
   const secretValues = collectSecretValues(ctx.env, ctx.stdinText);
-  const d = await wr(ctx, ["deploy"]);
+  const d = await wr(ctx, ["deploy", "--var", `POSTIE_AREAS:${ctx.areas.join(",")}`]);
   if (d.code !== 0) {
     return [{ ok: false, done: [], error: clip(d.stderr || d.stdout, secretValues),
       next_action: `Fix the wrangler error, then re-run deploy --yes. ${KV_WORDING} With several Cloudflare accounts set CLOUDFLARE_ACCOUNT_ID` }, 1];
   }
   const url = extractWorkersUrl(d.stdout + d.stderr);
   return [{ ok: true, done: ["wrangler deploy"], url,
-    next_action: url ? `Run google-steps --url ${url}, then secrets, then verify --url ${url}`
+    next_action: url ? `Run google-steps --url ${url} --areas ${ctx.areas.join(",")}, then secrets, then verify --url ${url}`
       : "URL not found in wrangler output; read it from the Cloudflare dashboard, then run google-steps and verify" }, 0];
 }
 
@@ -154,6 +176,6 @@ export function cmdConnect(ctx, args) {
 
 /** Handlers by subcommand name. `setup` is not here: main.mjs runs the wizard for it. */
 export const COMMANDS = {
-  check: cmdCheck, "google-steps": cmdGoogleSteps, "microsoft-steps": cmdMicrosoftSteps, secrets: cmdSecrets, deploy: cmdDeploy,
+  check: cmdCheck, "google-steps": cmdGoogleSteps, "microsoft-steps": cmdMicrosoftSteps, "zoho-steps": cmdZohoSteps, secrets: cmdSecrets, deploy: cmdDeploy,
   verify: cmdVerify, doctor: cmdDoctor, connect: cmdConnect,
 };

@@ -45,7 +45,7 @@ describe("Search summaries", () => {
       Response.json({ threads: [{ id: "t1" }], nextPageToken: "next" }),
       Response.json({ messages }),
     ]);
-    const result = await search.handler(ctx, { query: "is:unread", max_results: 1, include_spam_trash: true });
+    const result = await search.handler(ctx, { query: "is:unread", max_results: 1, include_spam_trash: true, detail: "full" });
     expect(urls.map((u) => u.pathname)).toEqual(["/gmail/v1/users/me/threads", "/gmail/v1/users/me/threads/t1"]);
     expect(urls[0].searchParams.get("includeSpamTrash")).toBe("true");
     const query = urls[1].searchParams;
