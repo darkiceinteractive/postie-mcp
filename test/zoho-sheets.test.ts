@@ -52,7 +52,7 @@ describe("Zoho Sheet", () => {
     const args = { workbook_id: "abc", sheet: "Sheet1", range: "A1:B5", values: [["one", "two"]], formulas: false };
     await expect(appendRows(f.ctx, args)).rejects.toThrow("zoho_append_sheet_end=true");
     expect(f.request).not.toHaveBeenCalled();
-    expect(await appendRows(f.ctx, { ...args, zoho_append_sheet_end: true })).toMatchObject({ rows_written: 1, outcome: "appended" });
+    expect(await appendRows(f.ctx, { ...args, zoho_append_sheet_end: true })).toMatchObject({ range: "A9:B9", rows_written: 1, outcome: "appended" });
     f.request.mockResolvedValue({ status: "success", method: "worksheet.csvdata.append", sheet_name: "Sheet1", start_row: 9, end_row: 9, start_column: 2, end_column: 3 });
     await expect(appendRows(f.ctx, { ...args, zoho_append_sheet_end: true })).rejects.toThrow("Check the worksheet");
   });

@@ -78,7 +78,8 @@ export async function appendRows(ctx: ToolCtx, a: any) {
   const data = csv(a.values, a.formulas);
   const result = await call(ctx, book(a.workbook_id), "worksheet.csvdata.append", { worksheet_name: a.sheet, data }, true);
   if (result.sheet_name !== a.sheet || !Number.isSafeInteger(result.start_row) || result.start_row < 1 || result.start_column !== 1 || result.end_row !== result.start_row + a.values.length - 1 || result.end_column !== size.columns) throw new ToolError("Zoho did not confirm the appended rows. Check the worksheet before trying again.");
-  return { account: ctx.alias, workbook_id: a.workbook_id, range: a.range, rows_written: a.values.length, outcome: "appended", note: `Zoho appended after the worksheet's last used row, beginning at row ${result.start_row}, and interpreted values as CSV.` };
+  const range = `A${result.start_row}:${/:\$?([A-Z]+)/i.exec(a.range)![1].toUpperCase()}${result.end_row}`;
+  return { account: ctx.alias, workbook_id: a.workbook_id, range, rows_written: a.values.length, outcome: "appended", note: `Zoho appended after the worksheet's last used row, beginning at row ${result.start_row}, and interpreted values as CSV.` };
 }
 
 export async function exportWorkbook(ctx: ToolCtx, a: any) {

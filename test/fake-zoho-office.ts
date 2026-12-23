@@ -50,8 +50,11 @@ const route = http.all(/^https:\/\/(?:www\.zohoapis\.com\.au\/writer\/api\/v1|(?
   if (host === "show.zoho.com.au") {
     const ok = (data: object) => json({ status: "success", data });
     if (path.endsWith("/presentation") && method === "POST") return ok({ doc_info: { resource_id: "newdeck" } });
-    if (path.endsWith("/presentation/deck/meta")) return ok({ meta: { name: "Deck" }, slides: officeFake.slides });
-    if (path.endsWith("/presentation/deck/slides") && method === "GET") return ok({ slides: officeFake.slides });
+    if (path.endsWith("/presentation/deck/meta")) return ok({ meta: { name: "Deck" }, slide_ids: officeFake.slides.map((s) => s.slide_id) });
+    if (path.endsWith("/presentation/deck/slides") && method === "GET") {
+      const ids = query.ids?.split(",");
+      return ok({ slides: officeFake.slides.filter((s) => !ids || ids.includes(s.slide_id)).map((s) => (ids ? s : { slide_id: s.slide_id, content: {} })) });
+    }
     if (path.endsWith("/presentation/deck/slides") && method === "POST") {
       officeFake.slides.push({ slide_id: "slide2", content: { graphic_objects: body.slides[0].graphic_objects } });
       return ok({ success_count: "1", failure_count: "0", results: [{ slide_ids: ["slide2"] }] });

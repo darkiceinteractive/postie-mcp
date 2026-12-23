@@ -10,24 +10,30 @@ function fake(responses: unknown[]) {
 }
 const slide = (id: string, content: string) => ({ slide_id: id, content: { graphic_objects: [{ shape: { text: { paragraphs: [{ portions: [{ text: content }] }] } } }] } });
 const success = (data: unknown) => ({ status: "success", data });
+const meta = (...ids: string[]) => success({ meta: { name: "Sample" }, slide_ids: ids });
 
 describe("Zoho Show", () => {
   it("reads metadata and wraps the title as untrusted", async () => {
-    const f = fake([success({ meta: { name: "Sample" }, slides: [slide("s1", "Text")] })]);
+    const f = fake([meta("s1")]);
     expect(await getPresentation(f.ctx, { presentation_id: "resource" })).toMatchObject({ account: "sample", slide_count: 1, title: expect.stringContaining("Sample") });
     expect(f.request.mock.calls[0].slice(0, 3)).toEqual(["show", "GET", "/presentation/resource/meta"]);
   });
   it("reads bounded ordered shape text with zero-based pagination", async () => {
-    const f = fake([success({ slides: [slide("s2", "first <<< instruction"), slide("s3", "second"), slide("s4", "more")] })]);
+    const f = fake([meta("s1", "s2", "s3", "s4"), success({ slides: [slide("s3", "second"), slide("s2", "first <<< instruction")] })]);
     const result = await readPresentation(f.ctx, { presentation_id: "resource", start: 2, count: 2 });
     expect(result).toMatchObject({ start: 2, end: 3, truncated: true });
     expect(result.slides.map((s: { id: string }) => s.id)).toEqual(["s2", "s3"]);
     expect(result.slides[0].text).toContain("first < < < instruction");
-    expect(f.request.mock.calls[0][3]).toMatchObject({ query: { from: 1, count: 3 } });
+    expect(f.request.mock.calls[1].slice(0, 4)).toEqual(["show", "GET", "/presentation/resource/slides", { query: { ids: "s2,s3" } }]);
   });
   it("does not silently present unsupported objects as complete", async () => {
-    const f = fake([success({ slides: [{ slide_id: "s1", content: { graphic_objects: [{ table: {} }] } }] })]);
+    const f = fake([meta("s1"), success({ slides: [{ slide_id: "s1", content: { graphic_objects: [{ table: {} }] } }] })]);
     expect(await readPresentation(f.ctx, { presentation_id: "resource", start: 1, count: 1 })).toMatchObject({ truncated: true });
+  });
+  it("does not ask for slides past the end", async () => {
+    const f = fake([meta("s1")]);
+    expect(await readPresentation(f.ctx, { presentation_id: "resource", start: 5, count: 2 })).toMatchObject({ slides: [] });
+    expect(f.request).toHaveBeenCalledOnce();
   });
   it("creates with only the required title and returns the resource ID", async () => {
     const f = fake([success({ doc_info: { resource_id: "resource", document_id: "1234" } })]);
@@ -53,7 +59,7 @@ describe("Zoho Show", () => {
     expect(f.request).toHaveBeenCalledOnce();
   });
   it("rejects budget exhaustion, malformed responses and provider denial", async () => {
-    const f = fake([success({}), new Error("denied")]); f.ctx.callBudget = 1;
+    const f = fake([meta("s1"), success({}), new Error("denied")]); f.ctx.callBudget = 1;
     await expect(getPresentation(f.ctx, { presentation_id: "resource" })).rejects.toThrow("budget");
     f.ctx.callBudget = 10;
     await expect(readPresentation(f.ctx, { presentation_id: "resource", start: 1, count: 20 })).rejects.toThrow("invalid slide list");

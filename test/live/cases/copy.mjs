@@ -4,7 +4,7 @@ import { outcomeOf, Stopped } from "../account.mjs";
 import { cells, outcomeForState, same, unwrap, words } from "../lib.mjs";
 import { canDelete, eventTimes, eventUndo, sameEvent } from "./calendar.mjs";
 import { documentUndo } from "./docs.mjs";
-import { firstSheet, RANGE, ROWS, workbookUndo, writer } from "./sheets.mjs";
+import { firstSheet, RANGE, ROWS, workbookUndo, writer, writtenRange } from "./sheets.mjs";
 
 /** A step inside a copy went wrong. The class becomes the class of the whole copy. */
 class CopyStopped extends Error {
@@ -64,8 +64,8 @@ const documentText = {
 async function filledWorkbook(t, title, rows) {
   const made = await must(t, "create_workbook", { title }, { undo: workbookUndo });
   const sheet = firstSheet(await must(t, "get_workbook", { workbook_id: made.workbook_id }, { tries: 4 }));
-  await must(t, ...writer(t, made.workbook_id, sheet, rows));
-  const ref = { workbook_id: made.workbook_id, sheet, range: RANGE };
+  const write = writer(t, made.workbook_id, sheet, rows);
+  const ref = { workbook_id: made.workbook_id, sheet, range: writtenRange(t, write[0], await must(t, ...write)) };
   await must(t, "read_range", ref, { tries: 4, check: (d) => same(cells(d.values), cells(rows)) });
   return ref;
 }

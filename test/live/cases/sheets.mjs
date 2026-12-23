@@ -19,6 +19,9 @@ export function writer(t, workbook_id, sheet, values) {
   return ["append_rows", { workbook_id, sheet, range: RANGE, values, ...(t.provider === "zoho" ? { zoho_append_sheet_end: true } : {}) }];
 }
 
+/** Where to read the rows back. A Zoho append lands after the last used row, which in an empty sheet is row 2, and says where. */
+export const writtenRange = (t, tool, d) => (t.provider === "zoho" && tool === "append_rows" && typeof d.range === "string" ? d.range : RANGE);
+
 export async function run(t) {
   if (!t.can("create_workbook")) return;
   if (!t.can("trash_file")) return t.note("create_workbook", "skipped", "no_cleanup");
@@ -40,6 +43,7 @@ export async function run(t) {
     await t.refused("write_range", { ...read, values: ROWS }, { verify: untouched });
   }
   const write = writer(t, id, sheet, ROWS);
-  if (write && await t.step(...write)) await t.step("read_range", read, { tries: 4, check: holds(ROWS) });
+  const written = write && await t.step(...write);
+  if (written) await t.step("read_range", { ...read, range: writtenRange(t, write[0], written) }, { tries: 4, check: holds(ROWS) });
   await t.undo(id);
 }

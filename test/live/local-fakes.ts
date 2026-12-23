@@ -229,8 +229,13 @@ const zohoSheet = http.all(/^https:\/\/sheet\.zoho\.com\.au\/api\/v2\//, async (
   const book = books.get(id);
   if (!book) return missing();
   if (method === "worksheet.list") return ok({ worksheet_names: [{ worksheet_id: "0", worksheet_name: "Sheet1" }] });
-  if (method === "range.content.get") return ok({ range_details: book.grid.map((row, i) => ({ row_index: i + 1, row_details: row.map((content, j) => ({ column_index: j + 1, content })) })) });
+  if (method === "range.content.get") {
+    const [fromRow, fromColumn, toRow, toColumn] = ["start_row", "start_column", "end_row", "end_column"].map((key) => Number(url.searchParams.get(key)));
+    return ok({ range_details: book.grid.slice(fromRow - 1, toRow).map((row, i) => ({ row_index: fromRow + i, row_details: row.slice(fromColumn - 1, toColumn).map((content, j) => ({ column_index: fromColumn + j, content: String(content) })) })) });
+  }
   const rows = form.data.split("\r\n").map((row) => row.split(",").map((c) => c.replace(/^"|"$/g, "")));
+  // Appending to an empty sheet leaves row 1 blank.
+  if (method === "worksheet.csvdata.append" && !book.grid.length) book.grid.push([]);
   const top = method === "worksheet.csvdata.append" ? book.grid.length : 0;
   patch(book.grid, top, rows);
   return ok({ sheet_name: "Sheet1", start_row: top + 1, end_row: top + rows.length, start_column: 1, end_column: rows[0].length });
@@ -253,8 +258,9 @@ const zohoShow = http.all(/^https:\/\/show\.zoho\.com\.au\/api\/v1\/presentation
     deck.slides.push(slide);
     return ok({ success_count: 1, failure_count: 0, results: [{ slide_ids: [slide.id] }] });
   }
-  const slides = deck.slides.map((s) => ({ slide_id: s.id, content: { graphic_objects: [{ shape: { text: { paragraphs: [{ portions: [{ text: s.text }] }] } } }] } }));
-  return part === "meta" ? ok({ meta: { name: deck.title }, slides }) : ok({ slides });
+  if (part === "meta") return ok({ meta: { name: deck.title }, slide_ids: deck.slides.map((s) => s.id) });
+  const ids = new URL(request.url).searchParams.get("ids")?.split(",");
+  return ok({ slides: deck.slides.filter((s) => !ids || ids.includes(s.id)).map((s) => ({ slide_id: s.id, content: ids ? { graphic_objects: [{ shape: { text: { paragraphs: [{ portions: [{ text: s.text }] }] } } }] } : {} })) });
 });
 
 const zohoShares = http.get(/^https:\/\/www\.zohoapis\.com\.au\/workdrive\/api\/v1\/files\/[^/]+\/permissions$/, ({ request }) =>

@@ -10,6 +10,7 @@ function client(...responses: unknown[]) {
 const doc = { document_id: "file", document_name: "Plan", type: "document" };
 const range = { presentation_id: "slides", start: 1, count: 1 };
 const ok = (data: unknown) => ({ status: "success", data });
+const deck = ok({ meta: {}, slide_ids: ["s"] });
 
 describe("Writer response validation", () => {
   it.each([{ ...doc, document_id: "other" }, { ...doc, type: "folder" }, { ...doc, document_name: null }])(
@@ -38,16 +39,16 @@ describe("Writer response validation", () => {
 });
 
 describe("Show partial and ambiguous responses", () => {
-  it.each([{ slides: null, meta: {} }, { slides: [], meta: null }, { slides: [], meta: "invalid" }])("validates metadata %j", async meta => {
+  it.each([{ slide_ids: null, meta: {} }, { slide_ids: [""], meta: {} }, { slide_ids: [], meta: null }, { slide_ids: [], meta: "invalid" }])("validates metadata %j", async meta => {
     await expect(getPresentation(client(ok(meta)).ctx, range)).rejects.toThrow(/metadata/);
   });
   it("distinguishes untitled and truncated presentations", async () => {
-    const { ctx } = client(ok({ meta: {}, slides: [] }), ok({ meta: { name: "a".repeat(2001) }, slides: [] }));
+    const { ctx } = client(ok({ meta: {}, slide_ids: [] }), ok({ meta: { name: "a".repeat(2001) }, slide_ids: [] }));
     expect(await getPresentation(ctx, range)).not.toHaveProperty("truncated");
     expect(await getPresentation(ctx, range)).toMatchObject({ truncated: true });
   });
   it.each([null, {}, { slide_id: "" }, { slide_id: "s", content: 7 }])("rejects an incomplete slide %j", async slide => {
-    await expect(readPresentation(client(ok({ slides: [slide] })).ctx, range)).rejects.toThrow(/invalid slide/);
+    await expect(readPresentation(client(deck, ok({ slides: [slide] })).ctx, range)).rejects.toThrow(/invalid slide/);
   });
   const shape = (text: string) => ({ shape: { text: { paragraphs: [{ portions: [{ text }] }] } } });
   it.each([
@@ -55,7 +56,7 @@ describe("Show partial and ambiguous responses", () => {
     ["missing portions", [{ shape: { text: { paragraphs: [{}] } } }]], ["large shape", [shape("a".repeat(10001))]],
     ["many shapes", Array.from({ length: 5001 }, () => ({ shape: {} }))], ["invalid list", "text"],
   ] as const)("marks %s as partial instead of implying a complete read", async (_, objects) => {
-    const { ctx } = client(ok({ slides: [{ slide_id: "s", content: { graphic_objects: objects } }] }));
+    const { ctx } = client(deck, ok({ slides: [{ slide_id: "s", content: { graphic_objects: objects } }] }));
     expect(await readPresentation(ctx, range)).toMatchObject({ truncated: true });
   });
   it("checks that a blank slide produces exactly one confirmed identifier", async () => {
