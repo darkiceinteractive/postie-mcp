@@ -1,0 +1,24 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.darkiceinteractive/postie-mcp",
+  "title": "Postie",
+  "description": "One self-hosted connector for all your Gmail and Microsoft mail, with per-account permissions.",
+  "version": "0.2.3",
+  "websiteUrl": "https://github.com/darkiceinteractive/postie-mcp#readme",
+  "repository": {
+    "url": "https://github.com/darkiceinteractive/postie-mcp",
+    "source": "github"
+  },
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://{server_address}/mcp",
+      "variables": {
+        "server_address": {
+          "description": "Host name of your own Postie server, without https:// or a path, for example postie.your-name.workers.dev",
+          "isRequired": true
+        }
+      }
+    }
+  ]
+}

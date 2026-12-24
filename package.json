@@ -1,7 +1,7 @@
 {
   "name": "postie-mcp",
-  "version": "0.2.2",
-  "description": "One Claude connector for all of your Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes. Self-hosted on Cloudflare Workers.",
+  "version": "0.2.3",
+  "description": "One MCP connector for all of your Gmail, Google Workspace, Outlook.com and Microsoft 365 mailboxes, with permissions for each account. Self-hosted on Cloudflare Workers. For Claude, ChatGPT, Codex and other MCP clients.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -11,8 +11,12 @@
     "microsoft-365",
     "google-workspace",
     "email",
+    "multi-account",
+    "self-hosted",
+    "ai-agents",
     "cloudflare-workers",
     "claude",
+    "chatgpt",
     "codex"
   ],
   "homepage": "https://github.com/darkiceinteractive/postie-mcp#readme",
