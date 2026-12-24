@@ -33,7 +33,7 @@ Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme
 
 The agent reads [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) and runs the installer one step at a time. It stops at every sign-in and console click and tells you what to click, shows you what it will deploy and waits for your yes, and never sees your Google client secret: you type that into your own terminal or your server's page. The link counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
 
-Claude's Gmail connector takes one Google account, and it can't be added twice. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com or Microsoft 365 accounts as you like and choose what Claude may do in each one.
+Claude's own connectors keep Google and Microsoft separate, and its Microsoft 365 connector takes one account at a time. Postie is a small server you run yourself that sits between Claude and your mail. You connect it once, then link as many Gmail, Google Workspace, Outlook.com or Microsoft 365 accounts as you like and choose what Claude may do in each one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
