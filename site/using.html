@@ -32,7 +32,7 @@
   <div class="page-head">
     <div class="wrap">
       <h1>Using it</h1>
-      <p class="lede">You manage accounts on the account page, on your own server. Then you talk to Claude as you normally do, and name an account when it matters.</p>
+      <p class="lede">You manage accounts on the account page, on your own server. Then you talk to your AI as you normally do, and name an account when it matters.</p>
     </div>
   </div>
 
@@ -41,11 +41,11 @@
       <h2>Adding and managing accounts</h2>
       <div>
         <dl class="board">
-          <div><dt>Add an account</dt><dd>Open your server address in a browser, sign in with your owner address, and add an account. Google asks you to approve access. Tick every permission.</dd></div>
-          <div><dt>Short name</dt><dd>Give each account a short name, such as <code>home</code> or <code>work</code>. In Claude you can name an account by its short name.</dd></div>
+          <div><dt>Add an account</dt><dd>Open your server address in a browser, sign in with your owner address, and add a Google or Microsoft account. The provider asks you to approve access. Tick every permission.</dd></div>
+          <div><dt>Short name</dt><dd>Give each account a short name, such as <code>home</code> or <code>work</code>. This is the name you use when you talk to your AI.</dd></div>
           <div><dt>Default account</dt><dd>Choose one account as the default.</dd></div>
-          <div><dt>Check an account</dt><dd>Check that an account is working. If it shows <strong>Needs permissions</strong>, a box was left unticked at Google: add it again and tick them all. If it shows <strong>Sign in again</strong>, access was revoked or expired: add it again.</dd></div>
-          <div><dt>Remove an account</dt><dd>Removing an account deletes its token and revokes it at Google.</dd></div>
+          <div><dt>Check an account</dt><dd>Check that an account is working. If it shows <strong>Needs permissions</strong>, a box was left unticked at Google or Microsoft: add it again and tick them all. If it shows <strong>Sign in again</strong>, access was revoked or expired: add it again.</dd></div>
+          <div><dt>Remove an account</dt><dd>Removing an account deletes its token, and revokes it at Google. For Microsoft, also remove the app in the account's own app permissions.</dd></div>
         </dl>
       </div>
     </div>
@@ -54,7 +54,7 @@
   <section class="band" id="switches">
     <div class="wrap">
       <h2>Permission switches</h2>
-      <p class="lede">Each account has its own switches, so what Claude may do in one account is separate from the others.</p>
+      <p class="lede">Each account has its own switches, so what your AI may do in one account is separate from the others.</p>
       <div class="split">
         <div>
         <dl class="board">
@@ -62,7 +62,7 @@
           <div><dt>Organise</dt><dd>Archive, mark read, star, label, trash.</dd></div>
           <div><dt>Draft</dt><dd>Write, reply and forward as drafts.</dd></div>
           <div><dt>Send</dt><dd>Send a draft. <span class="flag">Off until you switch it on.</span></dd></div>
-          <div><dt>Settings</dt><dd>Filters and send-as. <span class="flag">Off by default.</span> This one needs the optional settings permission at Google.</dd></div>
+          <div><dt>Settings</dt><dd>Gmail filters, Outlook inbox rules and send-as. <span class="flag">Off by default.</span> This one needs the optional settings permission at Google or Microsoft.</dd></div>
         </dl>
         <p>Individual tools can be switched on and off too. The switches are enforced on the server.</p>
         <div class="attn">
@@ -80,7 +80,7 @@
   <section class="band" id="requests">
     <div class="wrap">
       <h2>Example requests</h2>
-      <p class="lede">Name an account by its short name, or leave it out and search all accounts at once. Results say which account each came from.</p>
+      <p class="lede">Name an account by its short name, or ask for all of them and search up to 10 at once. Results say which account each came from.</p>
       <table class="stack">
         <caption>Examples, assuming accounts named home and work</caption>
         <thead><tr><th scope="col">You ask</th><th scope="col">Group it uses</th></tr></thead>
@@ -121,7 +121,7 @@
           <dd>
             <p>Run this, then run <code>/mcp</code> in Claude Code and authenticate.</p>
             <ul class="vals">
-              <li><span class="k">Command</span><code class="v">claude mcp add --transport http postie &lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
+              <li><span class="k">Command</span><code class="v">claude mcp add --transport http --scope user postie &lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
             </ul>
           </dd>
         </div>
@@ -131,13 +131,13 @@
             <ol class="steps compact">
               <li><p>Open Customize, then Connectors.</p></li>
               <li><p>Choose Add, then Add custom connector.</p></li>
-              <li><p>Enter a name and the connector address, then choose Continue, then Add.</p></li>
+              <li><p>Enter the connector address and choose Continue. Check the name, then choose Add.</p></li>
               <li><p>Choose Connect and sign in with the owner address.</p></li>
             </ol>
             <ul class="vals">
               <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
             </ul>
-            <p class="small muted" style="margin-top:.8rem">Custom connectors are available on Free (one connector), Pro, Max, Team and Enterprise plans.</p>
+            <p class="small muted" style="margin-top:.8rem">Custom connectors are available on every Claude plan. The Free plan allows one.</p>
           </dd>
         </div>
         <div>
@@ -150,6 +150,12 @@
             </ul>
           </dd>
         </div>
+        <div>
+          <dt>ChatGPT and others</dt>
+          <dd>
+            <p>The <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/clients.md">client guide</a> has the steps for ChatGPT, Gemini CLI, OpenCode, Qwen Code, Kimi Code and more.</p>
+          </dd>
+        </div>
       </dl>
     </div>
   </section>
@@ -158,7 +164,7 @@
     <div class="wrap margin">
       <h2>Updating</h2>
       <div>
-        <p class="lede">Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</p>
+        <p class="lede">Update the same way you set up. With the command, run <code>npx postie-mcp@latest</code>, with the same <code>--name</code> if you gave one. With the button, bring the latest version of the <a href="https://github.com/darkiceinteractive/postie-mcp">repository</a> into your copy on GitHub, and Cloudflare redeploys it. Your settings and linked accounts stay.</p>
         <div class="next">
           <p>Something not working? <a href="help.html#troubleshooting">Troubleshooting</a></p>
           <p><a href="help.html">Help and FAQ</a></p>
