@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseSecretNames, extractWorkersUrl, loginState } from "../lib/wrangler.mjs";
+import { parseSecretNames, extractWorkersUrl, loginState, isWorkerMissing } from "../lib/wrangler.mjs";
 import { parseWorkerName, stripJsonc, resolveWranglerCmd, loadProject } from "../lib/project.mjs";
 import { createRequire } from "node:module";
 import { readFileSync, existsSync, mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from "node:fs";
@@ -15,6 +15,19 @@ test("secret list parsing never guesses an empty list", () => {
   for (const bad of ["", "not json at all", '[]\n[{"name": "TOKEN_KEY"}]', '[warn] old version\n[{"name": "TOKEN_KEY"}]',
     '{"name": "TOKEN_KEY"}', '["TOKEN_KEY"]', '[{"type": "secret_text"}]', undefined, null]) {
     assert.equal(parseSecretNames(bad), null, String(bad));
+  }
+});
+
+// The first text is what wrangler 4.171.0 prints for `secret list` on a Worker that does not exist, and the last two are its other failures.
+test("only wrangler's own wording for a missing Worker counts as missing", () => {
+  const error = (text) => ({ code: 1, stdout: "\n", stderr: `\x1b[31m\u2718 \x1b[41;31m[\x1b[41;97mERROR\x1b[41;31m]\x1b[0m \x1b[1m${text}` });
+  assert.equal(isWorkerMissing(error('Worker "my-hub" not found.\x1b[0m\n\n  \n  If this is a new Worker, run `wrangler deploy` first to create it.')), true);
+  assert.equal(isWorkerMissing(error("A request to the Cloudflare API (/accounts/0/workers/scripts/my-hub/secrets) failed.\x1b[0m\n\n  This Worker does not exist on your account. [code: 10007]")), true);
+  for (const text of ["", "wrangler: command not found", "getaddrinfo ENOTFOUND api.cloudflare.com",
+    "More than one account available but unable to select one in non-interactive mode.",
+    "A request to the Cloudflare API (/accounts/0/workers/scripts/my-hub/secrets) failed.\x1b[0m\n\n  Authentication error [code: 10000]",
+    "A request to the Cloudflare API (/accounts/0/workers/scripts/my-hub/secrets) failed.\x1b[0m\n\n  internal error [code: 10001]"]) {
+    assert.equal(isWorkerMissing(error(text)), false, text);
   }
 });
 

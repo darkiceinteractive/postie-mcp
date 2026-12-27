@@ -1122,9 +1122,11 @@ export class Hub extends DurableObject<Env> {
   // fewer pages and messages per account (eventShare); what does not fit at all waits for the next round.
   async runEvents(): Promise<void> {
     const now = Date.now();
-    const owners = ownerEmails(this.env);
+    // Both come from the stored setup on a server set up in the browser.
+    const env = await this.live();
+    const owners = ownerEmails(env);
     const budget: Budget = { left: subrequestBudget(this.env) - 2 };
-    const { TOKEN_KEY } = await this.live();
+    const { TOKEN_KEY } = env;
     for (const s of this.subRows()) {
       if (budget.left < 1) break;
       try {

@@ -4,8 +4,10 @@
 // archive is the Archive folder, and filters are inbox rules. Whether a tool may run is decided in hub.ts.
 // Ids are Graph immutable ids, so they stay valid when a message moves folder (see graph.ts).
 import { fromB64, toB64 } from "./crypto";
-import type { Folders, GraphClient } from "./graph";
-import { MAX_ATTACHMENT_BYTES, ToolError, untrusted } from "./tool-common";
+import { ReauthRequired } from "./gmail";
+import { type Folders, type GraphClient, GraphError } from "./graph";
+import { MicrosoftAuthError } from "./microsoft";
+import { MAX_ATTACHMENT_BYTES, ToolError, replyTarget, untrusted } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
 type Address = { emailAddress?: { name?: string; address?: string } };
@@ -18,6 +20,7 @@ type GMsg = {
   toRecipients?: Address[];
   ccRecipients?: Address[];
   bccRecipients?: Address[];
+  replyTo?: Address[];
   receivedDateTime?: string;
   internetMessageId?: string;
   body?: { contentType?: string; content?: string };
@@ -53,6 +56,8 @@ const fmtList = (list: Address[] | undefined) => (list ?? []).map(fmtAddress).fi
 // Same rules as src/mime.ts: no control characters, one plain address, optional display name.
 export function recipient(raw: string): Address {
   if (/[\x00-\x1f\x7f]/.test(raw)) throw new ToolError("address contains a control character");
+  // The pattern below takes time that grows with the square of the length.
+  if (raw.length > 998) throw new ToolError("address is too long (limit 998 characters)");
   const value = raw.trim();
   const m = /^(.*?)\s*<([^<>]+)>$/.exec(value);
   const address = (m ? m[2] : value).trim();
@@ -464,28 +469,55 @@ export async function createDraft(ctx: ToolCtx, a: DraftIn & { to: string[]; sub
 
 export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; html_body?: string; reply_all: boolean }) {
   const g = graph(ctx);
-  const msgs = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime,from")).filter((m) => !m.isDraft);
-  const self = ctx.email.toLowerCase();
-  // Replying to one's own sent message would address the draft to oneself; answer the last message from someone else.
-  const others = msgs.filter((m) => (m.from?.emailAddress?.address ?? "").toLowerCase() !== self);
-  const last = others[others.length - 1] ?? msgs[msgs.length - 1];
-  if (!last) throw new ToolError("Thread has no messages to reply to.");
-  // createReply honours Reply-To and sets In-Reply-To and References itself.
-  const action = `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`;
+  const sent = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime,from,replyTo,toRecipients,ccRecipients,parentFolderId,internetMessageId")).filter((m) => !m.isDraft);
+  // A failed lookup does not stop the draft. The note says what could not be checked.
+  const folders = await g.folders().catch(() => undefined);
+  const binned = [folders?.junkemail, folders?.deleteditems].filter(Boolean);
+  const kept = sent.filter((m) => !m.parentFolderId || !binned.includes(m.parentFolderId));
+  const unchecked = binned.length < 2 ? "Could not check Junk and Deleted Items, so this may answer a message from there. Check the address before sending." : undefined;
+  const noSent = folders?.sentitems ? undefined : "Could not check Sent Items, so this may answer your own mail from another address. Check the address before sending.";
+  const skipped = kept.length === sent.length ? undefined
+    : kept.length ? "Messages in Junk or Deleted Items were skipped when choosing who to reply to."
+    : "The whole thread is in Junk or Deleted Items. Check the address before sending.";
+  // Mail to oneself is also in the Inbox, as a copy with the same internet message id.
+  const mine = new Set(sent.filter((m) => m.internetMessageId && m.parentFolderId && m.parentFolderId === folders?.sentitems).map((m) => m.internetMessageId));
+  const addressOf = (r: Address) => (r.emailAddress?.address ?? "").trim();
+  const target = await replyTarget<GMsg, Address>(kept.length ? kept : sent, { emailAddress: { address: ctx.email } }, a.reply_all, {
+    parties: (m) => ({ from: m.from ? [m.from] : [], to: m.toRecipients ?? [], cc: m.ccRecipients ?? [], sent: mine.has(m.internetMessageId) || (!!m.parentFolderId && m.parentFolderId === folders?.sentitems) }),
+    replyTo: (m) => m.replyTo ?? [],
+    addressOf,
+    textOf: (r) => (addressOf(r) ? fmtAddress(r) : r.emailAddress?.name?.trim() || "someone without a name or address"),
+    // Exchange may give a colleague as "/O=EXCHANGELABS/...", and takes it back.
+    usable: (address) => address.includes("@") || /^\/o=/i.test(address),
+  });
+  const note = [unchecked, noSent, skipped, target.note].filter(Boolean).join(" ");
+  // createReply sets In-Reply-To and References itself. It also picks recipients, and can pick the owner, so they are always set below.
+  const action = `messages/${enc(target.message.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`;
+  const recipientsSet = { toRecipients: target.to, ccRecipients: target.cc };
+  // Until this has worked the draft may be addressed to the wrong person, so a failure must not leave it there unsaid.
+  const finish = async (id: string, body: object) => {
+    try {
+      await g.request("PATCH", `messages/${enc(id)}`, { body });
+    } catch (e) {
+      await g.request("DELETE", `messages/${enc(id)}`).catch(() => {
+        const why = e instanceof GraphError || e instanceof ToolError ? `: ${e.message}` : ".";
+        throw new ToolError(`A draft with the wrong recipients is in Drafts and could not be deleted. Delete it in Outlook. The recipients could not be set${why}`, { cause: e });
+      });
+      throw e;
+    }
+  };
   let d: GMsg;
-  if (a.html_body === undefined) d = await g.request<GMsg>("POST", action, { body: { comment: a.body } });
-  else {
+  if (a.html_body === undefined) {
+    d = await g.request<GMsg>("POST", action, { body: { comment: a.body } });
+    await finish(d.id, recipientsSet);
+  } else {
     // A comment is plain text. Create the reply empty, then put the HTML above the quoted original Exchange added.
     d = await g.request<GMsg>("POST", action, { body: {} });
     const quoted = d.body?.contentType?.toLowerCase() === "html" ? d.body.content ?? "" : textAsHtml(d.body?.content ?? "");
     const content = /<body[^>]*>/i.test(quoted) ? quoted.replace(/<body[^>]*>/i, (tag) => `${tag}${a.html_body}`) : `${a.html_body}${quoted}`;
-    await g.request("PATCH", `messages/${enc(d.id)}`, { body: { body: { contentType: "html", content } } });
+    await finish(d.id, { body: { contentType: "html", content }, ...recipientsSet });
   }
-  // Reply-all lists the user among the recipients, so they are left out, unless the thread is a note to self.
-  const all = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter(Boolean);
-  const to = all(d.toRecipients).filter((x) => x.toLowerCase() !== self);
-  const cc = all(d.ccRecipients).filter((x) => x.toLowerCase() !== self);
-  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: to.length || cc.length ? to : all(d.toRecipients), cc };
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: target.to.map(addressOf), cc: target.cc.map(addressOf), ...(note ? { note } : {}) };
 }
 
 /** createForward builds a draft that quotes the original, with `body` as the comment above it. */
@@ -511,11 +543,22 @@ export async function deleteDraft(ctx: ToolCtx, a: { draft_id: string }) {
   return { account: ctx.alias, draft_id: a.draft_id, deleted: true };
 }
 
+const SEND_UNKNOWN = "The mail may have been sent. Check Sent before trying again.";
+
+// A refusal means nothing went. A server error, a timeout or a lost answer leaves that unknown, so the message says to check.
+function sendFailure(e: unknown): unknown {
+  if (e instanceof GraphError) return e.status < 500 ? e : new GraphError(e.status, `${e.message.replace(/\.$/, "")}. ${SEND_UNKNOWN}`);
+  if (e instanceof ToolError || e instanceof ReauthRequired || e instanceof MicrosoftAuthError) return e;
+  return new ToolError(SEND_UNKNOWN);
+}
+
 /** Send answers with no body, so the draft id is reported as message_id. */
 export async function sendDraft(ctx: ToolCtx, a: { draft_id: string }) {
   const g = graph(ctx);
   const cur = await draftOnly(g, a.draft_id);
-  await g.request("POST", `messages/${enc(a.draft_id)}/send`);
+  await g.request("POST", `messages/${enc(a.draft_id)}/send`).catch((e) => {
+    throw sendFailure(e);
+  });
   return { account: ctx.alias, message_id: a.draft_id, thread_id: cur.conversationId, sent: true };
 }
 

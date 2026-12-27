@@ -5,6 +5,7 @@
 import type { Env } from "./env";
 import { GoogleAuthError, refreshAccessToken, type TokenResponse } from "./google";
 import { DEAD_GRANT, MicrosoftAuthError } from "./microsoft";
+import { ToolError } from "./tool-common";
 
 export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
 
@@ -88,6 +89,8 @@ export class TokenCache {
   }
 }
 
+const SEND_UNCONFIRMED = "The mail may have been sent. Check Sent before trying again.";
+
 type Query = Record<string, string | number | string[] | undefined>;
 
 /** Gmail requests for one account. See request() for the retry rule. */
@@ -106,7 +109,8 @@ export class GmailClient {
   }
 
   // `path` is relative to users/me. An array query value repeats its key. Errors throw GmailError.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown } = {}): Promise<T> {
+  // `unconfirmed` replaces the message of any failure that leaves open whether Gmail carried the request out.
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; unconfirmed?: string } = {}): Promise<T> {
     const url = new URL(`${this.base()}/gmail/v1/users/me/${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) {
       if (v === undefined) continue;
@@ -116,6 +120,9 @@ export class GmailClient {
     // `search`) cannot each trigger a retry and a refresh.
     const mayRetry = this.retryOn401 && !this.used;
     this.used = true;
+    const lost = (error: unknown): never => {
+      throw opts.unconfirmed ? new ToolError(opts.unconfirmed) : error;
+    };
     let rejected: AccessToken | undefined;
     for (let attempt = 0; ; attempt++) {
       const access = await this.tokens.get(rejected);
@@ -128,16 +135,16 @@ export class GmailClient {
           ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      });
+      }).catch(lost);
       if (res.status === 401 && attempt === 0 && mayRetry) {
         await res.body?.cancel().catch(() => {});
         continue;
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        throw new GmailError(res.status, data?.error?.message ?? `Gmail API ${res.status}`);
+        throw new GmailError(res.status, (res.status >= 500 && opts.unconfirmed) || (data?.error?.message ?? `Gmail API ${res.status}`));
       }
-      return (res.status === 204 ? {} : await res.json()) as T;
+      return (res.status === 204 ? {} : await res.json().catch(lost)) as T;
     }
   }
 
@@ -195,7 +202,7 @@ export class GmailClient {
   }
   // The only call in this file that sends mail. tools.ts puts it in the send group, which is off by default.
   sendDraft(id: string) {
-    return this.request("POST", "drafts/send", { body: { id } });
+    return this.request("POST", "drafts/send", { body: { id }, unconfirmed: SEND_UNCONFIRMED });
   }
   listFilters() {
     return this.request("GET", "settings/filters");

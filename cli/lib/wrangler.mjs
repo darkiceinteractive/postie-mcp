@@ -40,6 +40,18 @@ export function parseSecretNames(text) {
   return null;
 }
 
+/** True when a `wrangler secret list` that failed says the Worker does not exist, in wrangler's own words or by the API codes it reads that from. */
+export function isWorkerMissing(result) {
+  return /Worker "[^"]+" not found|\[code: (?:10007|10090)\]/.test(`${result.stdout}${result.stderr}`);
+}
+
+/** The first error wrangler names and the line that explains it, or all of the text when it names none. A stack trace can follow, so the end of the text is no use. */
+export function errorReason(text) {
+  const plain = (text ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+  const m = /\[ERROR\]\s+(.+)(?:\s*\n[ \t]+(\S.*))?/.exec(plain);
+  return m ? [m[1], m[2]].filter(Boolean).map((s) => s.trim()).join(" ") : plain;
+}
+
 /** The first workers.dev address in the text, or null. */
 export function extractWorkersUrl(text) {
   const m = /https:\/\/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.workers\.dev/.exec(text ?? "");

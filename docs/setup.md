@@ -169,7 +169,7 @@ More in [troubleshooting](troubleshooting.md). Still stuck? [Open an issue](http
 
 ## Updating later
 
-Update the same way you set up. If you used the command, run `npx postie-mcp@latest`, with the same `--name` if you gave one. If you used the button, bring the latest version of this repository into your copy on GitHub, and Cloudflare redeploys it. Your settings and linked mailboxes stay either way.
+Update the same way you set up. If you used the command, run `npx postie-mcp@latest`, with the same `--name` if you gave one. If you used the button, bring the latest version of this repository into your copy on GitHub, and Cloudflare redeploys it. Your settings and linked mailboxes stay either way. Don't run the command against a server you set up with the button: it keeps its own encryption key, and the installer refuses to replace it.
 
 ## Next
 

@@ -94,7 +94,7 @@ These act on a whole thread and take **`thread_id`**, apart from `create_label`.
 | `archive` | Moves a thread out of the inbox | |
 | `mark_read` | Marks a thread read | `read` (default `true`, use `false` for unread) |
 | `star` | Stars a thread | `starred` (default `true`, use `false` to unstar) |
-| `modify_labels` | Adds and removes labels by name or id | `add`, `remove` (lists) |
+| `modify_labels` | Adds and removes labels by name or id. It does not set Trash, Spam, Sent or Draft. Use `trash` and `untrash` for Trash, and mark or clear spam in Gmail or Outlook. Sent and Draft are set by the mail service | `add`, `remove` (lists) |
 | `create_label` | Creates a label. On Microsoft accounts it needs the optional [settings permission](#settings) | **`name`** |
 | `trash` | Moves a thread to the trash | |
 | `untrash` | Restores a thread from the trash | |
@@ -120,7 +120,16 @@ Drafts are saved in the mailbox, ready to review in Gmail or Outlook.
 
 ### `reply_draft`
 
-Drafts a reply in an existing thread and keeps it threaded.
+Drafts a reply in an existing thread and keeps it threaded. Messages in Spam, Junk, Trash or Deleted Items are passed over when choosing who to reply to, unless the whole thread is there.
+
+The reply answers the newest message:
+
+- From someone else: it goes to their Reply-To address, or to the sender. `reply_all` adds the other To and Cc people as Cc.
+- From your own address, as a website form sends it, with the visitor in Reply-To: it goes to the visitor, and the result says so. When this cannot be told from mail you sent, the result names whoever is not on the reply.
+- Your own: it goes to the people in To, and `reply_all` adds the Cc people. If To has only you, it goes to the Cc people.
+- Your own, with nobody else in To or Cc: it answers the last message from someone else, and the result says yours was skipped. If there is none, a note to yourself is answered to you. A message you sent only to Bcc addresses is answered to the people an earlier message of yours went to, and refused when there is no such message.
+
+The account's own address is left out in every other case. Another address you send from may stay on the draft. The `to` and `cc` in the result are what is on the draft. Anyone whose address cannot be read is left out too, and the result names them.
 
 | Input | Type | Default |
 |---|---|---|
@@ -131,11 +140,11 @@ Drafts a reply in an existing thread and keeps it threaded.
 
 ### `forward_draft`
 
-Drafts a forward with the original message quoted. Takes **`message_id`**, **`to`** and an optional `body`. On Gmail, attachments are not carried over.
+Drafts a forward with the original message quoted. Takes **`message_id`**, **`to`** and an optional `body`. Gmail drafts leave the original's attachments off. Outlook drafts carry them, so check the draft before sending.
 
 ### `update_draft`
 
-Replaces a draft's body. Takes **`draft_id`** and **`body`**, and optionally `html_body`, `to`, `cc`, `bcc` and `subject`. Recipients and subject you leave out stay as they are.
+Replaces a draft's body. Takes **`draft_id`** and **`body`**, and optionally `html_body`, `to`, `cc`, `bcc` and `subject`. Recipients and subject you leave out stay as they are. A Gmail draft with an attached or inline file, or with a recipient that cannot be read, is refused: edit it in Gmail, or make a new draft.
 
 ### `delete_draft`
 
