@@ -63,7 +63,7 @@ Before proposing a stable release, use an isolated Worker and dedicated accounts
 3. Disable a tool for one account, confirm it is refused without reconnecting and verify a second account still works. Restore the switch and repeat. Check revoked and restored access with a test account.
 4. Reconnect the client and restart the test host. Repeat reads after real provider token expiry and the next day. Check that scopes, account selection and switches persist.
 5. Check a slow read through the deployed proxy for an early progress event and one final result. Check finite discovery with and without gzip. Record failures, partial results and any need to relink.
-6. Rehearse an upgrade from the prior stable version on the test installation. Verify the same linked accounts and permissions afterwards. Do not release the candidate until the checks pass and the owner approves it.
+6. Run `npm run test:upgrade`, then rehearse an upgrade from the prior stable version on the test installation. Verify the same linked accounts and permissions afterwards. Do not release the candidate until the checks pass and the owner approves it.
 
 ## Owner release
 
@@ -121,4 +121,9 @@ After npm approval a version number cannot be used again.
 3. Revert the merge on main with a pull request, so that the Deploy button copies the previous code.
 4. Fix forward under a new version number, such as `0.3.1`.
 
-A server that was already upgraded stays as it is until its owner deploys again, for example with `npx postie-mcp@0.2.2 deploy` and the same areas. The Worker configuration is the same in both versions, but `0.2.2` has not been tested against data written by `0.3.0`. Rehearse that on the test installation before advising it.
+A server that was already upgraded stays as it is until its owner deploys again, for example with `npx postie-mcp@0.2.2 deploy` and the same areas. [`npm run test:upgrade`](live-tests.md#upgrade-and-rollback-rehearsal) goes back to `0.2.2` on data written by `0.3.0`, with fake providers. Rehearse it on the test installation before advising it, and tell owners this first:
+
+- `0.2.2` takes a Zoho account for a Google one, so Check or Remove there sends its token to Google. Remove Zoho accounts before going back.
+- `0.2.2` has no area addresses. Only connectors on `/mcp` keep working.
+- Calendar webhooks get nothing more, and no notice says so. On a server set up in the browser, mail webhooks end.
+- `0.2.2` does not keep variables set in the Cloudflare dashboard when it is deployed. Note them down first.

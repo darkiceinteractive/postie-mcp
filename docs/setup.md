@@ -79,11 +79,11 @@ Each mailbox has its own switches:
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
 | Calendar | List calendars and events, open one event, find free time | on |
-| Calendar changes | Create, change and delete events that have no guests | on |
-| Invites | Create, change or delete events that have guests, and answer invitations | off |
-| Files | Search, list, open and read files in Google Drive or OneDrive | on |
+| Calendar changes | Create, change and delete your own events that have no guests | on |
+| Invites | Create, change or delete events that have guests, change or delete events someone else organises, and answer invitations | off |
+| Files | Search, list, open and read files in Google Drive, OneDrive or Zoho WorkDrive | on |
 | File changes | Make folders, upload, rename, move and trash files | on |
-| Share | Share a file with people by email | off |
+| Share | Share a file with people by email, or file something into a folder that others can see | off |
 | Contacts | Search and read contacts, list contact groups | on |
 | Contact changes | Create and update contacts, save a suggested contact | on |
 | Delete contacts | Delete a contact | off |
@@ -107,7 +107,7 @@ On Zoho accounts, Settings allows sender address lookup. Filters are unavailable
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
-The three calendar switches only matter for a mailbox that was given the Calendar service (see below). Anything that invites other people, or answers an invitation, stays off until you switch Invites on for that mailbox.
+The three calendar switches only matter for a mailbox that was given the Calendar service (see below). Anything that invites other people, changes an event someone else organises or answers an invitation stays off until you switch Invites on for that mailbox.
 
 ### Services and permissions
 
@@ -179,7 +179,7 @@ To add permissions, open the linked account, choose the area and select **Allow*
 
 | Optional area | Reading | Additional permissions for changes |
 | --- | --- | --- |
-| Calendar | `ZohoCalendar.calendar.READ`, `ZohoCalendar.event.READ`, optional `ZohoCalendar.freebusy.READ` | `ZohoCalendar.event.CREATE`, `.UPDATE` and `.DELETE`. Updates, deletion and responses also require the Invites switch. |
+| Calendar | `ZohoCalendar.calendar.READ`, `ZohoCalendar.event.READ`, optional `ZohoCalendar.freebusy.READ` | `ZohoCalendar.event.CREATE`, `.UPDATE` and `.DELETE`. Updates, deletion and responses also need `ZohoCalendar.event.READ` and the Invites switch. Repeating events are refused. |
 | Contacts | `zohocontacts.contactapi.READ` | `zohocontacts.contactapi.CREATE` and `.DELETE`. Edit Zoho contacts separately requests `.UPDATE`. Avoid simultaneous edits in other apps. |
 | Tasks | `ZohoMail.tasks.READ` | `ZohoMail.tasks.CREATE`, `.UPDATE` and `.DELETE` |
 | WorkDrive | `WorkDrive.files.READ`, `WorkDrive.users.READ`, `WorkDrive.team.READ`. Search adds `ZohoSearch.securesearch.READ` and download adds `ZohoFiles.files.READ`. | `WorkDrive.files.CREATE`, `.UPDATE` and separate `WorkDrive.files.sharing.CREATE` |
@@ -190,17 +190,19 @@ To add permissions, open the linked account, choose the area and select **Allow*
 
 Calendar and Contacts are limited to US and Australian accounts. Cliq excludes UAE accounts. Writer consent alone does not enable WorkDrive file operations in Postie.
 
-WorkDrive lists **My Folders** when one team is available. For multiple teams, supply a folder ID. Sharing results cover recognised direct users only. They can omit inherited, team and link access. For calendar reads, supply a time range with offsets. When an all-day event lacks time zone information, omit the calendar ID to let Postie look up the calendar's time zone.
+WorkDrive lists **My Folders** when one team is available. For multiple teams, supply a folder ID. Sharing results cover recognised direct users only. They can omit inherited, team and link access. Filing into a folder outside your own My Folders needs the Share switch. For calendar reads, supply a time range with offsets. When an all-day event lacks time zone information, omit the calendar ID to let Postie look up the calendar's time zone.
 
 ### Zoho Mail behaviour
 
 - Threads are Zoho conversations. A message that is not in a conversation is its own thread.
 - Labels are Zoho tags. Archive moves mail to the Archive folder, star is the important flag, and trash moves mail to Trash.
 - `list_send_as` returns configured addresses with their enabled and verification states. `list_filters` and `create_filter` are unavailable.
-- Search uses Zoho's search. Free text is searched anywhere in the message, and an `OR` query is refused.
+- Search uses Zoho's search. Free text is searched anywhere in the message, and an `OR` query is refused. So are Gmail operators that Zoho cannot apply, such as `larger:` and `filename:`.
+- `reply_draft` goes to the people you wrote to when the latest message is your own. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. Messages in Spam or Trash are passed over, unless the whole conversation is there.
 - `update_draft` makes a new draft with your changes and deletes the old one, so the draft has a new id afterwards. Zoho can't edit a draft in place.
-- `send_draft` sends a copy of the draft and then deletes the draft, as Zoho can't send an existing draft. If the send fails, the draft stays. If it is sent but the delete fails, the result says so, and the draft is still there. It never sends twice.
-- `forward_draft` makes a new draft that quotes the original and carries its attachments.
+- `send_draft` sends a copy of the draft and then deletes the draft, as Zoho can't send an existing draft. If the send fails, the draft stays. If it is sent but the delete fails, the result says so, the draft is still there, and Postie refuses to send it again. If the answer is lost, the result says the mail may have been sent. Check Sent before trying again.
+- `update_draft` and `send_draft` refuse a draft with an image inside the text, or with an attachment over 1,000,000 bytes. Finish that draft in Zoho Mail.
+- `forward_draft` makes a new draft that quotes the original and carries its attachments. Files over 1,000,000 bytes are left off and named.
 - Zoho adds `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account. Postie can't remove them.
 
 `npx postie-mcp zoho-steps --url <your address>` prints these steps with your values filled in.
@@ -241,6 +243,7 @@ Results say which account each message came from. To add another mailbox later, 
 | `redirect_uri_mismatch` | A redirect URI does not match your address exactly. Check both in the Google client. |
 | Publish app is greyed out | Fill in all 3 Branding fields first. |
 | A mailbox shows "Sign in again" after about a week | The Google app is still in Testing. Publish it, then add the mailbox again. |
+| A mailbox shows "Cannot be read" | The server's `TOKEN_KEY` changed. Restore the previous key, or add the mailbox again. |
 | A mailbox shows "Needs permissions" | A box was left unticked on the consent screen. Add it again and tick them all. |
 | A work account is refused | The organisation's administrator has to allow your Google or Entra app. |
 | Zoho says the redirect URI is invalid | The client must be a Server-based Application, and its redirect URI must be exactly `<your address>/zoho/callback`. |
@@ -251,6 +254,12 @@ More in the [README](../README.md#help). Still stuck? [Open an issue](https://gi
 
 ## Updating later
 
-Sync your copy of the repository on GitHub and Cloudflare redeploys it. Your settings and linked mailboxes stay.
+If you set the server up in the browser, sync your copy of the repository on GitHub and Cloudflare redeploys it. Your settings and linked mailboxes stay. `npx postie-mcp` and `npx postie-mcp secrets` stop on such a server without setting any secret, because the server keeps its own token key.
 
-For a command-line installation, run `npx postie-mcp@latest` and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off.
+For a command-line installation, run `npx postie-mcp@latest` and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. The guided setup and `deploy --yes` stop before deploying if they cannot check for an existing server, and on a server that was set up in the browser.
+
+Variables you set in the Cloudflare dashboard, such as `PUBLIC_URL` or `SUBREQUEST_BUDGET`, are kept when the server is redeployed. If `POSTIE_AREAS` holds a list of areas, an area added by a later version stays off until you add it to the list.
+
+### Replacing the token key
+
+`TOKEN_KEY` encrypts every saved sign-in. Leave it alone unless you have a reason to replace it. `npx postie-mcp secrets --rotate-token-key` sets a new one. On a server set up in the browser it needs `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `OWNER_EMAILS` in the environment. Afterwards you must link every account again. Microsoft and Zoho app details saved on the accounts page and webhook signing secrets can no longer be read, so enter the details again and have each app subscribe again.

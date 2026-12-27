@@ -24,7 +24,7 @@ node test/ui/stub-server.mjs
 
 [docs/architecture.md](docs/architecture.md) explains how a request moves through the code and where to make common changes. In short:
 
-- `src/`: the server. `tools.ts` has one row per tool, with the Microsoft version of each in `outlook-tools.ts` and the Zoho version in `zoho-tools.ts`. `hub.ts` is the Durable Object that stores accounts and decides whether a tool may run.
+- `src/`: the server. `areas.ts` lists the areas, and each area has one row per tool. Mail rows are in `mail-tools.ts`, with the Microsoft version of each in `outlook-tools.ts` and the Zoho version in `zoho-tools.ts`. `hub.ts` is the Durable Object that stores accounts and decides whether a tool may run.
 - `public/`: the account page. Plain HTML, CSS and JavaScript. Styles are written in `ui/app.css` and built with `npm run build:css`.
 - `cli/`: the installer behind `npx postie-mcp`. Node built-ins only.
 - `install-link/`: a small separate Worker that serves `AI-AUTO-SETUP.md` to coding agents and counts fetches by source.
@@ -36,7 +36,7 @@ node test/ui/stub-server.mjs
 ## Rules
 
 - Never put a secret value in code, tests, examples or docs. Test addresses use `example.test`.
-- A tool is one row in `src/tools.ts` plus its handler. Whether it may run is decided in `src/hub.ts`, never in the page or the client.
+- A tool is one row in its area's tools file plus its handlers. Whether it may run is decided in `src/hub.ts`, never in the page or the client.
 - Mail goes out only as a draft, then `send_draft`. Outgoing mail carries no added headers.
 - No new runtime dependencies without discussing it first. Pin exact versions.
 - The account page works under a strict Content Security Policy: no inline styles or scripts.
@@ -54,6 +54,5 @@ Sign off each commit with `git commit -s` to confirm this. Pull requests without
 
 ## Ideas that would help
 
-- Calendar and Drive for the same linked accounts.
 - Other mail providers.
 - Testing the Docker path and writing it up.

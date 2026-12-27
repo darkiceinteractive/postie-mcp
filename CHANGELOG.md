@@ -8,7 +8,6 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Added
 
-- A connect, disconnect and permission matrix, `npm run test:matrix`, that now gates every build.
 - Nine areas: Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. What each provider supports differs, see [provider coverage](docs/provider-coverage.md).
 - Zoho accounts, including Zoho Mail, alongside Google and Microsoft.
 - A connector address for each area, such as `/mcp/calendar`, and `/mcp/smart` for account lookup, saved access status and person search.
@@ -16,11 +15,28 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - Area selection at install time.
 - A step-by-step wizard for adding accounts, a row of area icons on each account and a way to request several permissions at once.
 - Polling and signed webhooks for changes in a fixed window on one calendar.
+- The accounts page lists every webhook, with its account, the host it sends to, its expiry, state and last error, and a Remove button.
+- Files in Google shared drives can be searched, listed, opened, exported and changed. An incomplete search says so.
+- Search results mark a conversation that holds an unsent draft with `has_draft`.
 - Skills for copying document text and sheet values between providers and for one-way calendar copies.
+- A connect, disconnect and permission matrix, `npm run test:matrix`, that gates every build, and a rehearsal of the upgrade from 0.2.2 and back, `npm run test:upgrade`.
 
 ### Changed
 
 - `tools/list` no longer hides tools that are switched off. The list stays stable and the call is refused instead.
+- Every tool refuses an argument it does not list, and names it. It used to ignore the argument and report success.
+- Replies: `reply_draft` picks the recipients the same way on Gmail, Outlook and Zoho. If the latest message is your own, the reply goes to the people you wrote to. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. Messages in Spam or Trash are passed over and the result says so. A message that names nobody to reply to is refused.
+- Drafts: `update_draft` refuses a Gmail draft with attached or inline files instead of removing them. On Zoho, `update_draft` and `send_draft` refuse a draft with an image inside the text. On Gmail and Zoho, a draft with a recipient that cannot be read is refused instead of losing that person, unless you give a new list in its place.
+- Labels: `modify_labels` and `create_filter` can no longer set Spam, Trash, Sent or Draft.
+- Search: Outlook and Zoho refuse Gmail operators they cannot apply, such as `larger:` and `filename:`, instead of returning nothing. `newer:` and `older:` now work there. A label that does not exist is refused by name.
+- Search: a query over 2,000 characters is refused on every provider.
+- Search: Outlook also takes its own `body:`, `attachment:`, `participants:`, `recipients:`, `importance:` and `kind:`.
+- Calendar: changing or deleting an event that someone else organises, or whose guest list is hidden, needs the Invites switch.
+- Calendar: changing, deleting or answering a repeating Zoho event is refused, because Zoho applies the change to every occurrence. Changing the description of an Outlook online meeting is refused, because it removed the join link.
+- Files: uploading, creating or moving something into a folder that other people can see, or that someone else owns, needs the Share switch. A folder in the trash is refused.
+- Files: reading a file as text is refused when it is not UTF-8. `replace_document_text` refuses text that also appears in a date, person or link chip.
+- Installer: the guided setup and `secrets` stop on a server that was set up in the browser, because a new token key would cut off every linked account. The guided setup and `deploy --yes` also stop when they cannot check for an existing server.
+- Saving the setup page again is refused if the owner list leaves out the owner who is signed in.
 - An MCP request over 4 MiB is refused with HTTP 413.
 - Long reads can report progress before the final result.
 - Every pull request now passes one required check that covers types, tests with coverage floors, the installer on Linux, macOS and Windows, the interface, the package, a self-hosted start, a performance budget and workflow lint. A release is staged only from a commit whose CI passed. An optional nightly run checks a separate test server.
@@ -40,9 +56,45 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - `events/poll`, webhooks and `check_new_mail` work through any number of mailboxes in turn. They used to stop at 12 or more (#44).
 - A revoked or expired sign-in asks for a new sign-in, and a missing permission asks for that permission only, while the other areas keep working (#74).
 - `reply_draft` on Gmail works in very long threads and in threads with a malformed message id.
+- Replies: a follow-up to mail sent from a send-as alias goes to the recipient, not back to you. Reply all leaves out your plus addresses, lists each person once and works on mail to a group or to undisclosed recipients. An Outlook reply draft whose recipients cannot be set is deleted.
+- Replies: everyone in an address list with semicolons, loose quotes or loose brackets is kept, and anyone who has to be left out is named in the note. An old address in a comment behind a name is not taken for a person. On Zoho Mail the reply goes to the Reply-To address when the sender set one.
+- Sending: a second `send_draft` call while the first is running no longer sends the mail twice, and a Zoho draft that was sent but could not be deleted cannot be sent again. When the answer to a send is lost, the result says the mail may have been sent and to check Sent.
+- Forwarding: Outlook and Zoho list the attachments carried onto the draft, and Gmail says when the quoted text is incomplete.
+- Gmail: a message with a plain footer, or with text split around a file, is read in full. The text of an attached email is no longer shown as the sender's own. A message too large to return says so instead of reading as empty.
+- HTML mail reads correctly on Gmail and Zoho, with table cells kept apart and symbols such as pound and euro signs decoded. Very large HTML messages and address lists built to be slow no longer stall.
+- Zoho Mail: quoted text is kept when reading, forwarding and sending, and plain text with an address in angle brackets is no longer treated as HTML.
+- Search: an unsent draft is no longer shown as the latest message, and a Gmail thread deleted during a search no longer fails the whole search.
+- Search: Outlook looks past the newest 50 messages for starred, labelled and unread mail and for dates, and says when older mail was not checked. Zoho reads dates in the mailbox's own time zone, so mail near the edge of a range is no longer missed. Zoho looks beyond the Inbox for unread, starred and all mail, and includes Spam and Trash when asked. A Zoho label search includes archived and sent mail.
+- Search: Outlook and Zoho answer a condition given twice, `OR` beside a filter, a space after a colon or an empty condition as Gmail would, or refuse it with what to write instead. They used to answer a different question. An excluded group such as `-(tax bill)`, which Outlook answers with nothing, is written out word by word.
+- Search: on Outlook, two conditions on the same field, such as `subject:tax subject:bill`, must both match, where either one was enough. On Outlook and Zoho, `label:INBOX`, `label:UNREAD` and the other built-in labels work, a label is found as Gmail finds it (`label:tax-2026` for "Tax 2026"), `AND` can be written out, and `from:(me OR alice)` means you. Titles such as `Review - Q3 (draft)` and `Weekly: planning` can be searched as plain words.
+- Adding the Inbox label to mail in Trash or Junk on Outlook and Zoho no longer reports success when nothing moved.
+- Calendar: a Zoho event with no length no longer stops a list, and an event with times that cannot be read is left out with a note instead of failing the whole list.
+- Calendar: Google lists no longer miss events after a short or empty page, and all-day events come before the timed events of the same day.
+- Calendar: adding a guest keeps the other guests' answers on Google, and keeps optional guests and rooms on Outlook. Moving an Outlook or Zoho event without naming a time zone keeps the event's own zone.
+- Outlook Calendar: times in the hour repeated when daylight saving ends are kept, and a change that was made is no longer reported as failed when only reading it back failed.
+- Google Docs: a document with images, chips or page breaks can be read, with placeholders. Tab ids such as `t.0` are accepted, a read lists the other tabs, and appended text starts a new paragraph.
+- Slides, Word and PowerPoint: tables and word art in Google Slides are read, PowerPoint line breaks and Word non-breaking hyphens are kept, and Word text boxes and moved text are read once.
+- Files: `get_file` says when Google withholds a file's sharing list, and a Google spreadsheet read as text says it holds the first sheet only.
+- Contacts: Outlook search and `find_person` also read other contact folders and say when one could not be read. Names match however their accents and apostrophes are typed, and names in scripts such as Hindi and Thai are accepted. One contact with several addresses counts as one person.
+- Contacts: updating emails or addresses keeps the labels of the entries that did not change, and a second Outlook postal address no longer moves the first. A contact that was already deleted is not changed.
+- Tasks: Microsoft To Do dates, times and reminders are right in every Windows time zone, and one that cannot be converted is left blank with a note. When Microsoft keeps only the date of a due time, the result says so. A Google task that was already deleted is not changed.
+- Teams: `list_chat_spaces` no longer fails when more than 50 results are asked for.
+- Accounts: a revoked sign-in is noticed everywhere, and an account that recovers works again on the next call. Google and Microsoft sign-in errors name the cause.
+- Accounts: after `TOKEN_KEY` changes, accounts show "Cannot be read" and say what to do. Restoring the old key brings them back. A key of the wrong length shows a page that explains it.
+- Accounts: removing, linking or choosing a default account is no longer undone by a late answer from the provider.
+- Webhooks: one that waits for a switch, a sign-in or the Mail area says so and carries on by itself, and mail already queued is held and delivered later instead of being dropped. A calendar webhook ends with a notice when its account is removed or replaced.
+- Webhooks: a mailbox with no new mail for a week is no longer reported as having skipped mail, and a message moved back to the inbox is not normally reported as new again. Renaming an account no longer drops an event that is waiting for a retry.
+- Webhooks: messages stay small on busy Outlook accounts, so receivers with a 100 KB limit accept them. An app can subscribe again after `TOKEN_KEY` changes.
+- Updates keep the variables set in the Cloudflare dashboard, such as `PUBLIC_URL`.
+- Self-hosting: a server behind an HTTPS proxy accepts the sign-ins it issues, and the Docker image builds on arm64.
+- Installer: on Windows, a list of areas is passed on correctly when wrangler runs through npx.
 
 ### Security
 
+- A webhook ends, with a signed `terminated` notice, when the app that set it up no longer has access. Before, it kept receiving the sender, recipients and subject of new mail.
+- Removing an account, turning a switch off or ending an app's access stops calls that are in progress before their next request to the provider. If a change had already begun, the message says so.
+- Attendee text that could be read as two different addresses is refused, so a crafted entry cannot invite someone while Invites is off.
+- Private host names written with a trailing dot are refused as webhook addresses.
 - Tighter checks on account identity and event subscriptions.
 - Tighter checks on the headers of outgoing Gmail drafts. Control and line separator characters are refused, header values have a length limit, addresses are parsed in linear time and long lines are folded. A display name that only looks like an encoded word is quoted, so it cannot hide a second recipient.
 
@@ -50,7 +102,16 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 - With the installer, include every area you want to keep. Areas you leave out are switched off. The wizard offers Mail only unless you say otherwise.
 - A server with no `POSTIE_AREAS` setting, such as one deployed from the GitHub copy, offers all areas. Each area still needs its provider permission and account switches.
+- If you set the server up with the deploy button, update it by syncing your copy of the project on GitHub. `npx postie-mcp` stops on that server without changing it.
 - If you tried the preview on a separate Worker, pass `--name` with that Worker's name to keep updating it.
+- A saved prompt or script that passes an argument a tool does not list now gets an error that names the argument. Remove it.
+- On Outlook, a reply after your own latest message goes to the people you wrote to, not to the last other person in the thread. Check the recipients in the draft.
+- A Gmail draft with files can no longer be changed with `update_draft`. Edit it in Gmail, or write a new draft.
+- `modify_labels` and `create_filter` refuse Spam, Trash, Sent and Draft. Use `trash` and `untrash`, and mark spam in the mail app.
+- Outlook searches that use Gmail operators such as `larger:` or `filename:` are refused. Leave the operator out.
+- A webhook on one account carries on, unless its name now means another account. In that case it ends and the app must subscribe again. Mail that was waiting for delivery during the upgrade arrives as a `gap` notice.
+- A webhook set up on 0.2 is tied to its app only once the app renews it. Check the list on the accounts page and remove any you do not know.
+- Before you go back to 0.2.2, remove your Zoho accounts. 0.2.2 takes them for Google accounts and would send their tokens to Google. See [how to roll back](docs/release.md#rollback).
 
 ## [0.2.2] - 2026-12-18
 

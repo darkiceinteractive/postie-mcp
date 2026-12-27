@@ -13,6 +13,7 @@ Uses the Postie connector's tools. If they aren't available, tell the user to co
 2. Call `search` with `account: "all"` and queries such as:
    - `(receipt OR invoice OR "order confirmation" OR "tax invoice") after:... before:...`
    - `has:attachment (invoice OR receipt) after:... before:...`
+   Zoho accounts refuse `OR`. Search each of them by name, one word at a time: `invoice after:... before:...`, then `receipt after:... before:...`.
    `max_results: 25` each. If a result has `more: true`, or the user has several accounts linked (each account then gets fewer results), search one account at a time and split the period into months.
 3. Open each thread with `get_thread`. Read the amount, currency, tax (GST or VAT), date, supplier and invoice number from the body. If the details are only in an attachment, use `get_attachment` with `as_text: true` for text, HTML or CSV files only. A PDF or image can't be read this way, so put it on the list in step 5.
 4. Build one table: date, supplier, description, amount, tax, currency, invoice number, account alias. Sort by date. Total by currency at the bottom.

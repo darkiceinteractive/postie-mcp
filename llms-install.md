@@ -45,6 +45,8 @@ Each subcommand prints one JSON object with `ok` and `next_action`. Exit code 0 
    read -r GOOGLE_CLIENT_ID && read -rs GOOGLE_CLIENT_SECRET && read -r OWNER_EMAILS && export GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OWNER_EMAILS && npx postie-mcp secrets; unset GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OWNER_EMAILS
    ```
 
+   If `secrets` says the server was set up in the browser, stop and tell the person. That server is updated by syncing its GitHub copy. Do not add `--rotate-token-key` without their clear yes, as every linked account must then be linked again.
+
 6. Check the server. If a check fails, do its `fix`. `doctor` reports the first broken step.
 
    ```bash

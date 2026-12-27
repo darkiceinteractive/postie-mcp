@@ -262,3 +262,23 @@ node test/live/matrix.mjs --live
 - At the end, also after Ctrl+C or a failure, it turns on what it left off and compares every switch with the record. If the process was killed, run `node test/live/matrix.mjs --live --restore <file>`. It prints each group it turns on. A record more than 24 hours old is refused, as you may have changed switches on purpose since. Check the switches, then add `--force-old` if you still want it.
 - A restore turns on only a group that the run turned off and had not yet turned on again, on an account that is still in `LIVE_ALLOWED_ADDRESSES`. Any other difference is printed, left as it is and fails the command.
 - Do not run it while the live runner or anyone else is using the server, as tools are refused while their group is off.
+
+## Upgrade and rollback rehearsal
+
+```sh
+npm run test:upgrade
+npm run test:upgrade -- ../postie-0.2.2 --only main,key --verbose
+```
+
+It needs the project's packages, no accounts and no network. It starts a released version of the real Worker on a free loopback port with fake providers and storage on disk, links accounts and signs clients in through the real pages, and leaves some work half done. Then it starts this version on the same storage, goes back to the released one and upgrades again. The released version is the git tag `v0.2.2`. Pass another tag, or a folder with its source, to use that instead. A copy without tags needs `git fetch --tags` first.
+
+| `--only` | What it proves |
+| --- | --- |
+| `main` | Accounts, names, switches, permissions, sign-ins, drafts and old cursors survive the upgrade, the rollback and the second upgrade. Every tool runs or is refused as before, and no new area opens without a permission. Webhooks carry on, on one account or all, with each message once. A queue left by the old version becomes a notice whose cursor recovers the mail. |
+| `key` | With `TOKEN_KEY` missing or changed, tools, the page and the webhooks say so, nothing is lost, and all works when the key is back. |
+| `areas` | Without Mail in `POSTIE_AREAS` no mail tool runs and mail webhooks wait. With Mail back they catch up. |
+| `interrupted` | An upgrade killed at any moment can be started again. |
+| `zoho` | Going back with a Zoho account as the default sends no request to another mailbox. |
+| `setup` | The same for a server set up through its own page. |
+
+The run exits 1 on any failure. Faults inside `0.2.2` itself, which show only after going back to it, are in the `KNOWN` list at the top of `test/live/upgrade.mjs` with their reasons. One that is no longer seen also fails the run. A pass shows what happens to stored data. It does not show that a real provider or a deployment works.

@@ -102,6 +102,14 @@
           </dl>
         </div>
 
+        <div class="trouble" id="t-unreadable">
+          <h3>An account shows "Cannot be read"</h3>
+          <dl class="fix">
+            <dt>Cause</dt><dd>The server's <code>TOKEN_KEY</code> changed, so the saved sign-in cannot be opened.</dd>
+            <dt>Fix</dt><dd>Restore the previous key. If you no longer have it, add the account again.</dd>
+          </dl>
+        </div>
+
         <div class="trouble" id="t-workaccount">
           <h3>A work account is refused</h3>
           <dl class="fix">
@@ -179,7 +187,7 @@
         </details>
         <details>
           <summary>Can I get notifications about new mail?</summary>
-          <p>Yes. Compatible clients can poll for new or sent mail or receive signed webhooks. Other clients can use <code>check_new_mail</code>. Postie also supports calendar change notices. See <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/events.md">notification setup</a>.</p>
+          <p>Yes. Compatible clients can poll for new or sent mail or receive signed webhooks. Other clients can use <code>check_new_mail</code>. Postie also supports calendar change notices. The accounts page lists every webhook and lets you remove one. See <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/events.md">notification setup</a>.</p>
         </details>
         <details>
           <summary>How do I update it?</summary>

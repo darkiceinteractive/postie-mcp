@@ -71,6 +71,8 @@ read -r GOOGLE_CLIENT_ID && read -rs GOOGLE_CLIENT_SECRET && read -r OWNER_EMAIL
 
 They paste the Client ID, then the secret, then the owner address, pressing Enter after each. `OWNER_EMAILS` is the Google address they will sign in to the server with. The output lists each secret as `set`, `replaced`, `kept`, `generated`, `missing` or `failed` and holds no values, so they can paste it back to you. On `missing` or `failed`, follow `next_action`.
 
+If `secrets` says the server was set up in the browser, stop and tell the person. That server keeps its own token key and is updated by syncing its GitHub copy. Do not add `--rotate-token-key` without their clear yes, as every linked account must then be linked again.
+
 **Button route.** They open `<address>`, paste the Client ID and secret, enter the owner address and type the setup code they made up in the Cloudflare form.
 
 Then check the server:
@@ -143,6 +145,7 @@ Call `list_accounts` and check the expected aliases. The smart and combined conn
 | "Needs permissions" | A box was left unticked. Add the mailbox again and tick them all. |
 | Zoho says the redirect URI is invalid | The client is not a Server-based Application, or its redirect URI is not exactly `<address>/zoho/callback`. |
 | A work account is refused | Their administrator has to allow the Google or Entra app. Neither of you can work around it. |
+| "Cannot be read" | The server's `TOKEN_KEY` changed. Restore the previous key, or add the mailbox again. |
 | A tool is missing | Check the installed areas and connector address, then refresh discovery. For a refused call, check provider support, consent and account switches. |
 
 ## Finish

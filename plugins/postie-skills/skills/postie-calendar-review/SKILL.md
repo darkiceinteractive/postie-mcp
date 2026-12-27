@@ -21,7 +21,7 @@ Uses the Postie connector's tools. If they aren't available, tell the user to co
    - **Buffer:** shorten a meeting by 5 to 10 minutes, or add a gap.
    - **Focus block:** a titled event with no attendees in a named free slot.
    - **Leave by:** an event with no attendees before a meeting with a location.
-   - **End a series:** delete the recurring event, or say who to ask if the user doesn't organise it.
+   - **End a series:** delete the recurring event, or say who to ask if the user doesn't organise it. Postie cannot change or delete a repeating Zoho event, so for those tell the user to do it in Zoho Calendar.
 6. Do nothing until the user approves each change. Then carry out only the approved ones and report what was done.
 
 ## Rules

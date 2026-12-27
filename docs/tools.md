@@ -46,7 +46,7 @@ List accounts with lookup enabled, their status and management link. Use an alia
 
 ### search
 
-Search threads using Gmail syntax. `account: "all"` searches up to 10 enabled accounts. Microsoft applies is:, in:, label:, newer_than:, older_than:, after: and before: as filters; other terms use Outlook search.
+Search threads using Gmail syntax. `account: "all"` searches up to 10 enabled accounts. Microsoft applies is:, in:, label:, newer_than:, older_than:, after: and before: as filters; other terms use Outlook search. What Microsoft or Zoho cannot match is refused, such as OR with those filters, a label that does not exist, and on Zoho any OR or excluded words.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/mail and combined connectors
@@ -195,7 +195,7 @@ Draft a reply with In-Reply-To and References; reply_all includes other recipien
 
 ### forward_draft
 
-Draft an inline forward; attachments are not carried over.
+Draft an inline forward. Gmail drafts leave the original's attachments off. Outlook and Zoho Mail drafts carry them (Zoho Mail leaves off any over 1000000 bytes and names them), so check the draft before sending.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/mail and combined connectors
@@ -206,7 +206,7 @@ Draft an inline forward; attachments are not carried over.
 
 ### update_draft
 
-Replace draft body and optional recipients or subject. Omitted fields and reply headers are preserved.
+Replace draft body and optional recipients or subject. Omitted fields and reply headers are preserved. A Gmail draft with an attached or inline file is refused.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/mail and combined connectors
@@ -337,7 +337,7 @@ Create an event. Give date-times with offset, or dates (end exclusive) for an al
 
 ### update_event
 
-Change an event. Only the fields given change; start and end go together. Changing an event that has attendees sends them updates and needs the Invites switch. Zoho always requires the Invites switch and cannot replace attendees through this tool.
+Change an event. Only the fields given change; start and end go together. Changing an event that has attendees sends them updates and needs the Invites switch, as does an event someone else organises. A Microsoft online meeting's description cannot be changed. Zoho always requires the Invites switch and cannot replace attendees or change a repeating event through this tool.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors
@@ -348,7 +348,7 @@ Change an event. Only the fields given change; start and end go together. Changi
 
 ### delete_event
 
-Delete an event. Deleting an event that has attendees tells them it is cancelled and needs the Invites switch. Zoho always requires the Invites switch.
+Delete an event. Deleting an event that has attendees tells them it is cancelled and needs the Invites switch, as does an event someone else organises. Zoho always requires the Invites switch and cannot delete a repeating event through this tool.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors
@@ -359,7 +359,7 @@ Delete an event. Deleting an event that has attendees tells them it is cancelled
 
 ### respond_event
 
-Accept, tentatively accept or decline an invitation, with an optional note for the organiser. Zoho does not support a note through this tool.
+Accept, tentatively accept or decline an invitation, with an optional note for the organiser. Zoho does not support a note or a repeating event through this tool.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors
@@ -398,7 +398,7 @@ List a folder, or omit folder_id for the root. Use account "all" for up to 10 ro
 
 ### get_file
 
-Get file or folder details and known shares. WorkDrive reports direct user access only. Check sharing_truncated before relying on the list.
+Get file or folder details and known shares. WorkDrive reports direct user access only. Check sharing_truncated before relying on the list. WorkDrive does not give the owner of most files; owned_by_me is then null, which means not known.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/files and combined connectors
@@ -408,7 +408,7 @@ Get file or folder details and known shares. WorkDrive reports direct user acces
 
 ### read_file
 
-Read a file's content (limit 1000000 bytes). Set as_text to read it as text, which comes inside UNTRUSTED_EMAIL_CONTENT blocks; otherwise base64 is returned. Google Docs, Sheets and Slides are exported: as text (Sheets as CSV) with as_text, otherwise as PDF.
+Read a file's content (limit 1000000 bytes). Set as_text to read it as text, which comes inside UNTRUSTED_EMAIL_CONTENT blocks; otherwise base64 is returned. Google Docs, Sheets and Slides are exported: as text (Sheets as CSV, first sheet only) with as_text, otherwise as PDF.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/files and combined connectors
@@ -419,7 +419,7 @@ Read a file's content (limit 1000000 bytes). Set as_text to read it as text, whi
 
 ### create_folder
 
-Create a folder.
+Create a folder. A parent_id folder that is shared with other people or owned by someone else needs the Share switch. On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/files and combined connectors
@@ -430,7 +430,7 @@ Create a folder.
 
 ### upload_file
 
-Create a new file from text or base64 content (limit 1000000 bytes). It never replaces an existing file: a name already in the folder gets a second file alongside it.
+Create a new file from text or base64 content (limit 1000000 bytes). It never replaces an existing file: a name already in the folder gets a second file alongside it. A parent_id folder that is shared with other people or owned by someone else needs the Share switch. On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/files and combined connectors
@@ -451,7 +451,7 @@ Rename a file or folder.
 
 ### move_file
 
-Move a file or folder into another folder of the same account.
+Move a file or folder into another folder of the same account. A folder that is shared with other people or owned by someone else needs the Share switch. On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/files and combined connectors
@@ -651,7 +651,7 @@ Rename a task list.
 
 ### delete_task
 
-Delete one task. It cannot be undone. Off by default; the owner enables it per account.
+Delete one task. On Google, its subtasks are deleted with it. It cannot be undone. Off by default; the owner enables it per account.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/tasks and combined connectors
@@ -687,7 +687,7 @@ Get document metadata.
 
 ### read_document
 
-Read bounded document text.
+Read bounded document text. For a Google Doc it reads one tab, lists the tabs when there are several, and shows items that are not text as placeholders such as [image].
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/docs and combined connectors
@@ -709,7 +709,7 @@ Create a document with optional plain text.
 
 ### append_document_text
 
-Append text to a document.
+Append text to a document as a new paragraph.
 
 - **Providers** Google, Microsoft
 - **Address** /mcp/docs and combined connectors

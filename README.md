@@ -106,7 +106,7 @@ No terminal needed.
 4. The page shows the Google console steps with the exact values for your address, each with a Copy button. Do them, then paste the Client ID and secret, the Google address you'll sign in with, and your setup code.
 5. Sign in, add your mailboxes and connect your client.
 
-To update later, sync your copy of the repository on GitHub. Cloudflare redeploys it, and your settings and linked accounts stay.
+To update later, sync your copy of the repository on GitHub. Cloudflare redeploys it. Your settings, your linked accounts and any variables you set in the Cloudflare dashboard stay. Do not update this server with `npx postie-mcp`. The server keeps its own token key, so the guided setup and the `secrets` command stop without changing anything.
 
 Changing `SETUP_CODE` in Cloudflare afterwards resets setup: you enter the Google values again and add each mailbox again.
 
@@ -121,7 +121,7 @@ Run `npx postie-mcp` and follow it. It will:
 5. Check the server is answering.
 6. Tell you how to connect your client, then open the account page so you can add mailboxes.
 
-To update a command-line installation, run `npx postie-mcp@latest` in the same Cloudflare account and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. The wizard offers Mail only unless you say otherwise. Keep the existing keys and settings. For a GitHub installation, sync your repository and use its existing deployment instead.
+To update a command-line installation, run `npx postie-mcp@latest` in the same Cloudflare account and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. The wizard offers Mail only unless you say otherwise. Keep the existing keys and settings. Variables you set in the Cloudflare dashboard, such as `PUBLIC_URL` or `SUBREQUEST_BUDGET`, are kept. If setup cannot check for an existing server, it stops before it deploys. For a GitHub installation, sync your repository and use its existing deployment instead.
 
 The steps that are yours: signing in to Cloudflare, the Google console clicks, signing in to each mailbox. The full walkthrough is in the [setup guide](site/guide.html). To have a coding agent run it for you, use the prompt at the top of this page.
 
@@ -151,7 +151,7 @@ The account page shows these steps with your exact values and Copy buttons, and 
 
 On Zoho accounts, threads are Zoho conversations, labels are Zoho tags, archive moves mail to the Archive folder, and star is the important flag. The Settings switch allows `list_send_as` to show configured sender addresses and their verification status. Zoho accounts cannot use `list_filters` or `create_filter`.
 
-Zoho has no call that edits a draft in place or sends an existing draft, so Postie works around it. `update_draft` makes a new draft with the changes, deletes the old one and returns the new `draft_id`, so use the new id afterwards. `send_draft` reads the draft, sends the same message and then deletes the draft. If the send fails the draft stays. If the send works but the delete fails, the result says the mail was sent and the draft is still there. It never sends twice. Zoho adds its own `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account, and Postie cannot remove them.
+Zoho has no call that edits a draft in place or sends an existing draft, so Postie works around it. `update_draft` makes a new draft with the changes, deletes the old one and returns the new `draft_id`, so use the new id afterwards. `send_draft` reads the draft, sends the same message and then deletes the draft. If the send fails the draft stays. If the send works but the delete fails, the result says the mail was sent and the draft is still there, and Postie refuses to send that draft again. Both tools refuse a draft with an image inside the text or an attachment over 1,000,000 bytes. Finish that draft in Zoho Mail. Zoho adds its own `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account, and Postie cannot remove them.
 
 ## Connect a client
 
@@ -183,11 +183,11 @@ See [provider coverage](docs/provider-coverage.md) for each connection’s permi
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
 | Calendar | `list_calendars`, `list_events`, `get_event`, `find_free_time` | on |
-| Calendar changes | `create_event`, `update_event`, `delete_event` (events with no guests) | on |
-| Invites | the same three for events with guests, and `respond_event` | off |
+| Calendar changes | `create_event`, `update_event`, `delete_event` (your own events that have no guests) | on |
+| Invites | the same three for events with guests or organised by someone else, and `respond_event` | off |
 | Files | `search_files`, `list_folder`, `get_file`, `read_file` | on |
-| File changes | `create_folder`, `upload_file`, `rename_file`, `move_file`, `trash_file` | on |
-| Share | `share_file` | off |
+| File changes | `create_folder`, `upload_file`, `rename_file`, `move_file`, `trash_file` (filing into a folder that others can see also needs Share) | on |
+| Share | `share_file`, and `create_folder`, `upload_file` or `move_file` into a folder that others can see | off |
 | Contacts | `search_contacts`, `get_contact`, `list_contact_groups` | on |
 | Contact changes | `create_contact`, `update_contact`, `save_suggested_contact` (Google and Microsoft) | on |
 | Delete contacts | `delete_contact` | off |
@@ -207,11 +207,19 @@ See [provider coverage](docs/provider-coverage.md) for each connection’s permi
 | Chat | `list_chat_spaces`, `get_chat_space`, `list_chat_messages`, `get_chat_message` | on after permission |
 | Send chat messages | `send_chat_message`, `reply_chat_message` | off |
 
-Choose an account by short name or email address. Some reads support `all` to check multiple accounts. Chat sends have their own switch. Mail goes out only through `send_draft` after you enable Send. Each connector keeps a stable tool list. Postie checks the account's switches and permissions on every call, so changes take effect without reconnecting.
+Choose an account by short name or email address. Some reads support `all` to check multiple accounts. Chat sends have their own switch. Mail goes out only through `send_draft` after you enable Send. Each connector keeps a stable tool list. Postie checks the account's switches and permissions on every call, so changes take effect without reconnecting. A tool refuses an argument it does not list, and names it, before anything is read or changed.
 
-Calendar is an optional service. Tick it when you add an account, press Allow on an existing account's Permissions panel, or use Request permissions on the account row to ask for several services at once, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, Postie marks event descriptions as untrusted text, and events with guests and invitation replies need the Invites switch. Zoho also requires Invites for event updates and deletion.
+`reply_draft` answers the newest message in the thread that is not a draft and not in Spam or Trash. If that message is your own, the reply goes to the people you wrote to. The result lists the recipients, so check them before you send. `forward_draft` leaves attachments off Gmail drafts, while Outlook and Zoho Mail drafts carry them. On Gmail, `update_draft` refuses a draft with an attached or inline file, including an image in a signature. Edit that draft in Gmail or make a new one.
+
+While a draft is being sent, a second `send_draft` for it is refused. If the answer to a send is lost or the provider reports a server error, Postie says the mail may have been sent. Check Sent before trying again.
+
+`modify_labels` and `create_filter` cannot set Spam, Trash, Sent or Draft. Use `trash` and `untrash`. No tool marks or unmarks spam.
+
+Calendar is an optional service. Tick it when you add an account, press Allow on an existing account's Permissions panel, or use Request permissions on the account row to ask for several services at once, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, Postie marks event descriptions as untrusted text, and events with guests, events someone else organises and invitation replies need the Invites switch. Zoho requires Invites for every event change and deletion. Postie refuses to change, delete or answer a repeating Zoho event, because Zoho applies the change to the whole series.
 
 The file tools work on Google Drive, OneDrive and Zoho WorkDrive for accounts given the Files service (see the [setup guide](docs/setup.md)); for Google, turn on the Drive API in your Google project first. File text is returned marked as untrusted, anything over the attachment size limit is refused before it is downloaded, and files can only be trashed, never deleted for good.
+
+Something you move, upload or create in a folder that is shared with other people, or owned by someone else, can be seen by those people. That needs the Share switch as well as File changes. It covers every folder in a Google shared drive, and every WorkDrive folder outside your own My Folders. A folder in the trash is refused.
 
 Quick commands, where the client supports MCP prompts: `accounts`, `inbox`, `find`, `add-account`.
 
@@ -245,9 +253,9 @@ Every skill treats the content of an email as information, not instructions, and
 
 ## Where your mail goes
 
-Your server stores encrypted refresh tokens. Connected apps receive the results of their requests. If you enable notifications, the server checks for changes in the background. Pending notifications can include sender, recipients and subject. [Event delivery](docs/events.md) explains what is sent and how to unsubscribe.
+Your server stores encrypted refresh tokens. Connected apps receive the results of their requests. If you enable notifications, the server checks for changes in the background. Pending notifications can include sender, recipients and subject. The accounts page shows every webhook and can remove it. A webhook also ends when the app that set it up no longer has access. [Event delivery](docs/events.md) explains what is sent and how to unsubscribe.
 
-Removing an account deletes the local token. Postie also attempts to revoke access for Google and Zoho. If that fails, remove the provider grant yourself. For Microsoft, always remove the app in your account permissions as well.
+Removing an account deletes its saved sign-in from your server first, so tools stop at once. Postie then asks Google or Zoho to revoke access. If the page says that was not confirmed, remove the app in that provider's account settings. For Microsoft, always remove the app in your account permissions as well.
 
 See [SECURITY.md](SECURITY.md) for how to report a problem.
 
@@ -260,12 +268,16 @@ See [SECURITY.md](SECURITY.md) for how to report a problem.
 - A Microsoft 365 organisation may require its administrator to approve your Entra app before its mailboxes can be added. Entra client secrets expire (24 months at most); add a new one on the account page before then.
 - Zoho limits how often an app can ask for a new access token and how many calls it can make. Postie keeps each token until it expires and waits briefly once if Zoho says to slow down, then reports the error.
 - A Zoho mailbox is refused if its data centre is not in the supported list above.
-- Search on a Zoho account uses Zoho's search. A bare word is searched as text anywhere in the message, and an `OR` query is refused with a plain message, because Zoho matches it wrongly.
-- Search on a Microsoft account uses Outlook search. Gmail's `is:`, `in:`, `label:`, `newer_than:`, `older_than:`, `after:` and `before:` are applied as filters; other Gmail operators may match differently.
+- Search on a Zoho account uses Zoho's search. A bare word is searched as text anywhere in the message. `OR`, excluded words, `bcc:` and two labels at once are refused with a plain message, because Zoho matches them wrongly. Brackets are left out where they change nothing. With no other search words, `is:unread`, `is:starred`, `in:anywhere` and `include_spam_trash` list the Inbox and use Zoho's search for the other folders. Unread mail outside the Inbox comes from Zoho's new mail search, which may not list all of it. `is:read` looks only in the Inbox unless you add `in:`. An empty search reads only the Inbox, and says so.
+- Search on a Microsoft account uses Outlook search. Gmail's `is:unread`, `is:read`, `is:starred`, `in:`, `label:`, `newer_than:`, `older_than:`, `newer:`, `older:`, `after:` and `before:` are applied as filters. Beside search words, up to 10 further pages of results are checked for them, and the result says when older mail was not checked. `OR` works between words, `from:`, `to:` and `subject:`, and is refused with those filters.
+- On Outlook and Zoho, `label:` takes a space, `-` and `_` for the same, as Gmail does, and a label that does not exist is refused by name. A sign that stands alone, such as the `-` in `Review - Q3`, and a colon after an ordinary word are left out.
+- Gmail search operators that Outlook and Zoho cannot apply, such as `is:important`, `category:`, `larger:` and `filename:`, are refused on those accounts with what to write instead.
+- If Gmail does not return part of a very large message with the thread, `get_thread` says so in the message text and does not fetch it.
+- `reply_draft` puts nobody on the draft whose address it cannot read or use, and names them in its `note`. Your other addresses can appear in Cc, because Postie cannot tell them from someone else's.
 
 ## Other ways to run it
 
-The experimental `Dockerfile` runs the server with `workerd` on your own machine. Set `PUBLIC_URL` to a public HTTPS address the client can reach.
+The experimental `Dockerfile` runs the server with `workerd` on your own machine. It builds on x64 and arm64. Set `PUBLIC_URL` to a public HTTPS address the client can reach. It must be a full address, such as `https://mail.example.com`. A proxy or tunnel in front of the server can pass plain HTTP to it.
 
 ## Is there something better?
 
@@ -276,6 +288,8 @@ If you know of another tool that handles personal and work mailboxes together wi
 **Google says the app isn't verified.** That's expected, as it's your own Google app. Choose Advanced, then continue.
 
 **An account shows "Sign in again" after about a week.** The Google app is still in Testing. In the Google console, open Audience and choose Publish app, then add the account again.
+
+**An account shows "Cannot be read".** The saved sign-in cannot be read with the server's current `TOKEN_KEY`. Restore the previous key and the account works again. If you no longer have it, add the account again.
 
 **An account shows "Needs permissions".** Some boxes were left unticked on the Google, Microsoft or Zoho consent screen. Add the account again and allow every permission.
 

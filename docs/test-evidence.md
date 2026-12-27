@@ -2,18 +2,18 @@
 
 15 December 2026 · Local release review
 
-All 1,553 automated checks passed using synthetic provider accounts. The 1,328 Worker tests include 417 cases in 22 files covering permissions, identity, message handling and other security boundaries. These are regression tests. They cannot verify real consent, token lifetime, regional service availability, delivery through a hosted server or physical devices. Use the [live acceptance plan](release.md#live-acceptance) for those checks.
+All 3,030 automated checks passed using synthetic provider accounts. The 2,768 Worker tests, in 116 files, cover permissions, identity, message handling and other security boundaries. These are regression tests. They cannot verify real consent, token lifetime, regional service availability, delivery through a hosted server or physical devices. Use the [live acceptance plan](release.md#live-acceptance) for those checks.
 
 ## Worker coverage
 
 | Measure | Previous local run | Current local run | Remaining |
 | --- | ---: | ---: | ---: |
-| Lines | 95.96% | 98.88% | 77 of 6,908 |
-| Branch outcomes | 79.14% | 90.95% | 800 of 8,848 |
-| Functions | 95.02% | 98.09% | 33 of 1,733 |
-| Statements | 88.67% | 95.50% | 427 of 9,496 |
+| Lines | 98.88% | 99.15% | 69 of 8,187 |
+| Branch outcomes | 90.95% | 92.50% | 791 of 10,558 |
+| Functions | 98.09% | 98.33% | 35 of 2,107 |
+| Statements | 95.50% | 96.33% | 412 of 11,251 |
 
-Both measurements include Worker TypeScript under `src/`. The denominators changed with the implementation. The account hub covered 1,060 of 1,090 lines and 1,035 of 1,163 branches. Remaining gaps include exceptional provider failures, impossible provider cases guarded by the type system, partial provider response shapes and concurrent state changes.
+Both measurements include Worker TypeScript under `src/`. The denominators changed with the implementation. The account hub covered 1,376 of 1,402 lines and 1,443 of 1,577 branches. Remaining gaps include exceptional provider failures, impossible provider cases guarded by the type system, partial provider response shapes and concurrent state changes.
 
 ## Account boundaries
 
@@ -34,7 +34,7 @@ Across every service and provider, the permission matrix keeps a second authoris
 
 ## New test suites
 
-The 13 suites below add 467 Worker cases to the previous 861. Each link opens the test definitions, expected responses and checks for side effects.
+The 13 suites below hold 476 of the Worker cases. Each link opens the test definitions, expected responses and checks for side effects.
 
 | Suite | Cases | What the assertions cover |
 | --- | ---: | --- |
@@ -49,12 +49,12 @@ The 13 suites below add 467 Worker cases to the previous 861. Each link opens th
 | [Calendar and tasks](../test/calendar-task-edges.test.ts) | 38 | Time conversion, recurrence, page limits, missing calendars, failed reads and unconfirmed changes. |
 | [Contacts](../test/contact-provider-edges.test.ts) | 33 | Partial results, suggested entries, ambiguous matches, safe updates and field preservation. |
 | [Tasks and chat](../test/task-chat-edges.test.ts) | 27 | Message and thread scope, missing grants, date filters, truncation and request limits. |
-| [Documents, workbooks and presentations](../test/office-provider-edges.test.ts) | 90 | Document revisions, worksheet values, missing metadata, file transfers, ZIP and XML handling. |
-| [Writer and Show](../test/zoho-office-validation.test.ts) | 22 | Mismatched documents, unexpected downloads, incomplete shapes, invalid slides and ambiguous creation. |
+| [Documents, workbooks and presentations](../test/office-provider-edges.test.ts) | 98 | Document revisions, worksheet values, missing metadata, file transfers, ZIP and XML handling. |
+| [Writer and Show](../test/zoho-office-validation.test.ts) | 23 | Mismatched documents, unexpected downloads, incomplete shapes, invalid slides and ambiguous creation. |
 
 ## Other checks and reproduction
 
-The installer has 120 cases, the install link has 13, and the interface, preview and accessibility checks have 92. The latter include twelve automated accessibility scans. The packaged local Worker also passed 21 health checks and 186 HTTP scenarios of 48 measured requests each. These HTTP checks use simulated Google and Microsoft accounts. Zoho has separate connector tests.
+The installer has 144 cases, the install link has 13, and the interface, preview and accessibility checks have 105. The latter include 12 automated accessibility scans. The packaged local Worker also passed 21 health checks and 186 HTTP scenarios of 48 measured requests each. These HTTP checks use simulated Google and Microsoft accounts. Zoho has separate connector tests.
 
 Start with the [release instructions](release.md). In an isolated checkout with dependencies installed and Worker types generated, use the commands below. The verbose output lists the individual cases. Open the generated coverage report to inspect the specific missed lines and branches.
 
@@ -65,4 +65,4 @@ npx vitest run test/mail-isolation.test.ts test/permission-matrix.test.ts test/s
 npm run check:release
 ```
 
-See [mail and calendar recovery](events.md) before upgrading. Named subscriptions created before identity binding must be recreated. The tested installer prevents a prerelease from deploying or setting secrets on the default stable Worker name. Always use a separate test target, even when your stable Worker has a custom name.
+See [mail and calendar recovery](events.md) before upgrading. A named subscription created before identity binding carries on if its name still means the account it was reading. Otherwise it ends and must be recreated. The tested installer prevents a prerelease from deploying or setting secrets on the default stable Worker name. Always use a separate test target, even when your stable Worker has a custom name.

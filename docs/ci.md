@@ -21,7 +21,7 @@ Run `npm ci` once before the local commands.
 | interface tests | The account pages work in headless Chrome, including the accessibility checks and the local preview. The job fails if no browser is found. | `npm run test:ui` |
 | install link tests | The install link Worker type checks and passes its tests. | `npm run test:link` |
 | package and transport check | The npm package holds the expected files, installs cleanly, and the installed Worker answers over HTTP on loopback. | `POSTIE_FETCH_DEPENDENCIES=1 npm run test:package -- --transport` |
-| self-host build and start | The bundle starts on real `workerd` with `workerd.capnp`, refuses an unsigned MCP request, serves its pages and can start a sign-in. The container image is not built. | See below |
+| self-host build and start | The bundle starts on real `workerd` with `workerd.capnp`, refuses an unsigned MCP request, serves its pages and can start a sign-in. A client then signs in over an http and an https `PUBLIC_URL`, as a TLS proxy would pass it on, and its token is accepted. The container image is not built. | `npm run build:selfhost && node scripts/selfhost-check.mjs`, or by hand as below |
 | live runner against local fakes | The nightly runner works end to end. It does not show that a provider does. | `npm run test:live:local` |
 | connect and permission matrix | Linking, unlinking and relinking accounts and every consent and switch state behave as `/api/state` says, on the real Worker with fake providers. It runs as one job for each provider, and `check` needs all three. See [live tests](live-tests.md#connect-and-permission-matrix). | `npm run test:matrix`, or `node test/live/matrix.mjs --provider <name>` |
 | performance budget | Sizes, latency, cold start and stability are within budget, see below. The report is the `performance-report` artifact. | `npm run perf` |
@@ -34,7 +34,7 @@ npm run build:selfhost
 npx workerd serve workerd.capnp --experimental --socket-addr http=127.0.0.1:8787 --directory-path assets="$PWD/public" --directory-path state="$(mktemp -d)"
 ```
 
-In a second terminal, `node cli/bin.mjs verify --url http://127.0.0.1:8787` runs the same checks as CI.
+In a second terminal, `node cli/bin.mjs verify --url http://127.0.0.1:8787` runs the same start checks as CI.
 
 ## Matrix times
 

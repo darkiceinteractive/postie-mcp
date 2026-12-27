@@ -25,8 +25,8 @@ Postie is one Cloudflare Worker, one Durable Object called the Hub, and one KV n
 
 1. The client calls `tools/list`. The combined routes list the whole catalogue. Each area route lists that area's tools and `list_accounts`. The list stays the same as switches change.
 2. The client calls a tool, for example `search` with `account: "work"`.
-3. `src/mcp.ts` registers only the requested tool if it belongs to the connector, then passes the call to `Hub.callTool()`.
-4. The Hub resolves the account, reads the latest group and tool switches, and checks provider support and granted permissions before fetching data. Switch changes apply on the next call. For `all`, the response identifies skipped accounts. If none qualify, the call returns an error.
+3. `src/mcp.ts` registers only the requested tool if it belongs to the connector, then passes the call to `Hub.callTool()`. An argument the tool does not list is refused before anything is read, as `src/areas.ts` makes every input strict.
+4. The Hub resolves the account, reads the latest group and tool switches, and checks provider support and granted permissions before fetching data. Switch changes apply on the next call. The check runs again before each provider request, so removing an account or turning a switch off stops a call in progress. For `all`, the response identifies skipped accounts. If none qualify, the call returns an error.
 5. The Hub runs the provider handler from the tool's area. `src/providers.ts` defines how to select the handler and check each provider's permissions.
 6. The result goes back to the client with the account it came from.
 
@@ -38,15 +38,15 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 
 | To change | Look in |
 |---|---|
-| Add or change a tool | One row in `src/tools.ts`, its Gmail handler there or in `src/gmail.ts`, its Microsoft version in `src/outlook-tools.ts`, its Zoho version in `src/zoho-tools.ts`, a test in `test/` |
-| What a switch allows | The tool row's `group` and scope in `src/tools.ts`; the check itself in `src/hub.ts` |
+| Add or change a tool | One row in its area's tools file, listed in `src/areas.ts`. Mail rows and their Gmail handlers are in `src/mail-tools.ts`, with the Microsoft versions in `src/outlook-tools.ts` and the Zoho versions in `src/zoho-tools.ts`. Add a test in `test/` |
+| What a switch allows | The tool row's `group` and scope; the check itself in `src/hub.ts`. A row's `withAttendees` and `intoShared` say when a call also needs Invites or Share |
 | What differs between providers | `PROVIDERS` in `src/providers.ts` for the label, base scopes, scope matching, and which handler and scope of a tool row a provider uses. Calls that hold state (token issue, API clients, revoke, account check, photo, new mail) are a `switch` on the provider in `src/hub.ts` that ends in `unknownProvider()` |
 | Add a service | Declare it in its area's `services`, or register a new area with its scopes, groups and tools in `src/areas.ts`. The link routes, accounts page and `AccountView.services` derive their entries from the registry. The Microsoft app registration and Google consent screen must list the new scopes |
-| Add a provider | Add it to `Provider` in `src/tools.ts`, then run `npx tsc --noEmit`: it reports `PROVIDERS` and every `switch` in `src/hub.ts` that needs a branch |
+| Add a provider | Add it to `Provider` in `src/mail-tools.ts`, then run `npx tsc --noEmit`: it reports `PROVIDERS` and every `switch` in `src/hub.ts` that needs a branch |
 | Outgoing mail | Gmail messages are built by `src/mime.ts`, which emits only the allowed headers and rejects CR or LF in any header value. Outlook drafts are Graph JSON built in `src/outlook-tools.ts`, and Zoho drafts are JSON built in `src/zoho-tools.ts` |
-| File tools | Rows and zod inputs in `src/files-tools.ts`; Google Drive calls in `src/google-drive.ts`, OneDrive calls in `src/onedrive.ts`, and WorkDrive calls in `src/zoho-workdrive.ts`. Groups `files`, `files_edit` and `share` in `src/tools.ts`; the `files` service in `SERVICES` |
+| File tools | Rows and zod inputs in `src/files-tools.ts`; Google Drive calls in `src/google-drive.ts`, OneDrive calls in `src/onedrive.ts`, and WorkDrive calls in `src/zoho-workdrive.ts`. `src/areas/files.ts` declares the scopes and the `files`, `files_edit` and `share` groups |
 | Contact tools | `src/contacts-tools.ts` holds the rows and the shared contact shape. Google calls the People API, Microsoft calls Graph contacts and `/me/people`. Zoho uses the Contacts service. `src/areas/contacts.ts` declares the scopes and the `contacts`, `contacts_edit` and `contacts_delete` groups |
-| Task tools | `src/tasks-tools.ts` holds the rows and shared task shape. Google calls the Tasks API, Microsoft calls Graph To Do and Zoho uses personal Mail tasks. `src/areas/tasks.ts` declares the scopes and groups. Microsoft keeps a due time; Google drops it and the result says so |
+| Task tools | `src/tasks-tools.ts` holds the rows and shared task shape. Google calls the Tasks API, Microsoft calls Graph To Do and Zoho uses personal Mail tasks. `src/areas/tasks.ts` declares the scopes and groups. Google and some Microsoft accounts drop a due time, and the result says so |
 | Office formats | `src/office-*.ts` contains bounded ZIP and XML readers and blank Office templates. `src/zoho-writer.ts`, `src/zoho-sheets.ts` and `src/zoho-show.ts` use the corresponding regional services. |
 | Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
 | Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
@@ -55,7 +55,7 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 | Owner sign-in and the MCP sign-in screen | `src/authorize.ts`, with cookies and security headers in `src/session.ts` |
 | First-run setup page | `src/setup.ts`, saved through `/api/setup` in `src/api.ts` and `saveSetup` in `src/hub.ts` |
 | Token encryption | `src/crypto.ts` |
-| New mail events | `src/events.ts`, the `events/*` routing in `src/mcp.ts` and the event methods in `src/hub.ts`; see [events.md](events.md) |
+| New mail events | `src/events.ts`, the `events/*` routing in `src/mcp.ts` and the event methods in `src/hub.ts`; see [events.md](events.md). `src/grants.ts` finds the clients that are still signed in, so that a webhook ends with its client's access |
 | The accounts page | `public/app.js`, styles in `ui/app.css` (built to `public/style.css` with `npm run build:css`) |
 | The installer | `cli/` (`npx postie-mcp`); every subcommand except the interactive `setup` prints one JSON object |
 | The install link used by agents | `install-link/`, a separate small Worker that serves the [setup instructions](../AI-AUTO-SETUP.md) |
@@ -76,7 +76,7 @@ Everything runs without a network or a real mailbox.
 - `cli/test/`: installer tests with Node's own test runner.
 - `install-link/test/`: tests for the install-link Worker.
 
-`npm run check` runs `wrangler types`, the type check and every suite except the install-link one, which runs from its own folder with `npm run check` there.
+`npm run check` runs `wrangler types`, the type check and every suite above. The live runner, the connect and permission matrix and the upgrade rehearsal have their own commands, see [live tests](live-tests.md).
 
 ## Areas
 
