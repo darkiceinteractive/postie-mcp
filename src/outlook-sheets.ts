@@ -1,4 +1,4 @@
-import { providerFetch, validTransferUrl } from "./provider-fetch";
+import { validTransferUrl } from "./provider-fetch";
 import type { ToolCtx } from "./mail-tools";
 import { ToolError } from "./tool-common";
 import { boundedRead, boundedValues, coveredRange, validateWrite } from "./sheets-range";
@@ -54,7 +54,7 @@ export async function createWorkbook(ctx: ToolCtx, a: any) {
   try { url = new URL(session.uploadUrl); } catch { throw new ToolError("Microsoft returned an invalid upload link."); }
   if (!validTransferUrl(client(ctx).demoMode, url, "upload")) throw new ToolError("Microsoft returned an invalid upload link.");
   const data = blankWorkbook(); b.take();
-  const response = await providerFetch({ DEMO_MODE: client(ctx).demoMode ? "1" : undefined }, url, { method: "PUT", headers: { "content-length": String(data.length), "content-range": `bytes 0-${data.length - 1}/${data.length}` }, body: data, redirect: "manual" });
+  const response = await client(ctx).transfer(url, { method: "PUT", headers: { "content-length": String(data.length), "content-range": `bytes 0-${data.length - 1}/${data.length}` }, body: data });
   const created = await json(response, "Microsoft");
   if ((response.status !== 200 && response.status !== 201) || typeof created.id !== "string" || !created.id.trim()) throw new ToolError("Microsoft did not confirm workbook creation. Check the destination before retrying.");
   return { account: ctx.alias, workbook_id: created.id, title: created.name ?? filename, ...(created.webUrl ? { web_link: created.webUrl } : {}), outcome: "created" };
@@ -81,7 +81,7 @@ export async function exportWorkbook(ctx: ToolCtx, a: any) {
     let url: URL;
     try { url = new URL(location ?? ""); } catch { throw new ToolError("Microsoft returned an invalid download link."); }
     if (!validTransferUrl(client(ctx).demoMode, url, "download")) throw new ToolError("Microsoft returned an invalid download link.");
-    b.take(); response = await providerFetch({ DEMO_MODE: client(ctx).demoMode ? "1" : undefined }, url, { redirect: "manual" });
+    b.take(); response = await client(ctx).transfer(url);
   }
   const data = await readBytes(await checked(response, "Microsoft"));
   return { account: ctx.alias, workbook_id: a.workbook_id, format: a.format, size: data.data.length, base64: base64(data.data), ...(data.truncated ? { truncated: true } : {}) };

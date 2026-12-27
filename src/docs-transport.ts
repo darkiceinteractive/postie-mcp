@@ -3,6 +3,8 @@ import { ToolError } from "./tool-common";
 export const CONTENT_LIMIT = 1_000_000;
 export const JSON_LIMIT = 8_000_000;
 
+export class TooLargeError extends ToolError {}
+
 export class Budget {
   private used = 1;
   constructor(private limit = 36) {}
@@ -39,7 +41,7 @@ export async function checked(response: Response, provider: string): Promise<Res
 
 export async function json(response: Response, provider: string): Promise<any> {
   const data = await bytes(await checked(response, provider), JSON_LIMIT);
-  if (data.truncated) throw new ToolError("Document is too large to process safely.");
+  if (data.truncated) throw new TooLargeError("Document is too large to process safely.");
   try { return JSON.parse(new TextDecoder().decode(data.data)); }
   catch { throw new ToolError(`${provider} returned an invalid document response.`); }
 }

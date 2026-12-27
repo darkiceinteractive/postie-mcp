@@ -90,6 +90,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
       { code: str(body.code), ownerEmail: str(body.ownerEmail), clientId: str(body.clientId), clientSecret: str(body.clientSecret) },
       signedIn,
       (request.headers.get("cf-connecting-ip") ?? "").slice(0, 64),
+      session?.email,
     );
     // Drop this isolate's cached config so the new values apply at once.
     if ("ok" in result) forgetWorkerConfig();
@@ -103,7 +104,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
 
   if (path === "/api/state" && request.method === "GET") {
     const origin = publicOrigin(env, request);
-    const [{ accounts, enabled }, microsoft, zoho] = await Promise.all([hub.accountState(), hub.microsoftState(), hub.zohoState()]);
+    const [{ accounts, enabled }, microsoft, zoho, webhooks] = await Promise.all([hub.accountState(), hub.microsoftState(), hub.zohoState(), hub.listEventSubscriptions()]);
     const enabledTools = new Set(enabled);
     const installed = installedAreas(env);
     return json({
@@ -115,6 +116,9 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
         ...account,
         areas: installed.map((area) => ({ id: area.id, state: area.eligible && !area.eligible(account) ? "unavailable" : areaState(area, account.provider, account.scopes, PROVIDERS[account.provider].hasScope) })),
       })),
+      // The host only: the path and query of a webhook address often hold a key.
+      webhooks: webhooks.map(({ id, name, arguments: args, accountEmail, url: address, createdAt, refreshBefore, active, lastDeliveryAt, lastError }) => (
+        { id, name, arguments: args, accountEmail, host: new URL(address).host, createdAt, refreshBefore, active, lastDeliveryAt, lastError })),
       areas: installed.map((area) => {
         const supported = connectorTools(area.id);
         return {
@@ -162,6 +166,11 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   if (path === "/api/zoho" && request.method === "POST") {
     const result = await hub.saveZohoClient(typeof body.clientId === "string" ? body.clientId : "", typeof body.clientSecret === "string" ? body.clientSecret : "");
     return "ok" in result ? json({ ok: true }) : json({ error: result.error }, 400);
+  }
+
+  const webhook = /^\/api\/webhooks\/(sub_[0-9a-f]{24})$/.exec(path);
+  if (webhook && request.method === "DELETE") {
+    return (await hub.removeEventSubscription(webhook[1])) ? json({ ok: true }) : json({ error: "not_found" }, 404);
   }
 
   const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check|photo))?$/.exec(path);

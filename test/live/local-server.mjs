@@ -1,6 +1,7 @@
-// The real Worker on loopback with fake providers, and the owner's browser: what local.mjs and matrix.mjs share.
+// The real Worker on loopback with fake providers, and the owner's browser: what local.mjs, matrix.mjs and upgrade.mjs share.
 // Every request the Worker makes is answered in this process, so nothing can reach a real provider.
 import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -12,13 +13,18 @@ export const root = fileURLToPath(new URL("../../", import.meta.url));
 const { Miniflare, convertV4MiniflareOptions } = createRequire(createRequire(import.meta.url).resolve("wrangler/package.json"))("miniflare");
 export const OWNER = "owner@example.test";
 
+/** Bundles the Worker of one source tree, always with the packages installed here. */
+export const bundleWorker = (tree, outfile) => build({ entryPoints: [join(tree, "src/index.ts")], bundle: true, format: "esm", platform: "neutral", conditions: ["workerd", "worker", "browser"], mainFields: ["module", "main"], external: ["cloudflare:*", "node:*"], nodePaths: [join(root, "node_modules")], target: "es2022", outfile, logLevel: "warning" });
+
 /** Bundles the Worker and the fakes into a new scratch folder, which the caller removes. Changes to the repository root. */
 export async function buildLocal(prefix) {
   process.chdir(root);
   await mkdir(".wrangler", { recursive: true });
   const scratch = resolve(await mkdtemp(`.wrangler/${prefix}-`));
+  // The caller removes it when it is done. This is for a build that fails and for an interrupted run.
+  process.once("exit", () => rmSync(scratch, { recursive: true, force: true }));
   const config = JSON.parse(await readFile("wrangler.jsonc", "utf8"));
-  await build({ entryPoints: ["src/index.ts"], bundle: true, format: "esm", platform: "neutral", conditions: ["workerd", "worker", "browser"], mainFields: ["module", "main"], external: ["cloudflare:*", "node:*"], target: "es2022", outfile: join(scratch, "worker.js"), logLevel: "warning" });
+  await bundleWorker(root, join(scratch, "worker.js"));
   await build({ entryPoints: ["test/live/local-fakes.ts"], bundle: true, format: "esm", platform: "node", packages: "external", outfile: join(scratch, "fakes.mjs"), logLevel: "warning" });
   return { scratch, config };
 }
@@ -40,31 +46,38 @@ export class Jar {
 }
 export const target = (response) => new URL(response.headers.get("location"), response.url);
 
-/** One Worker with its own state, and the owner signed in through the real pages. */
-export async function startWorker({ scratch, config, fakes }, { log = console.error, ...extra } = {}) {
-  fakes.reset();
-  const mf = new Miniflare(convertV4MiniflareOptions({
-    host: "127.0.0.1", port: 0, name: "postie", modules: true, scriptPath: join(scratch, "worker.js"),
+/** The Worker on loopback. `bindings` replaces settings, undefined removes one, and `answer` stands in for every other host. */
+export const createWorker = ({ scratch, config, fakes }, { log = console.error, answer = fakes.respond, bindings, ...extra } = {}) =>
+  new Miniflare(convertV4MiniflareOptions({
+    // Without cf: false Miniflare fetches sample request details from the network.
+    host: "127.0.0.1", port: 0, cf: false, name: "postie", modules: true, scriptPath: join(scratch, "worker.js"),
     compatibilityDate: config.compatibility_date, compatibilityFlags: config.compatibility_flags,
     durableObjects: { HUB: { className: "Hub", useSQLite: true } }, kvNamespaces: ["OAUTH_KV"],
     serviceBindings: { ASSETS: () => new Response("Not found", { status: 404 }) },
     outboundService: async (request) => {
       const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
-      const reply = await fakes.respond(new Request(request.url, { method: request.method, headers: [...request.headers], body })).catch((error) => {
+      const reply = await answer(new Request(request.url, { method: request.method, headers: [...request.headers], body })).catch((error) => {
         log(`No fake answer: ${error.message}`);
         return new Response(null, { status: 500 });
       });
       return new Response([204, 302, 304].includes(reply.status) ? null : await reply.arrayBuffer(), { status: reply.status, headers: [...reply.headers] });
     },
-    bindings: {
+    bindings: Object.fromEntries(Object.entries({
       OWNER_EMAILS: OWNER, TOKEN_KEY: Buffer.from(Array.from({ length: 32 }, (_, i) => i)).toString("base64"),
       GOOGLE_CLIENT_ID: fakes.fake.clientId, GOOGLE_CLIENT_SECRET: "test-client-secret",
       MICROSOFT_CLIENT_ID: fakes.MS_CLIENT_ID, MICROSOFT_CLIENT_SECRET: fakes.MS_CLIENT_SECRET, ZOHO_CLIENT_ID: fakes.ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET: fakes.ZOHO_CLIENT_SECRET,
       GMAIL_API_BASE: "https://gmail.test", GOOGLE_API_BASE: "https://gapi.test", GOOGLE_OAUTH_BASE: "https://oauth.test", GOOGLE_AUTH_URL: "https://accounts.test/auth",
       MICROSOFT_LOGIN_BASE: "https://mslogin.test", GRAPH_API_BASE: "https://graph.test", ZOHO_ACCOUNTS_BASE: "https://zohoaccounts.test", ZOHO_MAIL_BASE: "https://zohomail.test", CHAT_API_BASE: "https://chat.test",
-    },
+      ...bindings,
+    }).filter(([, value]) => value !== undefined)),
     ...extra,
   }));
+
+/** One Worker with its own state, and the owner signed in through the real pages. */
+export async function startWorker(built, options) {
+  const { fakes } = built;
+  fakes.reset();
+  const mf = createWorker(built, options);
   const origin = (await mf.ready).origin;
 
   const jar = new Jar(origin);

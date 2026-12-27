@@ -33,7 +33,7 @@ let wizard = null;
 let lastView = null;
 
 // ---- Wording ----
-const STATUS_TEXT = { ok: "Working", needs_scopes: "Needs permissions", reauth_needed: "Sign in again" };
+const STATUS_TEXT = { ok: "Working", needs_scopes: "Needs permissions", reauth_needed: "Sign in again", unreadable: "Cannot be read" };
 
 // Keep in step with the prompts in src/mcp.ts.
 const COMMANDS = [
@@ -510,6 +510,7 @@ const SETUP_ERRORS = {
   bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy it again from the Clients page."],
   bad_code: ["code", "That setup code is not right."],
   too_many_attempts: [null, "Too many wrong setup codes. Wait an hour, then try again."],
+  owner_not_listed: ["ownerEmail", "Keep the address you are signed in with in this list, so you are not locked out."],
   sign_in_required: [null, "This server is already set up. Sign in as the owner, then try again."],
 };
 
@@ -661,7 +662,7 @@ function markLast(tbody) {
 }
 
 function lamp(status) {
-  return el("span", { class: `lamp ${status}` }, STATUS_TEXT[status] || status);
+  return el("span", { class: `lamp ${status === "unreadable" ? "reauth_needed" : status}` }, STATUS_TEXT[status] || status);
 }
 
 // The short name field. Enter or Save sends it and Escape restores the saved name. Unsaved text is kept in `drafts`, so a redraw does not lose it.
@@ -1054,6 +1055,57 @@ function installedAreasSection(areas) {
     el("p", { class: "aside" }, "For each linked account, open Areas to check provider availability, grant permissions and manage switches."));
 }
 
+// ---- Event webhooks ----
+const WEBHOOK_NAMES = { "email.received": "New mail", "email.sent": "Sent mail", "calendar.changed": "Calendar changes" };
+// The delivery codes in src/events.ts, in words. Any other last error is already a sentence.
+const WEBHOOK_ERRORS = {
+  connection_refused: "the receiver could not be reached", timeout: "the receiver did not answer in time", tls_error: "the receiver's certificate was not accepted",
+  http_3xx: "the receiver sent a redirect, which is not followed", http_4xx: "the receiver refused a message", http_5xx: "the receiver had a fault",
+};
+const dateTime = (iso) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function webhookItem(w) {
+  const args = w.arguments;
+  const account = args.account.toLowerCase() === "all" ? "all accounts" : w.accountEmail && w.accountEmail !== args.account ? `${args.account} (${w.accountEmail})` : args.account;
+  const watches = `${WEBHOOK_NAMES[w.name] || w.name}, ${account}`;
+  const only = [args.from && `from "${args.from}"`, args.to && `to "${args.to}"`, args.subject_contains && `with "${args.subject_contains}" in the subject`].filter(Boolean);
+  const paused = w.active && !!w.lastError && w.lastError.startsWith("Paused: ");
+  const state = !w.active ? "Stopped until its app subscribes again" : paused ? w.lastError : "Active";
+  return el("li", {},
+    el("div", {},
+      el("span", { class: "perm-name" }, breakable(watches)),
+      only.length ? el("span", { class: "perm-desc" }, `Only mail ${only.join(" and ")}`) : null,
+      args.calendar_id ? el("span", { class: "perm-desc" }, "Calendar ", breakable(args.calendar_id), `, ${dateTime(args.start)} to ${dateTime(args.end)}`) : null,
+      el("span", { class: "perm-desc" }, "Sends to ", breakable(w.host)),
+      el("span", { class: "perm-desc" }, `Set up ${dateTime(w.createdAt)}. ${w.refreshBefore ? `Expires ${dateTime(w.refreshBefore)}` : "Does not expire"}.`),
+      el("span", { class: `perm-state${w.active && !paused ? " on" : ""}` }, state),
+      w.lastError && !paused ? el("span", { class: "perm-desc" }, `Last error: ${Object.hasOwn(WEBHOOK_ERRORS, w.lastError) ? WEBHOOK_ERRORS[w.lastError] : w.lastError}`) : null),
+    quiet("Remove", `the webhook to ${w.host} for ${watches}`, `${w.id}|remove`, () => removeWebhook(w, watches), "danger"));
+}
+
+function webhooksSection(webhooks) {
+  return el("section", { class: "section", "aria-labelledby": "webhooks-h" },
+    el("h2", { id: "webhooks-h" }, "Webhooks"),
+    el("p", { class: "aside" }, "Connected apps asked for these notices. Mail notices carry sender, recipients and subject. A webhook ends when its app's access ends. One set up before version 0.3.0 does so only once its app has renewed it."),
+    el("ul", { class: "perms" }, webhooks.map(webhookItem)));
+}
+
+async function removeWebhook(w, watches) {
+  if (!confirm(`Stop sending notices to ${w.host} (${watches})? An app that still has access can set it up again.`)) return;
+  say("");
+  try {
+    await call("DELETE", `/api/webhooks/${w.id}`).catch((e) => {
+      // It ended by itself while the page was open.
+      if (e.message !== "not_found") throw e;
+    });
+    await load();
+    titleEl.focus();
+    announce("Webhook removed");
+  } catch (e) {
+    if (e.message !== "Signed out") say(e.message, "error");
+  }
+}
+
 function accountsPanel(state, cols) {
   const section = el("section", { class: "panel", "aria-labelledby": "board-h" });
   const content = el("div", {});
@@ -1129,6 +1181,8 @@ function berthBody(state, a, i, cols) {
     const sentence =
       a.status === "reauth_needed"
         ? [`${providerName(a.provider)} stopped accepting this account's access. `, again, " to restore it."]
+        : a.status === "unreadable"
+        ? ["The saved sign-in cannot be read with the current TOKEN_KEY. Restore the previous key. ", again, " if you no longer have it."]
         : ["Some permissions were not granted. ", again, " and allow every permission."];
     rows.push(role("row", el("tr", { class: "note" }, role("cell", el("td", { colspan: span }, el("p", { class: "note-text" }, sentence))))));
   }
@@ -1241,6 +1295,7 @@ function renderSignedIn(setup, state) {
   const cards = el("div", { class: "dash-cards" },
     connectSection(state.mcpUrl, state.areas),
     state.demo ? el("section", { class: "section" }, el("h2", {}, "Local demo"), el("p", {}, "Both accounts use sample data. Account sign-in and webhooks are disabled.")) : null,
+    state.webhooks?.length ? webhooksSection(state.webhooks) : null,
     installedAreasSection(state.areas),
     state.demo ? null : providerAppsSection(state),
   );

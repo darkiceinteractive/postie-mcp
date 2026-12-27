@@ -7,7 +7,7 @@ import { originalSlot } from "./calendar-occurrence";
 type ZCalendar = { uid: string; name?: string; isdefault?: boolean; privilege?: string; timezone?: string };
 type ZEvent = {
   uid: string; etag?: string | number; estatus?: string; title?: string; isallday?: boolean; dateandtime?: { start?: string; end?: string; timezone?: string };
-  location?: string; description?: string; organizer?: string; rrule?: string; recurrenceid?: string;
+  location?: string; description?: string; organizer?: string; rrule?: string; recurrenceid?: string; repeat?: unknown;
   attendees?: { email?: string; status?: string }[];
 };
 
@@ -69,7 +69,7 @@ function event(e: ZEvent, calendar: string, calendarTimezone?: string): Calendar
   if (typeof e.uid !== "string" || !/^(?!\.{1,2}$)[A-Za-z0-9_=+/@.\-]{1,1024}$/.test(e.uid) || typeof e.isallday !== "boolean" || !e.dateandtime || typeof e.dateandtime !== "object") throw new ToolError("Zoho Calendar returned an invalid event");
   const start = iso(e.dateandtime.start, e.isallday);
   const end = iso(e.dateandtime.end, e.isallday);
-  if (!(Date.parse(end) > Date.parse(start))) throw new ToolError("Zoho Calendar returned an invalid event time");
+  if (Date.parse(end) < Date.parse(start)) throw new ToolError("Zoho Calendar returned an invalid event time");
   if (e.attendees !== undefined && !Array.isArray(e.attendees)) throw new ToolError("Zoho Calendar returned invalid attendees");
   let slot: string | null = null;
   if (typeof e.recurrenceid === "string" && e.recurrenceid) {
@@ -78,7 +78,9 @@ function event(e: ZEvent, calendar: string, calendarTimezone?: string): Calendar
   }
   const responses: Record<string, "accepted" | "tentative" | "declined" | "needs_action"> = { ACCEPTED: "accepted", TENTATIVE: "tentative", DECLINED: "declined" };
   return {
-    id: e.uid, calendar, title: typeof e.title === "string" ? e.title : "", start, end,
+    id: e.uid, calendar, title: typeof e.title === "string" ? e.title : "", start,
+    // An all-day end is exclusive, so a day that ends on its own date covers that day.
+    end: e.isallday && end === start ? new Date(Date.parse(end) + 86400000).toISOString().slice(0, 10) : end,
     occurrence: {
       series_id: slot ? e.uid : null,
       original_start: slot ? originalSlot(slot) : null,
@@ -144,9 +146,25 @@ function localMidnight(date: string, timezone: string, cache: Map<string, number
 }
 
 function overlaps(item: CalendarEvent, from: number, to: number, cache: Map<string, number>): boolean {
-  if (!item.all_day) return Date.parse(item.end) > from && Date.parse(item.start) < to;
+  if (!item.all_day) {
+    const start = Date.parse(item.start);
+    return start < to && (Date.parse(item.end) > from || start === from);
+  }
   if (!item.timezone) throw new ToolError("Zoho Calendar returned an all-day event without a time zone");
   return localMidnight(item.end, item.timezone, cache) > from && localMidnight(item.start, item.timezone, cache) < to;
+}
+
+/**
+ * The stored event, for a change to it. Every occurrence of a repeating event has the id of the series, and Zoho applies a change
+ * that names no occurrence to all of them, so a repeating event is refused here.
+ */
+async function oneOffEvent(ctx: ToolCtx, path: string, id: string): Promise<ZEvent> {
+  const items = list<ZEvent>(await call(ctx, path), "events");
+  if (items.some((e) => e.uid !== id)) throw new ToolError("Zoho Calendar returned a different event");
+  if (items.length > 1 || items.some((e) => e.rrule || e.recurrenceid || (e.repeat && Object.keys(e.repeat).length)))
+    throw new ToolError("This event repeats, and Postie cannot change one occurrence of it in Zoho. Nothing was changed. Use Zoho Calendar for this event.");
+  if (!items.length) throw new ToolError("Zoho Calendar did not return that event");
+  return items[0];
 }
 
 export const zohoCalendar: CalendarApi = {
@@ -170,6 +188,8 @@ export const zohoCalendar: CalendarApi = {
     const dateCache = new Map<string, number>();
     let skippedCalendars = 0;
     let cutShort = 0;
+    // An event can come back in more than one part of the range.
+    const unreadable = new Set<string>();
     const from = Date.parse(a.start), to = Date.parse(a.end);
     for (const id of ids) {
       if (!remaining) { skippedCalendars++; continue; }
@@ -183,8 +203,15 @@ export const zohoCalendar: CalendarApi = {
         }
         const found = list<ZEvent>(body, "events");
         for (const raw of noEvents(found) ? [] : found) {
-          const item = event(raw, id, zones.get(id));
-          if (!overlaps(item, from, to, dateCache)) continue;
+          let item: CalendarEvent;
+          try {
+            item = event(raw, id, zones.get(id));
+            if (!overlaps(item, from, to, dateCache)) continue;
+          } catch (e) {
+            if (!(e instanceof ToolError)) throw e;
+            unreadable.add(JSON.stringify(raw));
+            continue;
+          }
           const startAt = (e: CalendarEvent) => e.all_day && e.timezone ? localMidnight(e.start, e.timezone, dateCache) : Date.parse(e.start);
           // Assign an event spanning multiple chunks to the first chunk it overlaps.
           if (!overlaps(item, cursor, end, dateCache) || (cursor > from && startAt(item) < cursor)) continue;
@@ -198,8 +225,8 @@ export const zohoCalendar: CalendarApi = {
       }
       if (cursor < to) cutShort++;
     }
-    const skipped: Skipped = { calendars: skippedCalendars, ...(cutShort ? { cut_short: cutShort } : {}) };
-    return { events, sortedByInstant: true, ...(skippedCalendars || cutShort ? { skipped } : {}) };
+    const skipped: Skipped = { calendars: skippedCalendars, ...(cutShort ? { cut_short: cutShort } : {}), ...(unreadable.size ? { unreadable: unreadable.size } : {}) };
+    return { events, sortedByInstant: true, ...(skippedCalendars || cutShort || unreadable.size ? { skipped } : {}) };
   },
   async getEvent(ctx, a) {
     let id = a.calendar_id;
@@ -215,6 +242,8 @@ export const zohoCalendar: CalendarApi = {
     if (items[0].uid !== a.event_id) throw new ToolError("Zoho Calendar returned a different event");
     return event(items[0], id, timezone);
   },
+  // Zoho listings can leave guests out, so every change counts as reaching others.
+  involvesOthers: async () => true,
   async createEvent(ctx, a) {
     let id = a.calendar_id;
     if (!id) {
@@ -251,7 +280,7 @@ export const zohoCalendar: CalendarApi = {
     const intervals = list<{ startTime?: unknown; endTime?: unknown; fbtype?: unknown }>(body, "freebusy").map((item) => {
       if (typeof item.fbtype !== "string") throw new ToolError("Zoho returned an invalid free/busy interval");
       const start = Date.parse(iso(item.startTime, false)), end = Date.parse(iso(item.endTime, false));
-      if (end <= start) throw new ToolError("Zoho returned an invalid free/busy interval");
+      if (end < start) throw new ToolError("Zoho returned an invalid free/busy interval");
       return { start, end, type: item.fbtype.toLowerCase() };
     }).filter((item) => item.type !== "free").sort((a, b) => a.start - b.start);
     const free: { start: string; end: string }[] = [];
@@ -275,17 +304,20 @@ export const zohoCalendar: CalendarApi = {
       if (!primary) throw new ToolError("Zoho Calendar did not identify a main calendar");
       id = primary.uid;
     }
+    const path = `${eventsPath(id)}/${eventSegment(a.event_id)}`;
+    const current = await oneOffEvent(ctx, path, a.event_id);
+    const timezone = a.timezone ?? current.dateandtime?.timezone;
     const data = {
       ...(a.title !== undefined ? { title: a.title } : {}),
-      ...(a.start && a.end ? { dateandtime: { start: writeTime(a.start), end: writeTime(a.end), ...(a.timezone ? { timezone: a.timezone } : {}) }, isallday: !a.start.includes("T") } : {}),
+      ...(a.start && a.end ? { dateandtime: { start: writeTime(a.start), end: writeTime(a.end), ...(timezone ? { timezone } : {}) }, isallday: !a.start.includes("T") } : {}),
       ...(a.location !== undefined ? { location: a.location } : {}),
       ...(a.description !== undefined ? { description: a.description } : {}),
     };
-    const body = await client(ctx).request<Record<string, unknown>>("calendar", "PATCH", `${eventsPath(id)}/${eventSegment(a.event_id)}`, { query: { eventdata: JSON.stringify(data) }, once: true });
+    const body = await client(ctx).request<Record<string, unknown>>("calendar", "PATCH", path, { query: { eventdata: JSON.stringify(data) }, once: true });
     try {
       const items = list<ZEvent>(body, "events");
       if (items.length !== 1 || items[0].uid !== a.event_id) throw new Error();
-      return event(items[0], id, a.timezone);
+      return event(items[0], id, timezone);
     } catch { throw new ToolError("Zoho Calendar did not confirm the change. Check the event before trying again."); }
   },
   async deleteEvent(ctx, a) {
@@ -296,9 +328,9 @@ export const zohoCalendar: CalendarApi = {
       id = primary.uid;
     }
     const path = `${eventsPath(id)}/${eventSegment(a.event_id)}`;
-    const current = list<ZEvent>(await call(ctx, path), "events");
-    if (current.length !== 1 || current[0].uid !== a.event_id || !/^\d+$/.test(String(current[0].etag ?? ""))) throw new ToolError("Zoho Calendar did not return the current event version");
-    const response = await client(ctx).request<Record<string, unknown>>("calendar", "DELETE", path, { query: { eventdata: JSON.stringify({ uid: a.event_id, etag: String(current[0].etag) }) }, once: true });
+    const current = await oneOffEvent(ctx, path, a.event_id);
+    if (!/^\d+$/.test(String(current.etag ?? ""))) throw new ToolError("Zoho Calendar did not return the current event version");
+    const response = await client(ctx).request<Record<string, unknown>>("calendar", "DELETE", path, { query: { eventdata: JSON.stringify({ uid: a.event_id, etag: String(current.etag) }) }, once: true });
     const deleted = list<ZEvent>(response, "events");
     if (deleted.length !== 1 || deleted[0].uid !== a.event_id || deleted[0].estatus !== "deleted") throw new ToolError("Zoho Calendar did not confirm deletion. Check the event before trying again.");
   },
@@ -312,8 +344,9 @@ export const zohoCalendar: CalendarApi = {
     }
     const actions = { accept: "accept", decline: "decline", tentative: "tentativelyAccept" } as const;
     const statuses = { accept: "ACCEPTED", decline: "DECLINED", tentative: "TENTATIVE" } as const;
-    const path = `${eventsPath(id)}/${eventSegment(a.event_id)}/${actions[a.response]}`;
-    const result = await client(ctx).request<{ uid?: unknown; status?: unknown; attendees?: unknown }>("calendar-v2", "POST", path, { once: true });
+    const path = `${eventsPath(id)}/${eventSegment(a.event_id)}`;
+    await oneOffEvent(ctx, path, a.event_id);
+    const result = await client(ctx).request<{ uid?: unknown; status?: unknown; attendees?: unknown }>("calendar-v2", "POST", `${path}/${actions[a.response]}`, { once: true });
     if (!result || result.status !== "success" || result.uid !== a.event_id || !Array.isArray(result.attendees) ||
         !result.attendees.some((attendee) => typeof attendee?.email === "string" && attendee.email.toLowerCase() === ctx.email.toLowerCase() && attendee.status === statuses[a.response])) {
       throw new ToolError("Zoho Calendar did not confirm the invitation response. Check the event before trying again.");

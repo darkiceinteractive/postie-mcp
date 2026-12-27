@@ -94,8 +94,8 @@ describe("Zoho Calendar", () => {
   it("patches only supplied fields and requires Invites even without named guests", async () => {
     const { ctx, request } = setup(() => ({ events: [entry] }));
     await zohoCalendar.updateEvent(ctx, { account: "test", calendar_id: "main", event_id: entry.uid, title: "Changed" });
-    expect(request.mock.calls[0][1]).toBe("PATCH");
-    expect(JSON.parse(String(request.mock.calls[0][3]?.query?.eventdata))).toEqual({ title: "Changed" });
+    expect(request.mock.calls.map((c) => c[1])).toEqual(["GET", "PATCH"]);
+    expect(JSON.parse(String(request.mock.calls[1][3]?.query?.eventdata))).toEqual({ title: "Changed" });
     const row = CALENDAR_TOOLS.find((item) => item.name === "update_event")!;
     expect(await row.withAttendees!(ctx, { account: "test", calendar_id: "main", event_id: entry.uid, title: "Changed" })).toBe(true);
     await expect(zohoCalendar.updateEvent(ctx, { account: "test", calendar_id: "main", event_id: entry.uid, attendees: [] })).rejects.toThrow("replace attendees");
@@ -113,20 +113,20 @@ describe("Zoho Calendar", () => {
   });
 
   it("sends and confirms each invitation response once", async () => {
-    const request = vi.fn(async (_service: string, _method: string, path: string) => ({ uid: entry.uid, status: "success", attendees: [{ email: "user@example.test", status: path.endsWith("/accept") ? "ACCEPTED" : path.endsWith("/decline") ? "DECLINED" : "TENTATIVE" }] }));
+    const request = vi.fn(async (_service: string, method: string, path: string) => method === "GET" ? { events: [entry] } : ({ uid: entry.uid, status: "success", attendees: [{ email: "user@example.test", status: path.endsWith("/accept") ? "ACCEPTED" : path.endsWith("/decline") ? "DECLINED" : "TENTATIVE" }] }));
     const ctx = { zoho: { request }, alias: "test", email: "user@example.test", provider: "zoho" } as unknown as ToolCtx;
     for (const [response, endpoint] of [["accept", "accept"], ["decline", "decline"], ["tentative", "tentativelyAccept"]] as const) {
       await zohoCalendar.respondEvent(ctx, { account: "test", calendar_id: "main", event_id: entry.uid, response });
       expect(request).toHaveBeenLastCalledWith("calendar-v2", "POST", `/calendars/main/events/event%40example.test/${endpoint}`, { once: true });
     }
     await expect(zohoCalendar.respondEvent(ctx, { account: "test", calendar_id: "main", event_id: entry.uid, response: "accept", comment: "Note" })).rejects.toThrow("does not support a note");
-    const bad = setup(() => ({ uid: entry.uid, status: "success", attendees: [{ email: "other@example.test", status: "ACCEPTED" }, { email: "user@example.test", status: "DECLINED" }] }));
+    const bad = setup((path) => path.endsWith("/event%40example.test") ? { events: [entry] } : ({ uid: entry.uid, status: "success", attendees: [{ email: "other@example.test", status: "ACCEPTED" }, { email: "user@example.test", status: "DECLINED" }] }));
     await expect(zohoCalendar.respondEvent(bad.ctx, { account: "test", calendar_id: "main", event_id: entry.uid, response: "accept" })).rejects.toThrow("Check the event");
     const row = CALENDAR_TOOLS.find((item) => item.name === "respond_event")!;
     expect(row.group).toBe("invite");
     expect(row.zohoScope).toBe(ZOHO_CALENDAR_SCOPES.update);
-    expect(row.requiredScopes?.("zoho", { calendar_id: "main" })).toEqual([]);
-    expect(row.requiredScopes?.("zoho", {})).toEqual([ZOHO_CALENDAR_SCOPES.calendar]);
+    expect(row.requiredScopes?.("zoho", { calendar_id: "main" })).toEqual([ZOHO_CALENDAR_SCOPES.events]);
+    expect(row.requiredScopes?.("zoho", {})).toEqual([ZOHO_CALENDAR_SCOPES.events, ZOHO_CALENDAR_SCOPES.calendar]);
   });
 
   it("checks all-day boundaries in the event or calendar zone, including DST", async () => {

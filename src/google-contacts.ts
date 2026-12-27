@@ -112,6 +112,14 @@ function toEdit<T extends { metadata?: Meta }>(list: T[] | undefined): [Omit<T, 
   return [edit && strip(edit), (list ?? []).filter((x) => isOwn(x) && x !== edit).map(strip)];
 }
 
+/** The contact's own entry that is unchanged, without its metadata, so its label and other parts are sent back with it. */
+function unchanged<T extends { metadata?: Meta }>(list: T[] | undefined, same: (x: T) => boolean) {
+  const hit = list?.find((x) => isOwn(x) && same(x));
+  if (!hit) return undefined;
+  const { metadata: _m, ...rest } = hit;
+  return rest;
+}
+
 function addressText(a: NonNullable<GPerson["addresses"]>[number]): string | null {
   if (clean(a.formattedValue)) return a.formattedValue!.replace(/\s*\n\s*/g, ", ");
   const parts = [a.streetAddress, a.city, a.region, a.postalCode, a.country].filter((p): p is string => !!clean(p));
@@ -250,7 +258,7 @@ function personBody(f: Fields, current?: GPerson): { body: GPerson & Record<stri
       if (retain || hasOwn || !current) set("names", retain ? [{ ...kept, givenName, familyName }] : []);
     }
   }
-  if (f.emails !== undefined) set("emailAddresses", f.emails.map((value) => ({ value })));
+  if (f.emails !== undefined) set("emailAddresses", f.emails.map((value) => ({ ...unchanged(current?.emailAddresses, (x) => x.value?.toLowerCase() === value.toLowerCase()), value })));
   if (f.phones !== undefined) set("phoneNumbers", f.phones.map((p) => ({ value: p.number, type: p.type })));
   if (f.company !== undefined || f.job_title !== undefined) {
     let [now, others] = toEdit(current?.organizations);
@@ -266,7 +274,7 @@ function personBody(f: Fields, current?: GPerson): { body: GPerson & Record<stri
     // Only name and title of the organisation shown change; its other fields and the contact's other organisations stay.
     if (retain || others.length || hasOwn || !current) set("organizations", [...(retain ? [{ ...now, name, title }] : []), ...others]);
   }
-  if (f.addresses !== undefined) set("addresses", f.addresses.map((formattedValue) => ({ formattedValue })));
+  if (f.addresses !== undefined) set("addresses", f.addresses.map((text) => unchanged(current?.addresses, (x) => addressText(x) === text) ?? { formattedValue: text }));
   if (f.birthday !== undefined) {
     const [year, month, day] = f.birthday.split("-").map(Number);
     set("birthdays", [{ date: { year, month, day } }]);

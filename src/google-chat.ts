@@ -1,10 +1,10 @@
 import { providerFetch } from "./provider-fetch";
 import type { Env } from "./env";
-import { type TokenCache } from "./gmail";
+import type { Tokens } from "./gmail";
 import { ToolError } from "./tool-common";
 import { readCapped } from "./events";
 
-export function googleChatRequest(env: Env, tokens: TokenCache) {
+export function googleChatRequest(env: Env, tokens: Tokens) {
   const base = (env.CHAT_API_BASE || "https://chat.googleapis.com").replace(/\/$/, "");
   return async (method: string, path: string, opts: { query?: Record<string, string | number | undefined>; body?: unknown } = {}) => {
     const url = new URL(`${base}/v1/${path}`);

@@ -289,7 +289,7 @@ main.narrow h1 { margin-bottom: 1.25rem; }
 
 .perms { list-style: none; margin: 0; padding: 0; display: grid; gap: .85rem; max-width: 40rem; }
 .perms li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem 1rem; }
-.perms li > div { display: grid; gap: .1rem; min-width: 0; flex: 1 1 14rem; }
+.perms li > div { display: grid; gap: .1rem; min-width: 0; flex: 1 1 14rem; overflow-wrap: anywhere; }
 .perm-name { font-weight: 600; }
 .perm-desc { font-size: .8125rem; color: var(--muted); line-height: 1.35; }
 .perm-state { font-size: .875rem; color: var(--muted); }

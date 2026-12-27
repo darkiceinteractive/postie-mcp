@@ -187,9 +187,16 @@ function fixtures(name) {
   return [];
 }
 
+// Webhooks the accounts page can list: one that works, one that waits, and one with the longest filter an app may set.
+const webhooks = () => [
+  { id: "sub_00000000000000000000000a", name: "email.received", arguments: { account: "work", from: "bank" }, accountEmail: "m.reyes@northwind.example.test", host: "hooks.example.test", createdAt: "2026-12-01T09:00:00.000Z", refreshBefore: null, active: true, lastDeliveryAt: null, lastError: "http_4xx" },
+  { id: "sub_00000000000000000000000b", name: "calendar.changed", arguments: { account: "personal", calendar_id: "team-calendar-with-a-long-identifier@group.calendar.example.test", start: "2026-12-14T00:00:00Z", end: "2026-12-20T00:00:00Z" }, accountEmail: "morgan.reyes@example.test", host: "a-long-receiver-name.notifications.example.test", createdAt: "2026-12-02T09:00:00.000Z", refreshBefore: "2026-12-09T09:00:00.000Z", active: true, lastDeliveryAt: null, lastError: "Paused: Calendar is not enabled on this server." },
+  { id: "sub_00000000000000000000000c", name: "email.sent", arguments: { account: "all", from: "W".repeat(200), to: "W".repeat(200), subject_contains: "W".repeat(200) }, accountEmail: null, host: "hooks.example.test", createdAt: "2026-12-03T09:00:00.000Z", refreshBefore: null, active: true, lastDeliveryAt: null, lastError: null },
+];
+
 const stores = new Map();
 const store = (name) => {
-  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), added: 0, checks: new Map(), msClientId: name === "three" ? STUB_MS_CLIENT_ID : "", zohoClientId: name === "three" ? STUB_ZOHO_CLIENT_ID : "" });
+  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), webhooks: name === "three" ? webhooks() : [], added: 0, checks: new Map(), msClientId: name === "three" ? STUB_MS_CLIENT_ID : "", zohoClientId: name === "three" ? STUB_ZOHO_CLIENT_ID : "" });
   return stores.get(name);
 };
 
@@ -315,7 +322,7 @@ async function api(req, res, url, name) {
         areas: [...a.areas, { id: "chat", state: index === 0 ? "unavailable" : "on" }] }));
       return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts, areas, groups: [...GROUPS, ...groups], tools: [...TOOLS, tool] });
     }
-    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
+    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts: st.accounts, webhooks: st.webhooks, areas, groups: GROUPS, tools: TOOLS });
   }
   if (path === "/api/microsoft" && req.method === "POST") {
     const body = await readBody(req);
@@ -331,6 +338,14 @@ async function api(req, res, url, name) {
     if (!/^1000\.[A-Z0-9]{20,}$/i.test(String(body.clientId || "").trim())) return json(res, { error: "bad_client_id" }, 400);
     if (String(body.clientSecret || "").trim().length < 10) return json(res, { error: "bad_client_secret" }, 400);
     st.zohoClientId = String(body.clientId).trim();
+    return json(res, { ok: true });
+  }
+  const webhook = /^\/api\/webhooks\/([^/]+)$/.exec(path);
+  if (webhook && req.method === "DELETE") {
+    requests.push({ method: "DELETE", path });
+    const left = st.webhooks.filter((w) => w.id !== webhook[1]);
+    if (left.length === st.webhooks.length) return json(res, { error: "not_found" }, 404);
+    st.webhooks = left;
     return json(res, { ok: true });
   }
   const m = /^\/api\/accounts\/([^/]+)(?:\/(alias|default|switch|check|photo))?$/.exec(path);

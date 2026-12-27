@@ -70,14 +70,16 @@ export async function handleGoogleCallback(request: Request, env: Env): Promise<
     const identity = identityFromIdToken(env, tokens.id_token);
     // The tokens are not revoked: the other identity may be a linked account whose grant a revoke would end.
     if (saved.account && identity.sub !== saved.account) return back("link_error=wrong_account");
-    const account = await hubStub(env).upsertAccount({
+    const input = {
       sub: identity.sub,
       email: identity.email,
       chatEligible: identity.workspace,
       refreshToken: tokens.refresh_token,
       scopes: (tokens.scope ?? "").split(" ").filter(Boolean),
       photoUrl: identity.picture,
-    });
+    };
+    const account = saved.account ? await hubStub(env).updateAccount(input) : await hubStub(env).upsertAccount(input);
+    if (!account) return back("link_error=account_not_found");
     return back(`linked=${encodeURIComponent(account.alias)}`);
   } catch (e) {
     return back(`link_error=${e instanceof GoogleAuthError ? encodeURIComponent(e.code) : "failed"}`);

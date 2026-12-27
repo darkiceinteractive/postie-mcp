@@ -28,8 +28,9 @@ const upload = http.put("https://download.test/upload", async ({ request }) => {
 
 microsoftJourney("sheets", async ({ call, account }) => {
   values = [["sample", 3]]; writes.length = 0;
-  const base = { account, workbook_id: "book", sheet: "Sheet1", range: "A1:B2" };
-  expect(await call("get_workbook", base)).toMatchObject({ workbook_id: "book", title: "Book.xlsx", sheets: [{ id: "sheet", name: "Sheet1" }] });
+  const book = { account, workbook_id: "book" };
+  const base = { ...book, sheet: "Sheet1", range: "A1:B2" };
+  expect(await call("get_workbook", book)).toMatchObject({ workbook_id: "book", title: "Book.xlsx", sheets: [{ id: "sheet", name: "Sheet1" }] });
   expect((await call("read_range", base)).values).toEqual([["sample", 3], ["", ""]]);
   expect(await call("create_workbook", { account, title: "New" })).toMatchObject({ workbook_id: "created", outcome: "created" });
   expect(writes).toEqual(expect.arrayContaining([expect.objectContaining({ session: { item: { "@microsoft.graph.conflictBehavior": "fail" } } }), expect.objectContaining({ uploadBytes: expect.any(Number), auth: null })]));

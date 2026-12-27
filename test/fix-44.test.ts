@@ -217,7 +217,7 @@ describe("events/poll with more mailboxes than one call can check", () => {
     const r = await poll(cursor);
     expect(r.hasMore).toBe(false);
     expect(new Set(listed()).size).toBe(11);
-    for (const p of Object.values(decodeCursor(r.cursor, NAME)!.a)) expect(Object.keys(p).sort()).toEqual(["f", "s", "w"]);
+    for (const p of Object.values(decodeCursor(r.cursor, NAME)!.a)) expect(Object.keys(p).sort()).toEqual(["f", "l", "s", "w"]);
   });
 
   it("ignores malformed rotation state in a cursor", async () => {

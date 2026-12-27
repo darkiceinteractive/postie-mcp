@@ -140,9 +140,9 @@ describe("events/poll", () => {
 describe("events/subscribe (webhook)", () => {
   const params = (over: Record<string, unknown> = {}) => ({ name: "email.received", arguments: {}, delivery: { mode: "webhook", url: HOOK, secret: SECRET }, ...over });
 
-  it.each(["read", "search", "removed", "rebound", "legacy"])("drops a failed queued event after %s", async (change) => {
+  it.each(["read", "search", "removed", "legacy"])("does not send a failed queued event after %s", async (change) => {
     const a = await seed("a@example.test");
-    const b = await seed("b@example.test");
+    await seed("b@example.test");
     await stub().subscribeEvents(OWNER, params());
     addGmail("a@example.test", "m1", "Private queued subject");
     hook.status = 500;
@@ -151,10 +151,6 @@ describe("events/subscribe (webhook)", () => {
     if (change === "read") await stub().setSwitch(a.sub, { group: "read" }, false);
     if (change === "search") await stub().setSwitch(a.sub, { tool: "search" }, false);
     if (change === "removed") await stub().removeAccount(a.sub);
-    if (change === "rebound") {
-      await stub().setAlias(a.sub, "renamed");
-      await stub().setAlias(b.sub, "a");
-    }
     if (change === "legacy") await runInDurableObject(stub(), (_instance, state) => {
       const row = state.storage.sql.exec<{ id: string; pending: string }>("SELECT id, pending FROM event_subs").one();
       const pending = JSON.parse(row.pending) as { accountSub?: string }[];
@@ -178,12 +174,13 @@ describe("events/subscribe (webhook)", () => {
     if (change === "read") await stub().setSwitch(a.sub, { group: "read" }, true);
     if (change === "search") await stub().setSwitch(a.sub, { tool: "search" }, true);
     if (change === "read" || change === "search") {
+      // It arrived while reading was on, and mail from the time it was off is caught up too.
       await runDurableObjectAlarm(stub());
-      expect(hook.received.some((h) => h.body.includes("Private queued subject"))).toBe(false);
+      expect(hook.received.map((h) => JSON.parse(h.body).data?.subject)).toEqual(["Private queued subject"]);
     }
   });
 
-  it("drops only a revoked account's queued event and still delivers another account's event", async () => {
+  it("holds only a switched-off account's queued event and still delivers another account's event", async () => {
     const a = await seed("a@example.test");
     await seed("b@example.test");
     await stub().subscribeEvents(OWNER, params());

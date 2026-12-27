@@ -36,9 +36,10 @@ zohoJourney("docs", async (context) => {
 zohoJourney("sheets", async (context) => {
   officeFake.reset();
   const j = context as Context, { account, call, deny } = j;
-  const base = { account, workbook_id: "book", sheet: "Sheet1", range: "A1:B2" };
+  const book = { account, workbook_id: "book" };
+  const base = { ...book, sheet: "Sheet1", range: "A1:B2" };
   await gate(j, "sheets", "read_range", base, "sheets", "ZohoSheet.dataAPI.READ");
-  expect(await call("get_workbook", base)).toMatchObject({ workbook_id: "book", sheets: [{ id: "0", name: "Sheet1" }] });
+  expect(await call("get_workbook", book)).toMatchObject({ workbook_id: "book", sheets: [{ id: "0", name: "Sheet1" }] });
   expect((await call("read_range", base)).values).toEqual([["sample", "3"], ["", ""]]);
   expect(await call("create_workbook", { account, title: "New" })).toMatchObject({ workbook_id: "newbook" });
   expect(await deny("append_rows", { ...base, values: [["next", "4"]] })).toContain("zoho_append_sheet_end");

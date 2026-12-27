@@ -5,6 +5,7 @@
 import type { GraphClient } from "./graph";
 import { GraphError } from "./graph";
 import { boundContactSearch } from "./contacts-tools";
+import { fold } from "./person-search";
 import { ToolError, untrusted } from "./tool-common";
 import type {
   Contact,
@@ -60,8 +61,9 @@ const enc = encodeURIComponent;
 const FIELDS =
   "id,displayName,givenName,surname,emailAddresses,mobilePhone,homePhones,businessPhones,companyName,jobTitle,homeAddress,businessAddress,otherAddress,birthday,personalNotes,parentFolderId,lastModifiedDateTime";
 const PEOPLE_FIELDS = "id,displayName,givenName,surname,scoredEmailAddresses,phones,companyName,jobTitle,personType";
-// Name search lists contacts and filters them here, so it reads at most PAGES pages of PAGE contacts.
-// Two pages keeps one account to about 4 provider calls (refresh, 2 lists, people), which the Hub's fan-out budget has to allow for.
+// Name search lists contacts and filters them here, so it reads at most PAGES pages of PAGE contacts in a folder.
+// Two pages keeps the default folder to about 4 provider calls (refresh, 2 lists, people), which the Hub's fan-out budget has to allow for.
+// Other folders are read with what the budget leaves.
 const PAGE = 250;
 const PAGES = 2;
 
@@ -163,16 +165,27 @@ function phoneSlots(phones: ContactPhone[]): { mobilePhone: string | null; homeP
   return { mobilePhone: slots.mobile[0] ?? null, homePhones: slots.home, businessPhones: slots.work };
 }
 
-// Free-text addresses go whole into the street line of home, business and other, in that order.
+const SLOTS = ["homeAddress", "businessAddress", "otherAddress"] as const;
+
+// Free-text addresses go whole into the street line. One that reads as an address already there is not sent, so it keeps
+// its slot and parts. A new one takes the slot of an address being replaced, else an empty one, in SLOTS order.
 // Graph merges a structured property on PATCH, so every part is sent, null where unused, or an old city would survive.
-function addressSlots(addresses: string[]) {
+function addressSlots(addresses: string[], current?: GContact) {
   if (addresses.length > 3) throw new ToolError("Outlook contacts hold at most 3 postal addresses (home, business, other)");
   const slot = (street?: string): GAddress => ({ street: street ?? null, city: null, state: null, postalCode: null, countryOrRegion: null });
-  return { homeAddress: slot(addresses[0]), businessAddress: slot(addresses[1]), otherAddress: slot(addresses[2]) };
+  const kept = new Set<(typeof SLOTS)[number]>();
+  const added = addresses.filter((text) => {
+    const same = SLOTS.find((s) => !kept.has(s) && formatAddress(current?.[s]) === text);
+    if (same) kept.add(same);
+    return !same;
+  });
+  const empty = (s: (typeof SLOTS)[number]) => Number(!formatAddress(current?.[s]));
+  const free = SLOTS.filter((s) => !kept.has(s)).sort((x, y) => empty(x) - empty(y));
+  return Object.fromEntries(free.map((s, i) => [s, slot(added[i])]));
 }
 
-/** Only the fields given. A structured field (phones, addresses, emails) is sent whole, so it replaces what was there. */
-function graphBody(a: Fields): Record<string, unknown> {
+/** Only the fields given. A list given (phones, addresses, emails) replaces what was there; `current` keeps the labels of unchanged entries. */
+function graphBody(a: Fields, current?: GContact): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (a.name !== undefined) out.displayName = a.name;
   if (a.given_name !== undefined) out.givenName = a.given_name;
@@ -181,52 +194,99 @@ function graphBody(a: Fields): Record<string, unknown> {
   if (a.job_title !== undefined) out.jobTitle = a.job_title;
   if (a.notes !== undefined) out.personalNotes = a.notes;
   if (a.birthday !== undefined) out.birthday = `${a.birthday}T00:00:00Z`;
-  if (a.emails !== undefined) out.emailAddresses = a.emails.map((address) => ({ address }));
+  if (a.emails !== undefined) out.emailAddresses = a.emails.map((address) => ({ ...current?.emailAddresses?.find((e) => e.address?.toLowerCase() === address.toLowerCase()), address }));
   if (a.phones !== undefined) Object.assign(out, phoneSlots(a.phones));
-  if (a.addresses !== undefined) Object.assign(out, addressSlots(a.addresses));
+  if (a.addresses !== undefined) Object.assign(out, addressSlots(a.addresses, current));
   return out;
 }
 
 // ---- search
 
-const norm = (s: string) => s.toLowerCase();
 const digits = (s: string) => s.replace(/\D/g, "");
 const looksLikePhone = (q: string) => /^[\d+\-() .]+$/.test(q) && digits(q).length >= 3;
 
 function matches(c: Contact, q: string): boolean {
   if (looksLikePhone(q)) return c.phones.some((p) => digits(p.number).includes(digits(q)));
-  const hay = norm([c.name, c.given_name, c.family_name, c.company, ...c.emails].filter(Boolean).join(" "));
-  return norm(q)
+  const hay = fold([c.name, c.given_name, c.family_name, c.company, ...c.emails].filter(Boolean).join(" "));
+  return fold(q)
     .split(/\s+/)
     .every((t) => hay.includes(t));
 }
 
-const isAddress = (q: string) => /^[^\s@'"]+@[^\s@'"]+$/.test(q);
+const isAddress = (q: string) => /^[^\s@"]+@[^\s@'"]+$/.test(q);
 
-async function savedMatches(g: GraphClient, alias: string, a: SearchContactsArgs): Promise<{ contacts: Contact[]; more: boolean }> {
-  if (isAddress(a.query)) {
-    const res = await g.request<List<GContact>>("GET", "contacts", {
-      query: { $select: FIELDS, $top: a.max_results, $filter: `emailAddresses/any(a:a/address eq '${a.query.replace(/'/g, "''")}')` },
-      retryOnThrottle: !a.budgeted,
-    });
-    return { contacts: (res.value ?? []).map((c) => toContact(alias, c)), more: !!res["@odata.nextLink"] };
-  }
-  const out: Contact[] = [];
-  let skip = 0;
+// GET contacts reads only the default folder, so every other folder, nested ones too, is read on its own.
+// `calls` is what the request budget leaves for this search. `skipped` says some folders were not reached, `failed` that some could not be read.
+async function savedMatches(g: GraphClient, alias: string, a: SearchContactsArgs, calls: number): Promise<{ contacts: Contact[]; more: boolean; skipped: boolean; failed: boolean }> {
+  const filter = isAddress(a.query) ? `emailAddresses/any(a:a/address eq '${a.query.replace(/'/g, "''")}')` : undefined;
+  const found = new Map<string, Contact>();
   let more = false;
-  for (let page = 0; page < PAGES; page++) {
-    const res = await g.request<List<GContact>>("GET", "contacts", { query: { $select: FIELDS, $top: PAGE, ...(skip ? { $skip: skip } : {}) }, retryOnThrottle: !a.budgeted });
-    const got = res.value ?? [];
-    skip += got.length;
-    for (const c of got) {
-      const mapped = toContact(alias, c);
-      if (matches(mapped, a.query)) out.push(mapped);
+  let skipped = false;
+  let failed = false;
+  let defaultFolder: string | undefined;
+  const list = <T>(path: string, query: Record<string, string | number>) => {
+    calls--;
+    // Only the default folder is repeated after a throttle: the others can be dozens of requests.
+    return g.request<List<T>>("GET", path, { query, retryOnThrottle: !a.budgeted && path === "contacts" });
+  };
+  const readContacts = async (path: string) => {
+    let skip = 0;
+    let unread = true;
+    for (let page = 0; unread && page < (filter ? 1 : PAGES) && calls > 0; page++) {
+      const res = await list<GContact>(path, { $select: FIELDS, ...(filter ? { $top: a.max_results, $filter: filter } : { $top: PAGE, ...(skip ? { $skip: skip } : {}) }) });
+      const got = res.value ?? [];
+      skip += got.length;
+      if (path === "contacts") defaultFolder ??= got[0]?.parentFolderId;
+      for (const c of got) {
+        const mapped = toContact(alias, c);
+        if (filter || matches(mapped, a.query)) found.set(c.id, mapped);
+      }
+      unread = !!res["@odata.nextLink"];
+      // Enough matches, or the whole folder read.
+      if (found.size >= a.max_results) break;
     }
-    more = !!res["@odata.nextLink"];
-    // Enough matches, or the whole address book read.
-    if (out.length >= a.max_results || !more) break;
+    more ||= unread;
+  };
+  const folders: string[] = [];
+  const readFolders = async (path: string) => {
+    if (calls < 1 || a.mainFolderOnly) {
+      skipped = true;
+      return;
+    }
+    const res = await list<{ id: string }>(path, { $select: "id", $top: 100 });
+    folders.push(...(res.value ?? []).map((f) => f.id));
+    if (res["@odata.nextLink"]) skipped = true;
+  };
+  // A folder that cannot be read never loses what was found. Returns whether to go on: a refusal of one folder says nothing about the next, but throttling or a lost connection does.
+  const tried = async (read: Promise<void>) => {
+    try {
+      await read;
+      return true;
+    } catch (e) {
+      const refused = e instanceof GraphError && e.status !== 429 && e.status !== 503;
+      if (e instanceof GraphError && !refused) skipped = true;
+      else failed = true;
+      return refused;
+    }
+  };
+  await readContacts("contacts");
+  if (await tried(readFolders("contactFolders"))) {
+    // The loop also visits the child folders it appends.
+    for (const id of folders) {
+      if (id === defaultFolder) continue;
+      if (found.size >= a.max_results) {
+        more = true;
+        break;
+      }
+      if (calls < 1) {
+        skipped = true;
+        break;
+      }
+      if (!(await tried(readContacts(`contactFolders/${enc(id)}/contacts`)))) break;
+      if (!(await tried(readFolders(`contactFolders/${enc(id)}/childFolders`)))) break;
+    }
   }
-  return { contacts: out.slice(0, a.max_results), more: more || out.length > a.max_results };
+  return { contacts: [...found.values()].slice(0, a.max_results), more: more || found.size > a.max_results, skipped, failed };
 }
 
 // Ranked people from mail. A personal contact is already in the saved search and a directory entry is out of scope
@@ -247,20 +307,30 @@ async function suggested(g: GraphClient, alias: string, a: SearchContactsArgs): 
 
 export async function searchContacts(ctx: ToolCtx, a: SearchContactsArgs): Promise<ContactSearchResult & { more?: true; note?: string; truncated?: true }> {
   const g = graph(ctx);
-  const [saved, extra] = await Promise.all([savedMatches(g, ctx.alias, a), a.include_suggested ? suggested(g, ctx.alias, a) : Promise.resolve({ contacts: [] as Contact[], note: undefined })]);
-  const known = new Set(saved.contacts.flatMap((c) => c.emails.map(norm)));
-  const fresh = extra.contacts.filter((c) => !c.emails.some((e) => known.has(norm(e))));
+  // One call is left for the people search.
+  const calls = Math.max(1, (ctx.callBudget ?? Infinity) - (a.include_suggested ? 1 : 0));
+  const [saved, extra] = await Promise.all([savedMatches(g, ctx.alias, a, calls), a.include_suggested ? suggested(g, ctx.alias, a) : Promise.resolve({ contacts: [] as Contact[], note: undefined })]);
+  const known = new Set(saved.contacts.flatMap((c) => c.emails.map(fold)));
+  const fresh = extra.contacts.filter((c) => !c.emails.some((e) => known.has(fold(e))));
   const contacts = [...saved.contacts, ...fresh.slice(0, Math.max(0, a.max_results - saved.contacts.length))];
-  return { account: ctx.alias, ...boundContactSearch(contacts), ...(saved.more ? { more: true as const } : {}), ...(extra.note ? { note: extra.note } : {}) };
+  const unsearched = saved.skipped ? `Some contact folders may not have been searched, to stay within request limits. ${a.budgeted ? "Search this account by name to include them." : "Look in Outlook if a contact is missing."}` : undefined;
+  const unread = saved.failed ? "Some contact folders could not be read, so they were not searched. Look in Outlook if a contact is missing." : undefined;
+  const note = [extra.note, unread, unsearched].filter(Boolean).join(" ");
+  return { account: ctx.alias, ...boundContactSearch(contacts), ...(saved.more ? { more: true as const } : {}), ...(note ? { note } : {}) };
 }
 
 // ---- the other tools
 
-export async function getContact(ctx: ToolCtx, a: GetContactArgs): Promise<ContactResult> {
-  const g = graph(ctx);
-  const c = await found(g.request<GContact>("GET", `contacts/${enc(a.contact_id)}`, { query: { $select: FIELDS } }));
-  // A deleted contact moves to Deleted Items and its immutable id still reads it. That folder is not a contact folder.
+// A deleted contact moves to Deleted Items and its immutable id still reaches it. That folder is not a contact folder,
+// so every tool that reads or changes a contact by id checks it here first.
+async function liveContact(g: GraphClient, contactId: string): Promise<GContact> {
+  const c = await found(g.request<GContact>("GET", `contacts/${enc(contactId)}`, { query: { $select: FIELDS } }));
   if (c.parentFolderId) await found(g.request("GET", `contactFolders/${enc(c.parentFolderId)}`, { query: { $select: "id" } }));
+  return c;
+}
+
+export async function getContact(ctx: ToolCtx, a: GetContactArgs): Promise<ContactResult> {
+  const c = await liveContact(graph(ctx), a.contact_id);
   return { account: ctx.alias, contact: toContact(ctx.alias, c) };
 }
 
@@ -320,19 +390,21 @@ export async function saveSuggestedContact(ctx: ToolCtx, a: SaveSuggestedContact
 
 export async function updateContact(ctx: ToolCtx, a: UpdateContactArgs): Promise<ContactResult> {
   const g = graph(ctx);
-  const id = `contacts/${enc(a.contact_id)}`;
-  const body = graphBody(a);
+  const now = await liveContact(g, a.contact_id);
+  const body = graphBody(a, now);
   if (a.groups !== undefined) {
     // Graph cannot move a contact between folders. Naming the folder it is already in is accepted, so a client can send back what it read.
-    const now = await found(g.request<GContact>("GET", id, { query: { $select: FIELDS } }));
     if (a.groups.length !== 1 || a.groups[0] !== now.parentFolderId) throw new ToolError("An Outlook contact cannot be moved to another contact folder; create it there instead");
     if (Object.keys(body).length === 0) return { account: ctx.alias, contact: toContact(ctx.alias, now) };
   }
-  const c = await found(g.request<GContact>("PATCH", id, { body }));
+  const c = await found(g.request<GContact>("PATCH", `contacts/${enc(a.contact_id)}`, { body }));
   return { account: ctx.alias, contact: toContact(ctx.alias, c) };
 }
 
 export async function deleteContact(ctx: ToolCtx, a: DeleteContactArgs): Promise<ContactDeleteResult> {
-  await found(graph(ctx).request("DELETE", `contacts/${enc(a.contact_id)}`));
+  const g = graph(ctx);
+  await liveContact(g, a.contact_id);
+  // Not repeated after a 503: a delete that did go through would, the second time, act on the copy in Deleted Items.
+  await found(g.request("DELETE", `contacts/${enc(a.contact_id)}`, { retryOn503: false }));
   return { account: ctx.alias, contact_id: a.contact_id, deleted: true };
 }

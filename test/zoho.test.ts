@@ -550,8 +550,8 @@ describe("Zoho tools through the Hub", () => {
     const sub = (await stub().listAccounts())[0].sub;
     await stub().setSwitch(sub, { group: "settings" }, true);
     zohoFake.calls = [];
-    for (const name of ["list_filters", "create_filter"]) {
-      const r = await call(name, { account: "pat", from: "x@example.test" });
+    for (const [name, args] of [["list_filters", {}], ["create_filter", { from: "x@example.test" }]] as const) {
+      const r = await call(name, { account: "pat", ...args });
       expect(r.ok, name).toBe(false);
       expect(r.text).toBe(`Refused for pat: ${name} is not available for Zoho accounts`);
     }

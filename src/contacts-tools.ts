@@ -90,7 +90,7 @@ const groupId = pathId("Contact group id, as list_contact_groups gives it");
 
 const text = (max: number) => z.string().max(max);
 const email = z.string().regex(/^[^\s@<>,;"]+@[^\s@<>,;"]+$/, "Not an email address").max(320);
-const phone = z.object({
+const phone = z.strictObject({
   number: z.string().min(1).max(50),
   type: z.enum(["mobile", "home", "work", "other"]).default("other"),
 });
@@ -129,7 +129,8 @@ export const updateContactInput = z
 export const saveSuggestedContactInput = z.object({ account, contact_id: contactId.describe("Id of a suggested contact (source suggested) from search_contacts") });
 export const deleteContactInput = z.object({ account, contact_id: contactId });
 
-export type SearchContactsArgs = z.infer<typeof searchContactsInput> & { budgeted?: boolean };
+// The extras are set by the Hub, never by a caller: the schema drops them.
+export type SearchContactsArgs = z.infer<typeof searchContactsInput> & { budgeted?: boolean; mainFolderOnly?: boolean };
 export type GetContactArgs = z.infer<typeof getContactInput>;
 export type ListContactGroupsArgs = z.infer<typeof listContactGroupsInput>;
 export type CreateContactArgs = z.infer<typeof createContactInput>;

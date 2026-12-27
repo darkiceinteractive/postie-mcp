@@ -23,8 +23,9 @@ const route = http.all("https://gapi.test/*", async ({ request }) => {
 
 journey("sheets", async ({ call, account }) => {
   values = [["sample", 3]]; writes.length = 0;
-  const base = { account, workbook_id: "book", sheet: "Sheet1", range: "A1:B2" };
-  expect(await call("get_workbook", base)).toMatchObject({ workbook_id: "book", title: "Book", sheets: [{ id: "1", name: "Sheet1" }] });
+  const book = { account, workbook_id: "book" };
+  const base = { ...book, sheet: "Sheet1", range: "A1:B2" };
+  expect(await call("get_workbook", book)).toMatchObject({ workbook_id: "book", title: "Book", sheets: [{ id: "1", name: "Sheet1" }] });
   expect((await call("read_range", base)).values).toEqual([["sample", 3], ["", ""]]);
   expect(await call("create_workbook", { account, title: "New" })).toMatchObject({ workbook_id: "created", outcome: "created" });
   expect(writes.at(-1)).toEqual({ properties: { title: "New" } });

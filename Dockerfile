@@ -5,11 +5,13 @@ RUN npm ci
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build:selfhost
+# Only the workerd package for this machine is installed, so the pattern matches one file.
+RUN cp node_modules/@cloudflare/workerd-linux-*/bin/workerd /app/workerd-bin
 
 FROM debian:bookworm-slim
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/node_modules/@cloudflare/workerd-linux-64/bin/workerd /usr/local/bin/workerd
+COPY --from=build /app/workerd-bin /usr/local/bin/workerd
 COPY --from=build /app/dist ./dist
 COPY public ./public
 COPY selfhost ./selfhost

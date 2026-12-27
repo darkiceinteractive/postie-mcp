@@ -203,12 +203,17 @@ export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksRe
   return boundedTaskList({ account: ctx.alias, tasks, ...(more ? { more } : {}) });
 }
 
+// Google still answers for a deleted task, marked deleted, so it is read before it is shown or changed.
+async function liveTask(g: GoogleApiClient, path: string): Promise<GTask> {
+  const t = await call<GTask>(g, "GET", path);
+  if (t.deleted) throw new ToolError("That task has been deleted");
+  return t;
+}
+
 export async function getTask(ctx: ToolCtx, a: GetTaskArgs): Promise<TaskResult> {
   const g = clientOf(ctx);
   const list = await getList(g, segment(a.list_id));
-  const t = await call<GTask>(g, "GET", `/tasks/v1/lists/${segment(list.id)}/tasks/${segment(a.task_id)}`);
-  // Google still answers a read of a deleted task, marked deleted.
-  if (t.deleted) throw new ToolError("That task has been deleted");
+  const t = await liveTask(g, `/tasks/v1/lists/${segment(list.id)}/tasks/${segment(a.task_id)}`);
   return { account: ctx.alias, task: toTask(ctx, t, list) };
 }
 
@@ -234,6 +239,7 @@ export async function updateTask(ctx: ToolCtx, a: UpdateTaskArgs): Promise<Updat
   const g = clientOf(ctx);
   const list = await getList(g, segment(a.list_id));
   const path = `/tasks/v1/lists/${segment(list.id)}/tasks/${segment(a.task_id)}`;
+  await liveTask(g, path);
   const t = await call<GTask>(g, "PATCH", path, { body });
   return withNote({ account: ctx.alias, task: toTask(ctx, t, list) }, note);
 }
@@ -243,7 +249,9 @@ export async function completeTask(ctx: ToolCtx, a: CompleteTaskArgs): Promise<T
   const list = await getList(g, segment(a.list_id));
   // Opening a task again also drops its completion date.
   const body = a.done ? { status: "completed" } : { status: "needsAction", completed: null };
-  const t = await call<GTask>(g, "PATCH", `/tasks/v1/lists/${segment(list.id)}/tasks/${segment(a.task_id)}`, { body });
+  const path = `/tasks/v1/lists/${segment(list.id)}/tasks/${segment(a.task_id)}`;
+  await liveTask(g, path);
+  const t = await call<GTask>(g, "PATCH", path, { body });
   return { account: ctx.alias, task: toTask(ctx, t, list) };
 }
 
@@ -261,7 +269,10 @@ export async function renameTaskList(ctx: ToolCtx, a: RenameTaskListArgs): Promi
 }
 
 export async function deleteTask(ctx: ToolCtx, a: DeleteTaskArgs): Promise<TaskDeleteResult> {
-  await call(clientOf(ctx), "DELETE", `/tasks/v1/lists/${segment(a.list_id)}/tasks/${segment(a.task_id)}`);
+  const g = clientOf(ctx);
+  const path = `/tasks/v1/lists/${segment(a.list_id)}/tasks/${segment(a.task_id)}`;
+  await liveTask(g, path);
+  await call(g, "DELETE", path);
   return { account: ctx.alias, list_id: a.list_id, task_id: a.task_id, deleted: true };
 }
 

@@ -9,6 +9,8 @@ import { seed, stub } from "./helpers";
 import { ALL_SCOPES } from "./scopes";
 import { MS_BASE_SCOPES } from "../src/microsoft";
 import { TASK_SCOPES } from "../src/tasks-tools";
+import { TOOL_BY_NAME } from "../src/tools";
+import { WINDOWS_ZONES } from "../src/windows-zones";
 
 const BASE = "https://example.com";
 const G = TASK_SCOPES.google;
@@ -172,8 +174,8 @@ describe("list_tasks", () => {
     const r = await call("list_tasks", { account: "all" });
     expect(r.json.errors.find((e: any) => e.account === "m0").error).toMatch(/not found within the request limit/);
     const result = r.json.results.find((x: any) => x.account === "m1");
-    expect(result.note).toMatch(/shown as returned/);
-    expect(result.tasks[0].due_time).toBe("23:30");
+    expect(result.note).toMatch(/left blank.*Ask for this account on its own/);
+    expect(result.tasks[0]).toMatchObject({ due: null, due_time: null });
     expect(msFake.calls.length).toBeLessThanOrEqual(30);
     const filtered = await call("list_tasks", { account: "all", due_after: "2026-12-19" });
     expect(filtered.json.errors.find((e: any) => e.account === "m1")?.error).toMatch(/Cannot filter by due date/);
@@ -279,8 +281,9 @@ describe("changes", () => {
     expect(result.json.task).toMatchObject({ due: "2026-12-20", due_time: "09:30", reminder: "2026-12-20T08:00" });
     msFake.timeZones["pat@contoso.test"] = "Unrecognised zone";
     const unknown = await call("get_task", { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" });
-    expect(unknown.json.note).toMatch(/time zone could not be interpreted/);
-    expect(unknown.json.task.due_time).toBe("23:30");
+    expect(unknown.json.note).toMatch(/time zone was not available/);
+    expect(unknown.json.note).not.toMatch(/on its own/);
+    expect(unknown.json.task).toMatchObject({ due: null, due_time: null, reminder: null });
   });
 
   it("updates and clears Microsoft task dates, times, reminders and notes", async () => {
@@ -310,6 +313,88 @@ describe("changes", () => {
       expect(renamed.json.list.name).toContain("Home");
       expect(renamed.json.list.name).toMatch(UNTRUSTED);
     }
+  });
+
+  it.each(["E. Australia Standard Time", "Pacific Standard Time"])("says when Microsoft kept only the date of a due time (%s)", async (zone) => {
+    await seedMs("pat@contoso.test");
+    msFake.timeZones["pat@contoso.test"] = zone;
+    const made = await call("create_task", { account: "pat", title: "Timed", due: "2026-12-20", due_time: "09:30" });
+    expect(made.json.task).toMatchObject({ due: "2026-12-20", due_time: "09:30" });
+    expect(made.json.note).toBeUndefined();
+
+    msFake.todoDateOnly.add("pat@contoso.test");
+    const created = await call("create_task", { account: "pat", title: "Timed", due: "2026-12-20", due_time: "09:30" });
+    const target = { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: created.json.task.id };
+    const updated = await call("update_task", { ...target, due: "2026-12-21", due_time: "09:30" });
+    for (const [r, due] of [[created, "2026-12-20"], [updated, "2026-12-21"]] as const) {
+      expect(r.json.task).toMatchObject({ due, due_time: null });
+      expect(r.json.note).toMatch(/due time was not kept.*only the date/);
+    }
+    expect((await call("get_task", target)).json.task).toMatchObject({ due: "2026-12-21", due_time: null });
+  });
+
+  // `kept` answers in the zone it was sent, `utc` answers in UTC, and `date` keeps only the date, which comes back as midnight UTC.
+  it.each([
+    ["E. Australia Standard Time", "10:00", "kept", "10:00", undefined],
+    ["E. Australia Standard Time", "10:00", "utc", "10:00", /may not have been kept/],
+    ["E. Australia Standard Time", "10:00", "date", "10:00", /may not have been kept/],
+    ["Pacific Standard Time", "16:00", "kept", "16:00", undefined],
+    ["Pacific Standard Time", "16:00", "utc", "16:00", undefined],
+    ["Pacific Standard Time", "16:00", "date", null, /was not kept/],
+    ["UTC", "09:30", "kept", "09:30", undefined],
+    ["UTC", "09:30", "date", null, /was not kept/],
+    ["UTC", "00:00", "kept", null, undefined],
+    ["UTC", "00:00", "date", null, undefined],
+    ["GMT Standard Time", "00:00", "kept", null, undefined],
+    ["GMT Standard Time", "00:00", "date", null, undefined],
+    ["E. Australia Standard Time", "00:00", "kept", null, undefined],
+    ["E. Australia Standard Time", "00:00", "utc", null, undefined],
+    ["E. Australia Standard Time", "00:00", "date", null, /was not kept/],
+  ] as const)("Microsoft due time in %s at %s, %s: shows the date that was given and says what is known", async (zone, due_time, answers, time, note) => {
+    await seedMs("pat@contoso.test");
+    msFake.timeZones["pat@contoso.test"] = zone;
+    if (answers === "utc") msFake.todoUtcResponses.add("pat@contoso.test");
+    if (answers === "date") msFake.todoDateOnly.add("pat@contoso.test");
+    const created = await call("create_task", { account: "pat", title: "Timed", due: "2026-12-20", due_time });
+    const target = { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: created.json.task.id };
+    const updated = await call("update_task", { ...target, due: "2026-12-20", due_time });
+    for (const r of [created, updated]) {
+      expect(r.json.task).toMatchObject({ due: "2026-12-20", due_time: time });
+      if (note) expect(r.json.note).toMatch(note);
+      else expect(r.json.note).toBeUndefined();
+    }
+    if (answers !== "utc") expect((await call("get_task", target)).json.task.due).toBe("2026-12-20");
+  });
+
+  it("says which due time Microsoft saved when the clocks skip the one that was given", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.timeZones["pat@contoso.test"] = "Pacific Standard Time";
+    msFake.todoUtcResponses.add("pat@contoso.test");
+    const due = { due: "2027-03-14", due_time: "02:30" };
+    const created = await call("create_task", { account: "pat", title: "Timed", ...due });
+    const target = { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: created.json.task.id };
+    for (const r of [created, await call("update_task", { ...target, ...due })]) {
+      expect(r.json.task).toMatchObject({ due: "2027-03-14", due_time: "03:30" });
+      expect(r.json.note).toMatch(/saved 03:30 as the due time, not 02:30/);
+      expect(r.json.note).not.toContain("only the date");
+    }
+    expect((await call("get_task", target)).json.task).toMatchObject({ due: "2027-03-14", due_time: "03:30" });
+
+    msFake.todoUtcResponses.clear();
+    msFake.todoDateOnly.add("pat@contoso.test");
+    const dropped = await call("create_task", { account: "pat", title: "Timed", ...due });
+    expect(dropped.json.task).toMatchObject({ due: "2027-03-14", due_time: null });
+    expect(dropped.json.note).toMatch(/was not kept.*only the date/);
+  });
+
+  it("deletes a Google task's subtasks with it, as the description says", async () => {
+    const a = await seed("a@example.test", { scopes: G_TASKS });
+    await stub().setSwitch(a.sub, { group: "tasks_delete" }, true);
+    const parent = (await call("create_task", { account: "a", title: "Parent" })).json.task.id;
+    const child = (await call("create_task", { account: "a", title: "Child", parent_id: parent })).json.task.id;
+    expect((await call("delete_task", { account: "a", list_id: "tl-default", task_id: parent })).ok).toBe(true);
+    expect((await call("get_task", { account: "a", list_id: "tl-default", task_id: child })).ok).toBe(false);
+    expect(TOOL_BY_NAME.get("delete_task")!.description).toContain("On Google, its subtasks are deleted with it.");
   });
 
   it("handles Google dropped updates, hidden completed tasks, and parent tasks", async () => {
@@ -542,5 +627,73 @@ describe("changes", () => {
     }
     expect(fake.calls.find((c) => c.method === "PATCH" && c.kind === "tasks")?.body).toMatchObject({ title: "Changed" });
     expect(msFake.calls.find((c) => c.method === "PATCH" && c.path.includes("/tasks/"))?.body).toMatchObject({ title: "Changed" });
+  });
+});
+
+describe("Microsoft To Do in Windows time zones", () => {
+  const utc = (dateTime: string) => ({ dateTime: `${dateTime}.0000000`, timeZone: "UTC" });
+  async function dated(zone: string, stored: string) {
+    await seedMs("pat@contoso.test");
+    msFake.timeZones["pat@contoso.test"] = zone;
+    msFake.todoTasks["pat@contoso.test"] = [msTask("tk-1", { dueDateTime: utc(stored) })];
+    return { account: "pat", list_id: TODO_DEFAULT_LIST, task_id: "tk-1" };
+  }
+
+  // A date-only due made in the To Do app is local midnight, which Graph hands back converted to UTC.
+  it.each([
+    ["W. Europe Standard Time", "2026-12-04T23:00:00"],
+    ["India Standard Time", "2026-12-04T18:30:00"],
+    ["New Zealand Standard Time", "2026-12-04T11:00:00"],
+    ["Pacific Standard Time", "2026-12-05T08:00:00"],
+    ["Cen. Australia Standard Time", "2026-12-04T13:30:00"],
+    ["Europe/Berlin", "2026-12-04T23:00:00"],
+  ])("%s: a task due 5 December reads as that date with no time", async (zone, stored) => {
+    const r = await call("get_task", await dated(zone, stored));
+    expect(r.json.task).toMatchObject({ due: "2026-12-05", due_time: null });
+    expect(r.json.note).toBeUndefined();
+  });
+
+  it("filters by due date, and a new date alone does not invent a due time", async () => {
+    const target = await dated("W. Europe Standard Time", "2026-12-04T23:00:00");
+    expect((await call("list_tasks", { account: "pat", due_after: "2026-12-04", due_before: "2026-12-06" })).json.tasks).toHaveLength(1);
+    await call("update_task", { ...target, due: "2026-12-10" });
+    expect(msFake.todoTasks["pat@contoso.test"][0].dueDateTime?.dateTime).toBe("2026-12-10T00:00:00.0000000");
+  });
+
+  it.each(["list_tasks", "get_task"])("%s on one account does not suggest asking for it on its own", async (tool) => {
+    const target = await dated("Customized Time Zone", "2026-12-04T23:00:00");
+    const r = await call(tool, tool === "get_task" ? target : { account: "pat" });
+    expect(r.json.note).toMatch(/left blank/);
+    expect(r.json.note).not.toMatch(/on its own/);
+    const filtered = await call("list_tasks", { account: "pat", due_after: "2026-12-01" });
+    expect(filtered.text).toMatch(/Cannot filter by due date/);
+    expect(filtered.text).not.toMatch(/on its own/);
+  });
+
+  it("does not move the date of a task whose due time cannot be read", async () => {
+    const target = await dated("Unrecognised zone", "2026-12-04T23:00:00");
+    const r = await call("update_task", { ...target, due: "2026-12-10" });
+    expect(r.text).toMatch(/nothing was changed/);
+    expect(todoCalls("pat@contoso.test").some((c) => c.method === "PATCH")).toBe(false);
+  });
+
+  it("maps every Windows zone to one the runtime knows", () => {
+    expect(WINDOWS_ZONES.size).toBeGreaterThan(130);
+    for (const zone of WINDOWS_ZONES.values()) expect(() => new Intl.DateTimeFormat("en", { timeZone: zone }), zone).not.toThrow();
+  });
+});
+
+describe("Google task deleted earlier", () => {
+  it.each([
+    ["update_task", { title: "Renamed" }],
+    ["complete_task", {}],
+    ["delete_task", {}],
+  ])("%s refuses it and writes nothing", async (tool, args) => {
+    const g = await seed("a@example.test", { scopes: G_TASKS });
+    await stub().setSwitch(g.sub, { group: "tasks_delete" }, true);
+    fake.tasks["a@example.test"] = { "tl-default": [{ ...taskFixture({ id: "t1", title: "Gone" }), deleted: true }] };
+    const r = await call(tool, { account: "a", list_id: "tl-default", task_id: "t1", ...args });
+    expect(r.text).toMatch(/has been deleted/);
+    expect(taskCalls("a@example.test").every((c) => c.method === "GET")).toBe(true);
   });
 });

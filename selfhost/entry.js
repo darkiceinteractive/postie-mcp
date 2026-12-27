@@ -1,8 +1,7 @@
-import worker from "./worker.js";
+import worker, { Hub as BaseHub } from "./worker.js";
 import { kvBinding } from "./kv.js";
-import { safeAssetPath } from "./path-guard.js";
+import { publicOrigin, safeAssetPath } from "./path-guard.js";
 
-export { Hub } from "./worker.js";
 export { KvStore } from "./kv.js";
 
 const TYPES = {
@@ -44,10 +43,21 @@ function withBindings(env) {
   return e;
 }
 
+export class Hub extends BaseHub {
+  constructor(ctx, env) {
+    super(ctx, withBindings(env));
+  }
+}
+
 export default {
   fetch(request, env, ctx) {
     // workerd accepts any Host header, so links, redirects and the Origin check must come from PUBLIC_URL, not the request.
     if (!env.PUBLIC_URL) return new Response("Set PUBLIC_URL to this server's public HTTPS address, then restart.", { status: 503 });
-    return worker.fetch(request, withBindings(env), ctx);
+    const origin = publicOrigin(env.PUBLIC_URL);
+    if (!origin) return new Response("PUBLIC_URL must be a full address, such as https://mail.example.com. Correct it, then restart.", { status: 503 });
+    // TLS ends in front of workerd, so it sees http, and the sign-in library takes its issuer and token audience from the request URL.
+    // Only the path and query are kept: resolved against a base, a path starting with // would become another host.
+    const { pathname, search } = new URL(request.url);
+    return worker.fetch(new Request(origin + pathname + search, request), withBindings(env), ctx);
   },
 };

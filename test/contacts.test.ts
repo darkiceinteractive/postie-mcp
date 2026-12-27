@@ -6,7 +6,9 @@ import { fake, installFake, personFixture } from "./fake-google";
 import { CONTACT_FOLDER, MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, type FakeContact } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
 import { ALL_SCOPES } from "./scopes";
+import { MS_CALENDAR_SCOPES } from "../src/calendar-tools";
 import { CONTACT_SCOPES } from "../src/contacts-tools";
+import { FILE_SCOPES } from "../src/files-tools";
 import { MS_BASE_SCOPES } from "../src/microsoft";
 
 const BASE = "https://example.com";
@@ -791,5 +793,250 @@ describe("contacts_edit switch", () => {
     const search = await call("search_contacts", { query: "ada" });
     expect(search.ok).toBe(true);
     expect(search.json.results.map((x: any) => x.contacts.length)).toEqual([1, 1]);
+  });
+});
+
+describe("Outlook contact folders", () => {
+  // GET /me/contacts answers from the default folder only, so these contacts are found only by reading their folder.
+  const kept = () => {
+    msFake.contactFolders.push({ id: "cf-clients", displayName: "Clients" }, { id: "cf-old", displayName: "Old clients", parentFolderId: "cf-clients" });
+    msFake.contacts["pat@contoso.test"] = [
+      msContact("ct-1", { parentFolderId: "cf-clients", displayName: "Dana Folder", emailAddresses: [{ address: "dana@example.test" }] }),
+      msContact("ct-2", { parentFolderId: "cf-old", displayName: "Dana Nested", emailAddresses: [{ address: "nested@example.test" }] }),
+    ];
+  };
+
+  it("finds contacts in other folders, nested ones too, by name and by exact address", async () => {
+    await seedMs("pat@contoso.test");
+    kept();
+    const byName = await call("search_contacts", { account: "pat", query: "dana" });
+    expect(byName.json.contacts.map((c: any) => c.name).sort()).toEqual(["Dana Folder", "Dana Nested"]);
+    expect(byName.json.note).toBeUndefined();
+    const byAddress = await call("search_contacts", { account: "pat", query: "nested@example.test" });
+    expect(byAddress.json.contacts.map((c: any) => c.id)).toEqual(["ct-2"]);
+  });
+
+  it("says when the request budget left folders unread", async () => {
+    for (let i = 0; i < 10; i++) {
+      await seedMs(`m${i}@contoso.test`);
+      msFake.contacts[`m${i}@contoso.test`] = [msContact(`ct-${i}`, { displayName: "Main Folder" })];
+    }
+    const none = await call("search_contacts", { account: "all", query: "dana" });
+    expect(none.json.results.filter((x: any) => x.note)).toEqual([]);
+    msFake.contactFolders.push({ id: "cf-clients", displayName: "Clients" });
+    msFake.calls.length = 0;
+    const r = await call("search_contacts", { account: "all", query: "dana" });
+    expect(r.json.errors).toEqual([]);
+    for (const x of r.json.results) expect(x.note).toMatch(/contact folders may not have been searched.*Search this account by name/);
+    expect(msFake.calls.length).toBeLessThanOrEqual(30);
+  });
+
+  it("does not repeat a throttled folder read, and returns what it has", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contactFolders.push({ id: "cf-clients", displayName: "Clients" }, { id: "cf-old", displayName: "Old" });
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Dana Main" })];
+    msFake.throttleOnce.add("contacts").add("contactFolders/cf-clients/contacts");
+    const r = await call("search_contacts", { account: "pat", query: "dana" });
+    expect(r.ok, r.text).toBe(true);
+    expect(r.json.contacts.map((c: any) => c.name)).toEqual(["Dana Main"]);
+    expect(r.json.note).toMatch(/may not have been searched/);
+    // The default folder is still repeated once; the walk over the others stops at the first refusal.
+    expect(graphCalls("pat@contoso.test").map((c) => c.path)).toEqual(["contacts", "contacts", "contactFolders", "contactFolders/cf-clients/contacts"]);
+  });
+});
+
+describe("an Outlook contact folder that cannot be read", () => {
+  // Answers one Graph path with this result until the test ends.
+  const failing = async (path: string, answer: () => Response | Promise<Response>, run: () => Promise<void>) => {
+    const inner = globalThis.fetch;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => (new URL(new Request(input, init).url).pathname.endsWith(path) ? answer() : inner(input as RequestInfo, init));
+    try {
+      await run();
+    } finally {
+      globalThis.fetch = inner;
+    }
+  };
+
+  it.each([
+    ["is gone", () => Response.json({ error: { message: "not found" } }, { status: 404 }), ["Dana Main", "Dana Other"]],
+    ["is refused", () => Response.json({ error: { message: "Access is denied." } }, { status: 403 }), ["Dana Main", "Dana Other"]],
+    ["breaks the connection", () => Promise.reject(new TypeError("Network connection lost.")), ["Dana Main"]],
+  ] as [string, () => Response, string[]][])("keeps the contacts already found and says so when the folder %s", async (_what, answer, names) => {
+    await seedMs("pat@contoso.test");
+    msFake.contactFolders.push({ id: "cf-bad", displayName: "Bad" }, { id: "cf-good", displayName: "Good" });
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Dana Main" }), msContact("ct-2", { parentFolderId: "cf-good", displayName: "Dana Other" })];
+    await failing("/contactFolders/cf-bad/contacts", answer, async () => {
+      const r = await call("search_contacts", { account: "pat", query: "dana" });
+      expect(r.ok, r.text).toBe(true);
+      expect(r.json.contacts.map((c: any) => c.name)).toEqual(names);
+      expect(r.json.note).toMatch(/Some contact folders could not be read, so they were not searched/);
+    });
+  });
+
+  it("stops with the usual message when the account is removed between two folders", async () => {
+    const ms = await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Dana Main" })];
+    await failing("/me/contactFolders", async () => {
+      await stub().removeAccount(ms.sub);
+      return Response.json({ value: [{ id: "cf-other" }] });
+    }, async () => {
+      expect(await call("search_contacts", { account: "pat", query: "dana" })).toMatchObject({ ok: false, text: "Account was removed" });
+    });
+  });
+
+  it("still fails when the main folder cannot be read", async () => {
+    await seedMs("pat@contoso.test");
+    await failing("/me/contacts", () => Response.json({ error: { message: "Access is denied." } }, { status: 403 }), async () => {
+      expect((await call("search_contacts", { account: "pat", query: "dana" })).ok).toBe(false);
+    });
+  });
+});
+
+describe("find_person with several contact folders", () => {
+  const scopes = [...M_CONTACTS, MS_CALENDAR_SCOPES.read, FILE_SCOPES.microsoft.read];
+  const linked = async (accounts: number, folders: number) => {
+    for (let i = 0; i < folders; i++) msFake.contactFolders.push({ id: `cf-${i}`, displayName: `Folder ${i}` });
+    for (let i = 0; i < accounts; i++) {
+      await seedMs(`m${i}@contoso.test`, scopes);
+      msFake.contacts[`m${i}@contoso.test`] = [msContact(`ct-${i}`, { displayName: "Dana Lee", emailAddresses: [{ address: "dana@example.test" }] })];
+    }
+  };
+  const states = (r: any, area: string) => r.json.coverage.filter((c: any) => c.area === area);
+
+  it("leaves mail, calendar and files their part of the shared request budget", async () => {
+    await linked(3, 4);
+    const r = await call("find_person", { name: "Dana Lee" });
+    expect(r.json.coverage.filter((c: any) => c.state === "failed")).toEqual([]);
+    expect(new Set(r.json.coverage.map((c: any) => c.area))).toEqual(new Set(["search_contacts", "search", "list_events", "search_files"]));
+    for (const c of states(r, "search_contacts")) expect(c).toMatchObject({ state: "partial", note: expect.stringContaining("Search this account by name") });
+  });
+
+  it("searches the contacts of all five accounts", async () => {
+    await linked(5, 3);
+    const r = await call("find_person", { name: "Dana Lee" });
+    expect(states(r, "search_contacts").filter((c: any) => c.state === "failed")).toEqual([]);
+    expect(r.json.candidates).toHaveLength(5);
+    // No folder could be read within this share, so none is listed either and the later searches keep that request.
+    for (let i = 0; i < 5; i++) expect(graphCalls(`m${i}@contoso.test`).filter((c) => c.path.startsWith("contact")).map((c) => c.path)).toEqual(["contacts"]);
+    for (const c of states(r, "search_contacts")) expect(c.note).toMatch(/may not have been searched/);
+  });
+
+  it("names the addresses it had no requests left to search, and calls none of them failed", async () => {
+    await linked(3, 0);
+    const emails = Array.from({ length: 10 }, (_, i) => `dana${i}@example.test`);
+    msFake.contacts["m0@contoso.test"] = [msContact("ct-0", { displayName: "Dana Lee", emailAddresses: emails.map((address) => ({ address })) })];
+    msFake.contacts["m1@contoso.test"] = msFake.contacts["m2@contoso.test"] = [];
+    const r = await call("find_person", { name: "Dana Lee" });
+    expect(r.json.coverage.filter((c: any) => c.state === "failed")).toEqual([]);
+    const missed = states(r, "search").filter((c: any) => c.state.startsWith("not searched"));
+    expect(missed.length).toBeGreaterThan(0);
+    for (const c of missed) expect(c.note).toMatch(/^Mail with dana\d+@example\.test was not searched/);
+    expect(states(r, "search")).toHaveLength(30);
+  });
+
+  it("finds a contact kept in another folder", async () => {
+    await linked(1, 2);
+    msFake.contacts["m0@contoso.test"] = [msContact("ct-9", { parentFolderId: "cf-1", displayName: "Dana Lee", emailAddresses: [{ address: "dana@example.test" }] })];
+    const r = await call("find_person", { name: "Dana Lee" });
+    expect(r.json.candidates.map((c: any) => c.id)).toEqual(["ct-9"]);
+  });
+});
+
+describe("a throttled Outlook contact delete", () => {
+  it.each([[429, 2, true], [503, 1, false]])("after a %s is sent %s time(s) in all", async (status, sent, ok) => {
+    const ms = await seedMs("pat@contoso.test");
+    await stub().setSwitch(ms.sub, { group: "contacts_delete" }, true);
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron" })];
+    const inner = globalThis.fetch;
+    let deletes = 0;
+    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      if (req.method === "DELETE" && ++deletes === 1) return Response.json({ error: { message: "slow down" } }, { status, headers: { "retry-after": "0" } });
+      return inner(req);
+    };
+    try {
+      const r = await call("delete_contact", { account: "pat", contact_id: "ct-1" });
+      expect(r.ok, r.text).toBe(ok);
+      expect(deletes).toBe(sent);
+    } finally {
+      globalThis.fetch = inner;
+    }
+  });
+});
+
+describe("Outlook contact deleted earlier", () => {
+  it("is not deleted again or changed", async () => {
+    const ms = await seedMs("pat@contoso.test");
+    await stub().setSwitch(ms.sub, { group: "contacts_delete" }, true);
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada Byron" })];
+    const target = { account: "pat", contact_id: "ct-1" };
+    expect((await call("delete_contact", target)).ok).toBe(true);
+    const again = await call("delete_contact", target);
+    expect(again.text).toMatch(/No such contact/);
+    expect((await call("update_contact", { ...target, company: "Analytical" })).text).toMatch(/No such contact/);
+    expect(graphCalls("pat@contoso.test").filter((c) => c.method === "DELETE" || c.method === "PATCH")).toHaveLength(1);
+  });
+});
+
+describe("Outlook name matching", () => {
+  it("matches across Unicode forms and apostrophe styles", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [
+      msContact("ct-1", { displayName: "José Núñez".normalize("NFD") }),
+      msContact("ct-2", { displayName: "Siobhan O’Brien" }),
+      msContact("ct-3", { displayName: "Liam O'Shea" }),
+    ];
+    for (const [query, id] of [["José".normalize("NFC"), "ct-1"], ["O'Brien", "ct-2"], ["O’Shea", "ct-3"]]) {
+      const r = await call("search_contacts", { account: "pat", query });
+      expect(r.json.contacts.map((c: any) => c.id), query).toEqual([id]);
+    }
+  });
+
+  it("looks up an address with an apostrophe by exact $filter, with the quote doubled", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Pat", emailAddresses: [{ address: "pat.o'brien@example.test" }] })];
+    const r = await call("search_contacts", { account: "pat", query: "pat.o'brien@example.test" });
+    expect(r.json.contacts.map((c: any) => c.id)).toEqual(["ct-1"]);
+    expect(graphCalls("pat@contoso.test").find((c) => c.path === "contacts")!.query.$filter).toBe("emailAddresses/any(a:a/address eq 'pat.o''brien@example.test')");
+  });
+});
+
+describe("list updates keep the labels of unchanged entries", () => {
+  it("Google: emails and postal addresses keep their type and parts", async () => {
+    await seed("a@example.test", { scopes: G_CONTACTS });
+    const person = personFixture({ id: "c1", name: "Ada Lovelace" });
+    person.emailAddresses = [{ metadata: ownMeta("c1", true), value: "Ada@example.test", type: "work" }];
+    person.addresses = [{ metadata: ownMeta("c1", true), formattedValue: "1 Work St\nTownsville", type: "work", city: "Townsville" }];
+    fake.contacts["a@example.test"] = [person];
+    const read = (await call("get_contact", { account: "a", contact_id: "people/c1" })).json.contact;
+    const r = await call("update_contact", { account: "a", contact_id: "people/c1", emails: ["ada@example.test", "new@example.test"], addresses: [...read.addresses, "9 Home Rd"] });
+    expect(r.ok, r.text).toBe(true);
+    const stored = fake.contacts["a@example.test"][0] as any;
+    expect(plain(stored.emailAddresses)).toEqual([{ value: "ada@example.test", type: "work" }, { value: "new@example.test" }]);
+    expect(plain(stored.addresses)).toEqual([{ formattedValue: "1 Work St\nTownsville", type: "work", city: "Townsville" }, { formattedValue: "9 Home Rd" }]);
+  });
+
+  it("Outlook: an email keeps its display name and an address keeps its slot and parts", async () => {
+    await seedMs("pat@contoso.test");
+    const work = { street: "1 Work St", city: "Townsville", postalCode: "4810" };
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada", emailAddresses: [{ address: "a@example.test", name: "Ada (Work)" }], businessAddress: { ...work } })];
+    const stored = () => msFake.contacts["pat@contoso.test"][0] as any;
+    const read = (await call("get_contact", { account: "pat", contact_id: "ct-1" })).json.contact;
+    const r = await call("update_contact", { account: "pat", contact_id: "ct-1", emails: ["a@example.test", "b@example.test"], addresses: ["9 Home Rd", ...read.addresses] });
+    expect(r.ok, r.text).toBe(true);
+    expect(stored().emailAddresses).toEqual([{ address: "a@example.test", name: "Ada (Work)" }, { address: "b@example.test" }]);
+    expect(stored().businessAddress).toEqual(work);
+    expect(stored().homeAddress).toEqual({ street: "9 Home Rd" });
+  });
+
+  it("Outlook: a replaced address stays in the slot it replaces, and removal still clears", async () => {
+    await seedMs("pat@contoso.test");
+    msFake.contacts["pat@contoso.test"] = [msContact("ct-1", { displayName: "Ada", businessAddress: { street: "1 Work St", city: "Townsville" } })];
+    const stored = () => msFake.contacts["pat@contoso.test"][0] as any;
+    await call("update_contact", { account: "pat", contact_id: "ct-1", addresses: ["2 New Work St"] });
+    expect(stored().businessAddress).toEqual({ street: "2 New Work St" });
+    expect(stored().homeAddress ?? {}).toEqual({});
+    await call("update_contact", { account: "pat", contact_id: "ct-1", addresses: [] });
+    expect(stored().businessAddress).toEqual({});
   });
 });

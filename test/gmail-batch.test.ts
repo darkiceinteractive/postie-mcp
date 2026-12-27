@@ -34,8 +34,8 @@ describe("Gmail search metadata batches", () => {
     expect(calls[1].body).toContain("fields=messages");
   });
 
-  it("propagates an individual error without retrying", async () => {
-    await expect(makeClient().getSearchThreads(["t0", "missing"])).rejects.toMatchObject({ status: 404, message: "not found" });
+  it("marks a deleted thread as missing without retrying", async () => {
+    expect(await makeClient().getSearchThreads(["t0", "missing"])).toMatchObject([{ id: "t0" }, null]);
     expect(fake.calls.filter((c) => c.kind === "gmail")).toHaveLength(1);
   });
 

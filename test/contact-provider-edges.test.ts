@@ -122,19 +122,19 @@ describe("Outlook contacts", () => {
     const { ctx } = fixture("graph", { value: [
       { id: "1", homePhones: ["(02) 555 1234"], birthday: "1604-06-15", emailAddresses: [{}, { address: " " }] },
       { id: "2", businessPhones: ["555-1234"], birthday: "0001-06-15" }, { id: "3", mobilePhone: "765-4321" },
-    ] });
+    ] }, { value: [] });
     const result = await microsoft.searchContacts(ctx, { ...search, query: "555 1234", include_suggested: false });
     expect(result.contacts).toMatchObject([{ id: "1", birthday: null, emails: [] }, { id: "2", birthday: null }]);
   });
 
   it("keeps only implicit suggestions, with unknown phone types marked other and absent emails omitted", async () => {
-    const { ctx } = fixture("graph", {}, { value: [{ id: "directory" }, { ...candidate, phones: [{ number: "555" }, {}], scoredEmailAddresses: [{}] }] });
+    const { ctx } = fixture("graph", {}, { value: [{ id: "directory" }, { ...candidate, phones: [{ number: "555" }, {}], scoredEmailAddresses: [{}] }] }, { value: [] });
     const result = await microsoft.searchContacts(ctx, search);
     expect(result.contacts).toMatchObject([{ id: candidate.id, writable: false, emails: [], phones: [{ type: "other", number: "555" }] }]);
   });
 
   it("propagates a people service outage and a refused contact read", async () => {
-    const { ctx } = fixture("graph", {}, new GraphError(503, "Busy"), new GraphError(403, "Refused"));
+    const { ctx } = fixture("graph", {}, new GraphError(503, "Busy"), {}, new GraphError(403, "Refused"));
     await expect(microsoft.searchContacts(ctx, search)).rejects.toThrow("Busy");
     await expect(microsoft.getContact(ctx, outlookId)).rejects.toThrow("Refused");
   });
@@ -169,12 +169,12 @@ describe("Outlook contacts", () => {
 
   it("does not rewrite the same folder and patches only the requested birthday when provided", async () => {
     const now = { id: "ms1", parentFolderId: "folder" };
-    const { ctx, request } = fixture("graph", now, now, { ...now, birthday: "2000-02-29T00:00:00Z" });
+    const { ctx, request } = fixture("graph", now, {}, now, {}, { ...now, birthday: "2000-02-29T00:00:00Z" });
     const args = { ...outlookId, groups: ["folder"] };
     await microsoft.updateContact(ctx, args);
-    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls.map(c => c[0])).toEqual(["GET", "GET"]);
     const result = await microsoft.updateContact(ctx, { ...args, birthday: "2000-02-29" });
-    expect(request.mock.calls[2]).toEqual(["PATCH", "contacts/ms1", { body: { birthday: "2000-02-29T00:00:00Z" } }]);
+    expect(request.mock.calls[4]).toEqual(["PATCH", "contacts/ms1", { body: { birthday: "2000-02-29T00:00:00Z" } }]);
     expect(result.contact.birthday).toBe("2000-02-29");
   });
 });

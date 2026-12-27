@@ -7,9 +7,10 @@
 import { z } from "zod";
 import { googleCalendar } from "./google-calendar";
 import { outlookCalendar } from "./outlook-calendar";
+import { recipient } from "./outlook-tools";
 import { zohoCalendar } from "./zoho-calendar";
 import type { Provider, ToolCtx, ToolDef } from "./tools";
-import { bareAddress, stringList, ToolError, untrusted } from "./tool-common";
+import { bareAddress, mailboxes, stringList, ToolError, untrusted } from "./tool-common";
 
 /** Google Calendar OAuth scopes. Read tools need `read`; tools that change events need `events`. */
 export const CALENDAR_SCOPES = {
@@ -82,22 +83,27 @@ export interface TimeRange {
 /**
  * What a list left out to stay within ctx.callBudget. `calendars`: calendars known but not read. `more_calendars`: the
  * calendar list itself was not read to its end. `cut_short`: calendars whose events were not all read.
+ * `unreadable`: events left out because the provider's data for them made no sense, whatever the budget.
  */
 export interface Skipped {
   calendars: number;
   more_calendars?: boolean;
   cut_short?: number;
+  unreadable?: number;
 }
 
 const calendarsWere = (n: number) => `${n} ${n === 1 ? "calendar was" : "calendars were"}`;
 
-function truncatedNote(s: Skipped, forEvents: boolean): string {
+function truncatedNote(s: Skipped, hint = ""): string {
+  const notes: string[] = [];
   const parts: string[] = [];
   if (s.calendars > 0) parts.push(`${calendarsWere(s.calendars)} not read`);
   if (s.more_calendars) parts.push("the account has more calendars than were listed");
   if (s.cut_short) parts.push(`${calendarsWere(s.cut_short)} not read to the end`);
   const said = parts.join(", and ");
-  return `${said[0].toUpperCase()}${said.slice(1)}, to stay within request limits.${forEvents ? " Name a calendar with calendar_id to read it in full." : ""}`;
+  if (said) notes.push(`${said[0].toUpperCase()}${said.slice(1)}, to stay within request limits.${hint}`);
+  if (s.unreadable) notes.push(`${s.unreadable} ${s.unreadable === 1 ? "event was" : "events were"} left out because the provider returned details that could not be read. Check the calendar itself.`);
+  return notes.join(" ");
 }
 
 const account = z.string().min(1).describe('Account alias or email address; "default" picks the default account');
@@ -113,7 +119,7 @@ const instant = z.iso.datetime({ offset: true }).describe("ISO 8601 date-time wi
 const when = z
   .union([z.iso.datetime({ offset: true }), z.iso.date()])
   .describe("ISO 8601 date-time with offset (2026-12-12T09:00:00+10:00), or a date (2026-12-12) for an all-day event");
-const timezone = z
+const zone = z
   .string()
   .refine((tz) => {
     try {
@@ -122,9 +128,17 @@ const timezone = z
     } catch {
       return false;
     }
-  }, "Not a known time zone")
-  .describe("IANA time zone the event is kept in, for example Australia/Brisbane. Defaults to the calendar's zone.");
-const attendees = stringList(z.array(z.string().min(1).max(320)).max(50));
+  }, "Not a known time zone");
+// The Invites check and a provider may take the address out of the text in different ways, so text they read differently is refused.
+const oneReading = (s: string) => {
+  try {
+    const read = mailboxes(s, false);
+    return read.length === 1 && recipient(s).emailAddress!.address!.toLowerCase() === read[0].address.toLowerCase() && !/\S@\S/.test(read[0].name.toLowerCase().replaceAll(read[0].address.toLowerCase(), ""));
+  } catch {
+    return false;
+  }
+};
+const attendees = stringList(z.array(z.string().min(1).max(320).refine(oneReading, "Not a clear attendee address. Give only the address, for example guest@example.com")).max(50));
 
 const isDate = (s: string) => !s.includes("T");
 const startsBeforeEnd = (a: { start?: string; end?: string }) => !a.start || !a.end || Date.parse(a.end) > Date.parse(a.start);
@@ -160,7 +174,7 @@ const createEventInput = z
     title: z.string().min(1).max(1024),
     start: when,
     end: when,
-    timezone: timezone.optional(),
+    timezone: zone.optional().describe("IANA time zone the event is kept in, for example Australia/Brisbane. Without it Google uses the calendar's zone and Microsoft uses UTC."),
     location: z.string().max(1024).optional(),
     description: z.string().max(10_000).optional(),
     attendees: attendees.optional().describe("Email addresses to invite. Invitations are sent, so this needs the Invites switch."),
@@ -175,7 +189,7 @@ const updateEventInput = z
     title: z.string().min(1).max(1024).optional(),
     start: when.optional(),
     end: when.optional(),
-    timezone: timezone.optional(),
+    timezone: zone.optional().describe("IANA time zone to keep the event in, for example Australia/Brisbane. Defaults to the event's own zone."),
     location: z.string().max(1024).optional().describe("New location; an empty string clears it"),
     description: z.string().max(10_000).optional().describe("New description; an empty string clears it"),
     attendees: attendees.optional().describe("Replaces the whole attendee list; [] removes everyone. Changing attendees needs the Invites switch."),
@@ -212,6 +226,8 @@ export interface CalendarApi {
   listCalendars(ctx: ToolCtx, a: ListCalendarsArgs): Promise<{ calendars: CalendarInfo[]; skipped?: Skipped }>;
   listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: CalendarEvent[]; skipped?: Skipped; sortedByInstant?: boolean }>;
   getEvent(ctx: ToolCtx, a: GetEventArgs): Promise<CalendarEvent>;
+  /** Whether a change to the stored event would reach anyone else: another guest, a guest list held back, or another organiser. */
+  involvesOthers(ctx: ToolCtx, a: GetEventArgs): Promise<boolean>;
   findFreeTime(ctx: ToolCtx, a: FindFreeTimeArgs): Promise<TimeRange[]>;
   createEvent(ctx: ToolCtx, a: CreateEventArgs): Promise<CalendarEvent>;
   updateEvent(ctx: ToolCtx, a: UpdateEventArgs): Promise<CalendarEvent>;
@@ -224,10 +240,10 @@ const APIS: Record<Provider, CalendarApi | undefined> = { google: googleCalendar
 
 const shown = (ctx: ToolCtx, e: CalendarEvent): CalendarEvent => ({ ...e, description: e.description ? untrusted(ctx.alias, e.id, e.description) : null });
 
-// Addresses other than the account's own: the people a change would notify.
-const others = (ctx: ToolCtx, emails: string[]) => emails.filter((s) => bareAddress(s).toLowerCase() !== ctx.email.toLowerCase());
-const storedHasOthers = async (api: CalendarApi, ctx: ToolCtx, a: { account: string; event_id: string; calendar_id?: string }) =>
-  others(ctx, (await api.getEvent(ctx, { account: a.account, event_id: a.event_id, calendar_id: a.calendar_id })).attendees.map((p) => p.email)).length > 0;
+const invitesOthers = (ctx: ToolCtx, emails: string[] = []) => emails.some((s) => bareAddress(s).toLowerCase() !== ctx.email.toLowerCase());
+
+// A date has no offset. The request's own offset puts an all-day event at the start of its day among the timed ones.
+const startsAt = (e: CalendarEvent, rangeStart: string) => Date.parse(e.all_day ? `${e.start}T00:00:00${rangeStart.endsWith("Z") ? "Z" : rangeStart.slice(-6)}` : e.start);
 
 // Each provider uses the same row logic after the hub checks its grants and switches.
 type Row<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "outlook" | "input" | "withAttendees"> & {
@@ -247,6 +263,10 @@ const row = <S extends z.ZodObject<z.ZodRawShape>>({ run, withAttendees, ...def 
   } } : {}),
 });
 
+// The Zoho handlers of these tools read the event first, to refuse a repeating one.
+const readsZohoEvent = (provider: Provider, args?: { calendar_id?: string }) =>
+  provider === "zoho" ? [ZOHO_CALENDAR_SCOPES.events, ...(!args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [])] : [];
+
 export const CALENDAR_TOOLS: ToolDef[] = [
   row({
     name: "list_calendars",
@@ -261,7 +281,7 @@ export const CALENDAR_TOOLS: ToolDef[] = [
     input: listCalendarsInput,
     run: async (api, ctx, a) => {
       const { calendars, skipped } = await api.listCalendars(ctx, a);
-      return { calendars, ...(skipped && { truncated: truncatedNote(skipped, false) }) };
+      return { calendars, ...(skipped && { truncated: truncatedNote(skipped) }) };
     },
   }),
   row({
@@ -279,11 +299,11 @@ export const CALENDAR_TOOLS: ToolDef[] = [
     input: listEventsInput,
     run: async (api, ctx, a) => {
       const { events, skipped, sortedByInstant } = await api.listEvents(ctx, a);
-      if (!sortedByInstant) events.sort((x, y) => Date.parse(x.start) - Date.parse(y.start));
+      if (!sortedByInstant) events.sort((x, y) => startsAt(x, a.start) - startsAt(y, a.start));
       return {
         events: events.slice(0, a.max_results).map((e) => shown(ctx, e)),
         more: events.length > a.max_results,
-        ...(skipped && { truncated: truncatedNote(skipped, true) }),
+        ...(skipped && { truncated: truncatedNote(skipped, a.calendar_id ? " Use a shorter range to read the rest." : " Name a calendar with calendar_id to read it in full.") }),
       };
     },
   }),
@@ -323,36 +343,36 @@ export const CALENDAR_TOOLS: ToolDef[] = [
     description:
       "Create an event. Give date-times with offset, or dates (end exclusive) for an all-day event. An event with attendees sends invitations and needs the Invites switch.",
     input: createEventInput,
-    withAttendees: async (_api, ctx, a) => others(ctx, a.attendees ?? []).length > 0,
+    withAttendees: async (_api, ctx, a) => invitesOthers(ctx, a.attendees),
     run: async (api, ctx, a) => ({ event: shown(ctx, await api.createEvent(ctx, a)) }),
   }),
   row({
     name: "update_event",
     zohoScope: ZOHO_CALENDAR_SCOPES.update,
-    requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
+    requiredScopes: readsZohoEvent,
     title: "Update event",
     group: "calendar_edit",
     scope: CALENDAR_SCOPES.events,
     msScope: MS_CALENDAR_SCOPES.readWrite,
     description:
-      "Change an event. Only the fields given change; start and end go together. Changing an event that has attendees sends them updates and needs the Invites switch. Zoho always requires the Invites switch and cannot replace attendees through this tool.",
+      "Change an event. Only the fields given change; start and end go together. Changing an event that has attendees sends them updates and needs the Invites switch, as does an event someone else organises. A Microsoft online meeting's description cannot be changed. Zoho always requires the Invites switch and cannot replace attendees or change a repeating event through this tool.",
     input: updateEventInput,
     // attendees: [] on an event with guests cancels it for them, so the stored event is checked as well.
-    withAttendees: async (api, ctx, a) => ctx.provider === "zoho" || others(ctx, a.attendees ?? []).length > 0 || (await storedHasOthers(api, ctx, a)),
+    withAttendees: async (api, ctx, a) => invitesOthers(ctx, a.attendees) || (await api.involvesOthers(ctx, a)),
     run: async (api, ctx, a) => ({ event: shown(ctx, await api.updateEvent(ctx, a)) }),
   }),
   row({
     name: "delete_event",
     zohoScope: ZOHO_CALENDAR_SCOPES.delete,
-    requiredScopes: (provider, args) => provider === "zoho" ? [ZOHO_CALENDAR_SCOPES.events, ...(!args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [])] : [],
+    requiredScopes: readsZohoEvent,
     title: "Delete event",
     group: "calendar_edit",
     scope: CALENDAR_SCOPES.events,
     msScope: MS_CALENDAR_SCOPES.readWrite,
     destructive: true,
-    description: "Delete an event. Deleting an event that has attendees tells them it is cancelled and needs the Invites switch. Zoho always requires the Invites switch.",
+    description: "Delete an event. Deleting an event that has attendees tells them it is cancelled and needs the Invites switch, as does an event someone else organises. Zoho always requires the Invites switch and cannot delete a repeating event through this tool.",
     input: deleteEventInput,
-    withAttendees: (api, ctx, a) => ctx.provider === "zoho" ? Promise.resolve(true) : storedHasOthers(api, ctx, a),
+    withAttendees: (api, ctx, a) => api.involvesOthers(ctx, a),
     run: async (api, ctx, a) => {
       await api.deleteEvent(ctx, a);
       return { event_id: a.event_id, deleted: true };
@@ -361,12 +381,12 @@ export const CALENDAR_TOOLS: ToolDef[] = [
   row({
     name: "respond_event",
     zohoScope: ZOHO_CALENDAR_SCOPES.update,
-    requiredScopes: (provider, args) => provider === "zoho" && !args?.calendar_id ? [ZOHO_CALENDAR_SCOPES.calendar] : [],
+    requiredScopes: readsZohoEvent,
     title: "Respond to invitation",
     group: "invite",
     scope: CALENDAR_SCOPES.events,
     msScope: MS_CALENDAR_SCOPES.readWrite,
-    description: "Accept, tentatively accept or decline an invitation, with an optional note for the organiser. Zoho does not support a note through this tool.",
+    description: "Accept, tentatively accept or decline an invitation, with an optional note for the organiser. Zoho does not support a note or a repeating event through this tool.",
     input: respondEventInput,
     run: async (api, ctx, a) => {
       await api.respondEvent(ctx, a);

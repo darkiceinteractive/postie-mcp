@@ -15,6 +15,7 @@ export type FakeMsg = {
   from?: Addr;
   toRecipients?: Addr[];
   ccRecipients?: Addr[];
+  replyTo?: Addr[];
   receivedDateTime: string;
   internetMessageId?: string;
   body: { contentType: string; content: string };
@@ -40,6 +41,8 @@ export type FakeDriveItem = {
   // Graph permission objects, returned as they are by GET permissions.
   permissions?: unknown[];
   trashed?: boolean;
+  // A shortcut to a folder in another person's drive, as "Add shortcut to My files" makes.
+  remote?: true;
   // Leave size out of the item's metadata, as Graph can.
   noSize?: boolean;
   // Serve this many bytes from the download host as a stream instead of `content`.
@@ -144,7 +147,9 @@ export type FakeEvent = Record<string, any> & { id: string; calendarId: string; 
 const utcWall = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}.0000000`;
 
 // Wall clock in a zone to an instant, by trying offsets until the zone agrees. Independent of the code under test.
-function wallToMs(wallTime: string, timeZone: string): number {
+function wallToMs(wallTime: string, zone: string): number {
+  // Graph takes Windows zone names as well as IANA ones.
+  const timeZone = zone === "AUS Eastern Standard Time" ? "Australia/Sydney" : zone;
   const asUtc = Date.parse(`${wallTime.slice(0, 19)}Z`);
   if (/^utc$/i.test(timeZone)) return asUtc;
   const offsetAt = (ms: number) => {
@@ -249,7 +254,7 @@ export const msFake = {
   // Contacts and ranked people per mailbox. contactFolders are shared by every mailbox.
   contacts: {} as Record<string, FakeContact[]>,
   deletedContacts: {} as Record<string, FakeContact[]>,
-  contactFolders: [{ id: CONTACT_FOLDER, displayName: "Contacts" }] as { id: string; displayName: string }[],
+  contactFolders: [{ id: CONTACT_FOLDER, displayName: "Contacts" }] as { id: string; displayName: string; parentFolderId?: string }[],
   people: {} as Record<string, FakePerson[]>,
   // Mailboxes whose token lacks People.Read: /me/people answers 403.
   peopleDenied: new Set<string>(),
@@ -261,6 +266,8 @@ export const msFake = {
   timeZones: {} as Record<string, string>,
   settingsDenied: new Set<string>(),
   todoUtcResponses: new Set<string>(),
+  // Mailboxes whose To Do keeps the date of a due time and drops the time, as a personal account did.
+  todoDateOnly: new Set<string>(),
   todoSeq: 0,
   tokenForms: [] as Record<string, string>[],
   drafts: 0,
@@ -304,6 +311,7 @@ export const msFake = {
     this.timeZones = {};
     this.settingsDenied.clear();
     this.todoUtcResponses.clear();
+    this.todoDateOnly.clear();
     this.todoSeq = 0;
   },
 };
@@ -313,6 +321,82 @@ const mailboxOf = (req: Request) => (req.headers.get("authorization") ?? "").rep
 
 const err = (status: number, message: string) => HttpResponse.json({ error: { code: "x", message } }, { status });
 const folderId = (name: string) => FOLDER_IDS[name] ?? name;
+
+type Match = (m: FakeMsg) => boolean;
+
+/**
+ * Outlook's search language. Measured on a real account on 28 Dec 2026: two conditions on the same field with only a space between them mean OR,
+ * AND between them means both, and received takes >=, <, > and <=. From the documentation: AND binds before OR, "-" and NOT exclude, operators are in
+ * capitals. Returns null for what the documentation calls invalid: an operator with nothing beside it or a bracket without its pair.
+ */
+export function outlookSearch(text: string): Match | null {
+  const tokens = text.match(/[()]|-(?=[^\s])|(?:[a-z]+(?::|>=|<=|>|<|=))?"[^"]*"|[^\s()]+/gi) ?? [];
+  let i = 0;
+  const same = (a: string, b: string) => a !== "" && a === b;
+  type Part = { field: string; match: Match };
+  const term = (token: string): Part => {
+    const [, field = "", op = "", raw] = /^(?:([a-z]+)(:|>=|<=|>|<|=))?(.*)$/is.exec(token)!;
+    const val = raw.replace(/^"|"$/g, "").toLowerCase();
+    const people = (list: (Addr | undefined)[] = []) => list.some((p) => `${p?.emailAddress.name ?? ""} ${p?.emailAddress.address}`.toLowerCase().includes(val));
+    const on: Record<string, Match> = {
+      from: (m) => people([m.from]),
+      to: (m) => people(m.toRecipients),
+      cc: (m) => people(m.ccRecipients),
+      subject: (m) => m.subject.toLowerCase().includes(val),
+      body: (m) => m.body.content.toLowerCase().includes(val),
+      hasattachments: (m) => m.hasAttachments === (val === "true"),
+      received: (m) => {
+        const at = m.receivedDateTime.slice(0, 10);
+        return op === ">=" ? at >= val : op === "<" ? at < val : op === ">" ? at > val : op === "<=" ? at <= val : at === val;
+      },
+    };
+    const name = field.toLowerCase();
+    if (on[name]) return { field: name, match: on[name] };
+    const word = token.replace(/"/g, "").toLowerCase();
+    return { field: "", match: (m) => `${m.subject} ${m.body.content}`.toLowerCase().includes(word) || [m.from, ...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])].some((p) => p?.emailAddress.address.toLowerCase() === word) };
+  };
+  const unit = (): Part | null => {
+    const token = tokens[i++];
+    if (token === undefined || token === ")" || token === "AND" || token === "OR") return null;
+    if (token === "-" || token === "NOT") {
+      // The real one was seen to answer nothing for a "-" before brackets.
+      const none = token === "-" && tokens[i] === "(";
+      const x = unit();
+      return x && { field: "", match: (m) => !none && !x.match(m) };
+    }
+    if (token !== "(") return term(token);
+    const x = any();
+    return x && tokens[i++] === ")" ? { field: "", match: x } : null;
+  };
+  // Units with a space between them: those on the same field are one condition that any of them meets.
+  const run = (): Match | null => {
+    const parts: Part[] = [];
+    do {
+      const x = unit();
+      if (!x) return null;
+      const like = parts.find((p) => same(p.field, x.field));
+      if (like) {
+        const before = like.match;
+        like.match = (m) => before(m) || x.match(m);
+      } else parts.push(x);
+    } while (i < tokens.length && ![")", "AND", "OR"].includes(tokens[i]));
+    return (m) => parts.every((p) => p.match(m));
+  };
+  const joined = (word: string, next: () => Match | null, both: (a: boolean, b: boolean) => boolean) => (): Match | null => {
+    let left = next();
+    while (left && tokens[i] === word) {
+      i++;
+      const right = next();
+      const l: Match = left;
+      left = right && ((m) => both(l(m), right(m)));
+    }
+    return left;
+  };
+  const all = joined("AND", run, (a, b) => a && b);
+  const any = joined("OR", all, (a, b) => a || b);
+  const match = any();
+  return i === tokens.length ? match : null;
+}
 
 function list(box: FakeMsg[], url: URL, folder?: string) {
   let out = folder ? box.filter((m) => m.parentFolderId === folderId(folder)) : [...box];
@@ -325,12 +409,10 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   if (read) out = out.filter((m) => m.isRead === (read[1] === "true"));
   const search = url.searchParams.get("$search");
   if (search) {
-    const text = search.replace(/^"|"$/g, "").toLowerCase();
-    if (!text.includes(":")) out = out.filter((m) => {
-      const participants = [m.from, ...(m.toRecipients ?? []), ...(m.ccRecipients ?? [])];
-      return `${m.subject} ${m.body.content}`.toLowerCase().includes(text) ||
-        participants.some(p => p?.emailAddress.address.toLowerCase() === text);
-    });
+    const match = outlookSearch(search.replace(/^"|"$/g, "").replace(/\\(["\\])/g, "$1"));
+    if (!match) return err(400, "Syntax error in the search text");
+    // Newest first, whatever the order in the mailbox.
+    out = out.filter(match).sort((a, b) => b.receivedDateTime.localeCompare(a.receivedDateTime));
     // Real Graph left Deleted Items out of a mailbox-wide $search (seen 9 Dec 2026).
     if (!folder) out = out.filter((m) => m.parentFolderId !== FOLDER_IDS.deleteditems);
   }
@@ -339,7 +421,9 @@ function list(box: FakeMsg[], url: URL, folder?: string) {
   const top = Number(url.searchParams.get("$top") ?? 10);
   const skip = Number(url.searchParams.get("$skip") ?? 0);
   out = out.slice(skip);
-  return HttpResponse.json({ value: out.slice(0, top), ...(out.length > top ? { "@odata.nextLink": "https://graph.test/v1.0/next" } : {}) });
+  const next = new URL(url);
+  next.searchParams.set("$skip", String(skip + top));
+  return HttpResponse.json({ value: out.slice(0, top), ...(out.length > top ? { "@odata.nextLink": next.toString() } : {}) });
 }
 
 const pick = (o: Record<string, any>, select: string | null) => {
@@ -441,7 +525,12 @@ function contactsRoute(request: Request, url: URL, path: string, mailbox: string
     all.push(c);
     return HttpResponse.json(c, { status: 201 });
   };
-  if (path === "contactFolders" && request.method === "GET") return HttpResponse.json({ value: msFake.contactFolders });
+  if (path === "contactFolders" && request.method === "GET") return HttpResponse.json({ value: msFake.contactFolders.filter((f) => !f.parentFolderId) });
+  if ((m = /^contactFolders\/([^/]+)\/childFolders$/.exec(path))) return HttpResponse.json({ value: msFake.contactFolders.filter((f) => f.parentFolderId === decodeURIComponent(m![1])) });
+  const byAddress = (items: FakeContact[]) => {
+    const mail = /address eq '((?:[^']|'')*)'/.exec(url.searchParams.get("$filter") ?? "");
+    return mail ? items.filter((c) => (c.emailAddresses ?? []).some((e) => e.address.toLowerCase() === unquote(mail[1]).toLowerCase())) : items;
+  };
   if ((m = /^contactFolders\/([^/]+)$/.exec(path))) {
     const folder = msFake.contactFolders.find((f) => f.id === decodeURIComponent(m![1]));
     return folder ? HttpResponse.json(folder) : err(404, "The specified object was not found in the store.");
@@ -449,14 +538,12 @@ function contactsRoute(request: Request, url: URL, path: string, mailbox: string
   if ((m = /^contactFolders\/([^/]+)\/contacts$/.exec(path))) {
     const folder = decodeURIComponent(m[1]);
     if (!msFake.contactFolders.some((f) => f.id === folder)) return err(404, "The specified folder could not be found in the store.");
-    return request.method === "POST" ? create(folder) : page(all.filter((c) => c.parentFolderId === folder), url);
+    return request.method === "POST" ? create(folder) : page(byAddress(all.filter((c) => c.parentFolderId === folder)), url);
   }
   if (path === "contacts") {
     if (request.method === "POST") return create(CONTACT_FOLDER);
-    let out = [...all];
-    const mail = /address eq '((?:[^']|'')*)'/.exec(url.searchParams.get("$filter") ?? "");
-    if (mail) out = out.filter((c) => (c.emailAddresses ?? []).some((e) => e.address.toLowerCase() === unquote(mail[1]).toLowerCase()));
-    return page(out, url);
+    // Graph's /me/contacts holds only the default Contacts folder.
+    return page(byAddress(all.filter((c) => c.parentFolderId === CONTACT_FOLDER)), url);
   }
   if ((m = /^contacts\/([^/]+)$/.exec(path))) {
     // A deleted contact moves to Deleted Items, where its immutable id still reads it.
@@ -515,7 +602,8 @@ const driveJson = (box: FakeDriveItem[], i: FakeDriveItem) => ({
   id: i.id,
   name: i.name,
   ...(i.noSize ? {} : { size: i.folder ? 0 : (i.content?.length ?? 0) }),
-  ...(i.folder ? { folder: { childCount: box.filter((c) => c.parent === i.id && !c.trashed).length } } : { file: { mimeType: i.mime ?? "application/octet-stream" } }),
+  ...(i.folder ? { folder: { childCount: box.filter((c) => c.parent === i.id && !c.trashed).length } } : i.remote ? {} : { file: { mimeType: i.mime ?? "application/octet-stream" } }),
+  ...(i.remote ? { remoteItem: { id: `remote-${i.id}`, folder: { childCount: 0 } } } : {}),
   createdDateTime: "2026-12-01T00:00:00Z",
   lastModifiedDateTime: i.modified ?? "2026-12-02T00:00:00Z",
   parentReference: { id: i.parent },
@@ -555,12 +643,14 @@ function todoRoute(request: Request, url: URL, path: string, mailbox: string, bo
   const lists = (msFake.todoLists[mailbox] ??= [{ id: TODO_DEFAULT_LIST, displayName: "Tasks", wellknownListName: "defaultList" }]);
   const tasks = (msFake.todoTasks[mailbox] ??= []);
   const missing = () => err(404, "The specified object was not found in the store.");
+  const due = (d: FakeDateTime | undefined) => (d && msFake.todoDateOnly.has(mailbox) ? { dateTime: `${d.dateTime.slice(0, 10)}T00:00:00.0000000`, timeZone: "UTC" } : stamp(d));
   if (/^todo\/lists(\/[^/]+)?$/.test(path) && url.searchParams.has("$select")) return err(400, "Invalid request");
   const out = (t: FakeTodoTask, expand: boolean) => {
     const { listId: _listId, linkedResources, ...rest } = t;
     const utc = (d: FakeDateTime | undefined): FakeDateTime | undefined => {
-      if (!d || d.timeZone !== "E. Australia Standard Time") return d;
-      const instant = new Date(Date.parse(`${d.dateTime.slice(0, 19)}Z`) - 10 * 60 * 60 * 1000);
+      const hours = d && { "E. Australia Standard Time": 10, "Pacific Standard Time": -8 }[d.timeZone];
+      if (!d || !hours) return d;
+      const instant = new Date(Date.parse(`${d.dateTime.slice(0, 19)}Z`) - hours * 60 * 60 * 1000);
       return { dateTime: `${instant.toISOString().slice(0, 19)}.0000000`, timeZone: "UTC" };
     };
     return { ...rest, ...(msFake.todoUtcResponses.has(mailbox) ? { dueDateTime: utc(t.dueDateTime), reminderDateTime: utc(t.reminderDateTime) } : {}), ...(expand ? { linkedResources: linkedResources ?? [] } : {}) };
@@ -603,7 +693,7 @@ function todoRoute(request: Request, url: URL, path: string, mailbox: string, bo
         ...body,
         id: `tk-${++msFake.todoSeq}`,
         listId,
-        dueDateTime: stamp(body.dueDateTime),
+        dueDateTime: due(body.dueDateTime),
         reminderDateTime: stamp(body.reminderDateTime),
         linkedResources: (body.linkedResources ?? []).map((r: object, i: number) => ({ id: `lr-${msFake.todoSeq}-${i}`, ...r })),
         lastModifiedDateTime: "2026-12-01T00:00:00Z",
@@ -630,7 +720,7 @@ function todoRoute(request: Request, url: URL, path: string, mailbox: string, bo
     if (request.method === "PATCH") {
       const { dueDateTime, reminderDateTime, linkedResources: _l, ...rest } = body;
       Object.assign(t, rest, { lastModifiedDateTime: "2026-12-02T00:00:00Z" });
-      if (dueDateTime !== undefined) t.dueDateTime = stamp(dueDateTime);
+      if (dueDateTime !== undefined) t.dueDateTime = due(dueDateTime);
       if (reminderDateTime !== undefined) t.reminderDateTime = stamp(reminderDateTime);
       if (body.status === "completed") t.completedDateTime = { dateTime: "2026-12-02T00:00:00.0000000", timeZone: "UTC" };
       else if (body.status) t.completedDateTime = null;
@@ -834,9 +924,11 @@ const handlers = [
       const orig = find(m[1]);
       if (!orig) return err(404, "not found");
       const id = `draft-${++msFake.drafts}`;
-      const to = m[2] === "createForward" ? body.toRecipients : [orig.from!];
+      // Exchange answers the sender, also when that is the mailbox owner, and its reply to all lists the owner among the other people.
+      const sender = orig.replyTo?.length ? orig.replyTo : [orig.from!];
+      const to = m[2] === "createForward" ? body.toRecipients : m[2] === "createReplyAll" ? [...sender, ...(orig.toRecipients ?? [])] : sender;
       const cc = m[2] === "createReplyAll" ? (orig.ccRecipients ?? []) : [];
-      const d = { ...msMessage({ id, conv: orig.conversationId, from: mailbox, to: "x@example.test", subject: `RE: ${orig.subject}`, body: body.comment ?? "", folder: "drafts", isDraft: true, isRead: true }), toRecipients: to, ccRecipients: cc };
+      const d = { ...msMessage({ id, conv: orig.conversationId, from: mailbox, to: "x@example.test", subject: `RE: ${orig.subject}`, body: body.comment ?? "", folder: "drafts", isDraft: true, isRead: true }), toRecipients: to, ccRecipients: cc, hasAttachments: m[2] === "createForward" && orig.hasAttachments };
       // Without a comment Exchange returns the quoted original as HTML.
       if (body.comment === undefined) d.body = { contentType: "html", content: `<html><body><div id="quote">${orig.body.content}</div></body></html>` };
       box.push(d);

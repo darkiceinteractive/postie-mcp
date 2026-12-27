@@ -46,6 +46,7 @@
     "test:live": "node test/live/run.mjs",
     "test:live:local": "node test/live/local.mjs",
     "test:matrix": "node test/live/matrix.mjs",
+    "test:upgrade": "node test/live/upgrade.mjs",
     "perf": "npm run build:selfhost && node scripts/perf-budget.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "test:transport": "node scripts/demo.mjs --check",

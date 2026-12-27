@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import { fakeOrigin } from "../src/demo-origins";
 import { FILE_INPUTS, MAX_SHARING_ENTRIES, MAX_SHARING_IDENTITY_LENGTH } from "../src/files-tools";
 import { googleDrive } from "../src/google-drive";
@@ -35,7 +36,7 @@ function google(...responses: Response[]) {
 
 function microsoft(...responses: unknown[]) {
   const request = replies(...responses);
-  const graph = { request, demoMode: true };
+  const graph = { request, demoMode: true, env: { DEMO_MODE: "1" }, transfer: GraphClient.prototype.transfer };
   const ctx = { graph, alias: account, email: "owner@example.test", provider: "microsoft" } as unknown as ToolCtx;
   return { ctx, request };
 }
@@ -305,7 +306,7 @@ describe("WorkDrive discovery, pagination and mutation receipts", () => {
     const f = zoho({ data: [meta, folder], links: { cursor: { has_next: false } } });
     const result = await zohoWorkdrive.list_folder(f.ctx, nested);
     expect(result.files).toMatchObject([
-      { kind: "file", parent_id: "parent", mime_type: "text/plain", modified: "", size: null, web_link: "https://files.test/report", owned_by_me: false },
+      { kind: "file", parent_id: "parent", mime_type: "text/plain", modified: "", size: null, web_link: "https://files.test/report", owned_by_me: null, owner: "" },
       { kind: "folder", size: null, owned_by_me: null, web_link: "" },
     ]);
     expect(result.more).toBeUndefined();

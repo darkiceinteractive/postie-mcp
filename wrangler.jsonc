@@ -3,6 +3,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["global_fetch_strictly_public"],
+  "keep_vars": true,
   "durable_objects": {
     "bindings": [{ "name": "HUB", "class_name": "Hub" }]
   },

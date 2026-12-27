@@ -1,5 +1,5 @@
 import type { FileArgs, FileHandlers, FileItem, FileSharing } from "./files-tools";
-import { checkFileSize, fileContent, uploadBytes } from "./files-tools";
+import { checkDestination, checkFileSize, fileContent, uploadBytes } from "./files-tools";
 import type { ToolCtx } from "./tools";
 import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
 import { ZohoError, type ZohoBinary } from "./zoho-client";
@@ -32,7 +32,8 @@ const one = (value: unknown, type: string): Resource => {
   if (items.length !== 1) throw new ToolError("Zoho WorkDrive did not identify one resource");
   return items[0];
 };
-const moreLink = (body: ObjectValue) => object(body.links) && (Boolean(body.links.next) || (object(body.links.cursor) && body.links.cursor.has_next === true));
+const no = (value: unknown) => value === undefined || value === null || /^(false|0)?$/i.test(String(value));
+const moreLink = (body: ObjectValue) => object(body.links) && (Boolean(body.links.next) || (object(body.links.cursor) && !no(body.links.cursor.has_next)));
 
 function sequence(ctx: ToolCtx, minimum: number) {
   if (!ctx.zoho) throw new ToolError("Zoho WorkDrive is not available for this account");
@@ -49,29 +50,49 @@ function sequence(ctx: ToolCtx, minimum: number) {
         if (!object(body) || "errors" in body || "error" in body) throw new ToolError("Zoho WorkDrive returned an invalid response");
         return body;
       } catch (e) {
-        if (e instanceof ZohoError) throw new ToolError(`Zoho WorkDrive could not read that resource (status ${e.status})`);
+        if (e instanceof ZohoError) throw new ToolError(`Zoho WorkDrive could not read that resource (status ${e.status})`, { cause: e });
         throw e;
       }
     },
   };
 }
 
-function item(r: Resource, zuid: string | undefined): FileItem {
+// WorkDrive says My Folders, a private space, is not a folder.
+const isFolder = (a: ObjectValue) => a.type === "folder" || a.type === "privatespace" || a.is_folder === true;
+
+// `space` is the account's private space, when the caller has looked it up. Only being in it shows that a file is the account's own:
+// the `owner` WorkDrive gives is not a user, and the creator of a file in someone else's folder does not own it.
+function item(r: Resource, ctx: ToolCtx, space?: string): FileItem {
   const a = r.attributes!;
-  const kind = a.type === "folder" || a.is_folder === true ? "folder" : a.type === "file" || a.is_folder === false ? "file" : null;
+  const kind = isFolder(a) ? "folder" : a.type === "file" || a.is_folder === false ? "file" : null;
   if (!kind || typeof a.name !== "string") throw new ToolError("Zoho WorkDrive returned invalid file details");
   const storage = object(a.storage_info) ? a.storage_info : {};
   const size = typeof storage.size_in_bytes === "number" && Number.isSafeInteger(storage.size_in_bytes) && storage.size_in_bytes >= 0 ? storage.size_in_bytes : null;
-  const ownerId = typeof a.owner === "string" ? a.owner : null;
+  const owned = space !== undefined && a.library_id === space;
   return {
     id: r.id, name: a.name, kind, mime_type: typeof a.mime_type === "string" ? a.mime_type : "",
     size: kind === "folder" ? null : size,
     created: timestamp(a.created_time_in_millisecond), modified: timestamp(a.modified_time_in_millisecond),
     parent_id: typeof a.parent_id === "string" && a.parent_id ? id(a.parent_id) : null,
     web_link: typeof a.permalink === "string" && /^https:\/\//i.test(a.permalink) ? a.permalink : "",
-    shared: null, owned_by_me: ownerId && zuid ? ownerId === zuid : null,
-    owner: typeof a.created_by === "string" && ownerId === String(a.creator) ? a.created_by : "",
+    shared: null, owned_by_me: owned || null, owner: owned ? ctx.email : "",
   };
+}
+
+// Direct shares ("permissions") or external share links ("links") that have not expired.
+const unexpired = (body: ObjectValue, type: "permissions" | "links"): Resource[] => resources(body.data, type).filter(p => {
+  const expired = p.attributes!.is_expired;
+  return expired !== true && expired !== "true";
+});
+
+// The account's own entry in a list of permissions. Everything in it that says who it is for must be the user, and an address alone
+// does so only on a personal entry. My Folders lists its user by share_to, with no address.
+function isOwn({ attributes }: Resource, ctx: ToolCtx): boolean {
+  const { share_to, email_id, share_to_entity_info: info, shared_type } = attributes!;
+  const given = (value: unknown) => value !== undefined && value !== null && value !== "";
+  const emails = [email_id, object(info) ? info.email_id : undefined].filter(given);
+  const identified = given(share_to) ? String(share_to) === ctx.zoho?.zuid : emails.length > 0 && (shared_type === undefined || shared_type === "personal");
+  return identified && emails.every(email => String(email).toLowerCase() === ctx.email?.toLowerCase());
 }
 
 async function root(seq: ReturnType<typeof sequence>, zuid: string | undefined): Promise<string> {
@@ -84,6 +105,29 @@ async function root(seq: ReturnType<typeof sequence>, zuid: string | undefined):
   const member = one((await seq.get(`/teams/${segment(teamList[0].id)}/currentuser`)).data, "users");
   const space = one((await seq.get(`/users/${segment(member.id)}/privatespace`)).data, "privatespace");
   return space.id;
+}
+
+// Any other failed read says nothing about the folder, so it is passed on.
+const denied = (e: unknown) => e instanceof ToolError && e.cause instanceof ZohoError && [403, 404].includes(e.cause.status);
+
+// Whether a folder is the account's private space (My Folders) or in it. A library the account is refused is not its own.
+async function inOwnSpace(seq: ReturnType<typeof sequence>, folder: ObjectValue, zuid: string | undefined): Promise<boolean> {
+  let library = folder;
+  if (folder.type !== "privatespace") {
+    if (!folder.library_id) return false;
+    let data: unknown;
+    try {
+      data = (await seq.get(`/files/${segment(folder.library_id)}`)).data;
+    } catch (e) {
+      if (denied(e)) return false;
+      throw e;
+    }
+    if (object(data) && data.type !== "files") return false;
+    const found = one(data, "files");
+    if (found.id !== folder.library_id) return false;
+    library = found.attributes!;
+  }
+  return library.type === "privatespace" && !!zuid && String(library.creator) === zuid;
 }
 
 async function change(ctx: ToolCtx, method: "POST" | "PATCH", path: string, attributes: ObjectValue): Promise<Resource> {
@@ -108,7 +152,7 @@ export const zohoWorkdrive: FileHandlers = {
       const response = await seq.get(`/teams/${segment(team.id)}/records`, { "search[all]": args.query, "page[limit]": 50, "page[offset]": 0 });
       const data = resources(response.data, "files");
       if (data.length > 50) throw new ToolError("Zoho WorkDrive returned too many search results.");
-      files.push(...data.filter(r => Number(r.attributes?.status) !== 51).map(r => item(r, zuid)));
+      files.push(...data.filter(r => Number(r.attributes?.status) !== 51).map(r => item(r, ctx)));
       if (moreLink(response) || data.length === 50) more = true;
     }
     return { account: ctx.alias, files: files.slice(0, args.max_results), ...(more || files.length > args.max_results ? { more: true as const } : {}) };
@@ -125,7 +169,7 @@ export const zohoWorkdrive: FileHandlers = {
       const page = await seq.get(path, { "page[offset]": offset, "page[limit]": 50 });
       const data = resources(page.data, "files");
       if (data.length > 50) throw new ToolError("Zoho WorkDrive returned too many files");
-      files.push(...data.map((r) => item(r, ctx.zoho?.zuid)));
+      files.push(...data.map((r) => item(r, ctx, args.folder_id ? undefined : folder)));
       more = moreLink(page) || data.length === 50;
       if (files.length > args.max_results || !more) break;
       offset += data.length;
@@ -136,13 +180,9 @@ export const zohoWorkdrive: FileHandlers = {
   async get_file(ctx: ToolCtx, args: FileArgs["get_file"]) {
     const fileId = segment(args.file_id);
     const seq = sequence(ctx, 2);
-    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx.zoho?.zuid);
+    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx);
     if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file");
-    const body = await seq.get(`/files/${fileId}/permissions`);
-    const permissions = resources(body.data, "permissions").filter(p => {
-      const expired = p.attributes!.is_expired;
-      return expired === undefined || expired === false || expired === "false";
-    });
+    const permissions = unexpired(await seq.get(`/files/${fileId}/permissions`), "permissions");
     const sharing: FileSharing[] = [];
     for (const p of permissions.slice(0, 100)) {
       const a = p.attributes!;
@@ -151,31 +191,58 @@ export const zohoWorkdrive: FileHandlers = {
       const mapped = role === 5 ? "writer" : role === 34 || (role === 6 && file.kind === "folder") ? "reader" : role === 6 && file.kind === "file" ? "commenter" : null;
       if (mapped) sharing.push({ type: "user", who: a.email_id, role: mapped });
     }
-    return { account: ctx.alias, file: { ...file, shared: permissions.length ? true : null, sharing, sharing_truncated: true as const, sharing_note: "Direct user shares shown where their roles are recognised. Team, inherited and external-link access may also exist." } };
+    return { account: ctx.alias, file: { ...file, shared: permissions.some(p => !isOwn(p, ctx)) ? true : null, sharing, sharing_truncated: true as const, sharing_note: "Direct user shares shown where their roles are recognised. Team, inherited and external-link access may also exist." } };
   },
   async read_file(ctx: ToolCtx, args: FileArgs["read_file"]) {
     const fileId = segment(args.file_id);
     const seq = sequence(ctx, 2);
-    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx.zoho?.zuid);
+    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx);
     if (file.id !== args.file_id || file.kind !== "file") throw new ToolError("Zoho WorkDrive did not return the requested file.");
     checkFileSize(file.size);
     const content = await ctx.zoho!.request<ZohoBinary>("workdrive-download", "GET", `/${fileId}`, { binary: true, maxBytes: MAX_ATTACHMENT_BYTES, retryOnThrottle: false });
     if (!content || !(content.bytes instanceof ArrayBuffer)) throw new ToolError("Zoho WorkDrive returned invalid file content.");
     return fileContent(ctx, file, new Uint8Array(content.bytes), args.as_text);
   },
+  async destination(ctx, folderId) {
+    const folder = segment(folderId);
+    const seq = sequence(ctx, 4);
+    let data: unknown;
+    try {
+      data = (await seq.get(`/files/${folder}`)).data;
+    } catch (e) {
+      if (!denied(e)) throw e;
+      // A folder that can be listed but not described may be a Team Folder, which has members.
+      await seq.get(`/files/${folder}/files`, { "page[limit]": 1 }).catch(() => { throw e; });
+      return true;
+    }
+    if (object(data) && data.id === folderId && data.type === "teamfolders") return true;
+    const found = one(data, "files");
+    if (found.id !== folderId) throw new ToolError("Zoho WorkDrive returned a different folder.");
+    const a = found.attributes!;
+    // 51 is trashed and 61 deleted. is_folder false does not make a file: a Team Folder may say so too. Only a file has an extension.
+    checkDestination(isFolder(a) || !(a.type === "file" || (a.is_folder === false && a.extn)), [51, 61].includes(Number(a.status)));
+    if (!no(a.is_published)) return true;
+    if (!await inOwnSpace(seq, a, ctx.zoho?.zuid)) return true;
+    const permissions = await seq.get(`/files/${folder}/permissions`);
+    if (moreLink(permissions) || unexpired(permissions, "permissions").some(p => !isOwn(p, ctx))) return true;
+    const links = await seq.get(`/files/${folder}/links`);
+    return moreLink(links) || unexpired(links, "links").length > 0;
+  },
   async create_folder(ctx, args) {
     if (args.name.length > 200) throw new ToolError("Zoho WorkDrive folder names cannot exceed 200 characters.");
     const seq = sequence(ctx, args.parent_id ? 1 : 4);
-    const parent = args.parent_id ? id(args.parent_id) : await root(seq, ctx.zoho?.zuid);
+    const space = args.parent_id ? undefined : await root(seq, ctx.zoho?.zuid);
+    const parent = space ?? id(args.parent_id);
     const resource = await change(ctx, "POST", "/files", { parent_id: parent, name: args.name });
-    const file = item(resource, ctx.zoho?.zuid);
+    const file = item(resource, ctx, space);
     if (file.kind !== "folder") throw new ToolError("Zoho WorkDrive did not confirm folder creation. Check the folder before trying again.");
     return { account: ctx.alias, file };
   },
   async upload_file(ctx, args) {
     const bytes = uploadBytes(args);
     const seq = sequence(ctx, args.parent_id ? 2 : 5);
-    const parent = args.parent_id ? id(args.parent_id) : await root(seq, ctx.zoho?.zuid);
+    const space = args.parent_id ? undefined : await root(seq, ctx.zoho?.zuid);
+    const parent = space ?? id(args.parent_id);
     const multipart = new FormData();
     multipart.set("parent_id", parent);
     multipart.set("filename", encodeURIComponent(args.name));
@@ -184,19 +251,19 @@ export const zohoWorkdrive: FileHandlers = {
     const response = await ctx.zoho!.request<ObjectValue>("workdrive", "POST", "/upload", { multipart, once: true });
     if (!object(response) || !Array.isArray(response.data) || response.data.length !== 1 || !object(response.data[0]) || !object(response.data[0].attributes)) throw new ToolError("Zoho did not confirm the upload. Check the folder before trying again.");
     const uploadedId = id(response.data[0].attributes.resource_id);
-    const file = item(one((await seq.get(`/files/${segment(uploadedId)}`)).data, "files"), ctx.zoho?.zuid);
+    const file = item(one((await seq.get(`/files/${segment(uploadedId)}`)).data, "files"), ctx, space);
     if (file.id !== uploadedId || file.kind !== "file") throw new ToolError("Zoho did not confirm the uploaded file. Check the folder before trying again.");
     return { account: ctx.alias, file };
   },
   async rename_file(ctx, args) {
     const resource = await change(ctx, "PATCH", `/files/${segment(args.file_id)}`, { name: args.name });
-    const file = item(resource, ctx.zoho?.zuid);
+    const file = item(resource, ctx);
     if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file.");
     return { account: ctx.alias, file };
   },
   async move_file(ctx, args) {
     const resource = await change(ctx, "PATCH", `/files/${segment(args.file_id)}`, { parent_id: id(args.folder_id) });
-    const file = item(resource, ctx.zoho?.zuid);
+    const file = item(resource, ctx);
     if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file.");
     return { account: ctx.alias, file };
   },
@@ -208,7 +275,7 @@ export const zohoWorkdrive: FileHandlers = {
   async share_file(ctx, args) {
     const fileId = segment(args.file_id);
     const seq = sequence(ctx, 1 + args.with.length);
-    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx.zoho?.zuid);
+    const file = item(one((await seq.get(`/files/${fileId}`)).data, "files"), ctx);
     if (file.id !== args.file_id) throw new ToolError("Zoho WorkDrive returned a different file.");
     const role = args.role === "writer" ? 5 : file.kind === "folder" ? 6 : 34;
     const shared: string[] = [];

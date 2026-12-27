@@ -1,4 +1,4 @@
-import { providerFetch, validTransferUrl } from "./provider-fetch";
+import { validTransferUrl } from "./provider-fetch";
 // OneDrive (Microsoft Graph) versions of the files tools. `oneDrive` is passed to fileTools() in files-tools.ts as the Microsoft handlers.
 // Only the account's own drive is reached (`/me/drive`); Files.Read and Files.ReadWrite do not cover files shared with the account.
 // Ids are percent-encoded as one path segment (files-tools.ts also limits their characters). Names go into a path only for upload,
@@ -12,6 +12,7 @@ import {
   type FileSharing,
   MAX_SHARING_ENTRIES,
   MAX_SHARING_IDENTITY_LENGTH,
+  checkDestination,
   checkFileSize,
   fileContent,
   uploadBytes,
@@ -20,7 +21,7 @@ import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
 type Identity = { displayName?: string; email?: string };
-type Facets = { user?: Identity; siteUser?: Identity; group?: Identity };
+type Facets = { user?: Identity; siteUser?: Identity; group?: Identity; siteGroup?: Identity };
 type DriveItem = {
   id: string;
   name?: string;
@@ -42,6 +43,7 @@ type Permission = {
   link?: { type?: string; scope?: string };
   grantedToV2?: Facets;
   grantedToIdentitiesV2?: Facets[];
+  invitation?: object;
 };
 type Page = { value?: DriveItem[]; "@odata.nextLink"?: string };
 
@@ -119,6 +121,11 @@ async function metadata(g: GraphClient, id: string): Promise<DriveItem> {
   return g.request<DriveItem>("GET", itemPath(id), { query: { $select: FIELDS } });
 }
 
+// Whether a permission lets anyone but the account in. Owner entries are the account's own access.
+const grantsOthers = (p: Permission) => !p.roles?.includes("owner") && (p.link
+  ? p.link.scope !== "existingAccess"
+  : !!(p.grantedToV2?.user || p.grantedToV2?.siteUser || p.grantedToV2?.group || p.grantedToV2?.siteGroup || p.grantedToIdentitiesV2?.length || p.invitation));
+
 // Graph's search(q='...') takes the text in a quoted OData string: double any single quote, then encode the rest as one path segment.
 function searchPath(text: string): string {
   const q = text.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
@@ -135,7 +142,7 @@ async function putToSession(g: GraphClient, uploadUrl: string, bytes: Uint8Array
     throw new ToolError("OneDrive returned an upload address that is not a URL.");
   }
   if (!validTransferUrl(g.demoMode, url, "upload")) throw new ToolError("OneDrive returned an upload address that is not https.");
-  const res = await providerFetch({ DEMO_MODE: g.demoMode ? "1" : undefined }, url, { method: "PUT", redirect: "manual", headers: { "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }, body: bytes });
+  const res = await g.transfer(url, { method: "PUT", headers: { "content-range": `bytes 0-${bytes.length - 1}/${bytes.length}` }, body: bytes });
   if (!res.ok) {
     await res.body?.cancel();
     throw new ToolError(`OneDrive refused the upload (${res.status}).`);
@@ -155,7 +162,7 @@ async function download(g: GraphClient, location: string): Promise<Uint8Array> {
     throw new ToolError("OneDrive did not give a download address.");
   }
   if (!validTransferUrl(g.demoMode, url, "download")) throw new ToolError("OneDrive returned a download address that is not https.");
-  const res = await providerFetch({ DEMO_MODE: g.demoMode ? "1" : undefined }, url, { redirect: "manual" });
+  const res = await g.transfer(url);
   if (!res.ok) {
     await res.body?.cancel();
     throw new ToolError(`OneDrive refused the download (${res.status}).`);
@@ -220,14 +227,18 @@ export const oneDrive: FileHandlers = {
     checkFileSize(item.size);
     const { location } = await g.request<{ location: string }>("GET", `${itemPath(a.file_id)}/content`, { location: true });
     const bytes = await download(g, location);
-    if (a.as_text) {
-      try {
-        new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
-      } catch {
-        throw new ToolError("This file is not UTF-8 text. Read it without as_text to get base64.");
-      }
-    }
     return fileContent(ctx, { id: a.file_id, name: item.name, mime_type: item.mime_type }, bytes, a.as_text);
+  },
+
+  async destination(ctx, folderId) {
+    const g = graph(ctx);
+    const item = await metadata(g, folderId);
+    checkDestination(!!(item.folder ?? item.remoteItem?.folder), !!item.deleted);
+    // A shortcut leads into someone else's drive.
+    if (item.shared || item.remoteItem) return true;
+    // Graph does not say a folder that only inherits sharing carries the shared facet. The permission list includes inherited grants.
+    const perms = await g.request<{ value?: Permission[]; "@odata.nextLink"?: string }>("GET", `${itemPath(folderId)}/permissions`, { maxJsonBytes: MAX_ATTACHMENT_BYTES });
+    return !!perms["@odata.nextLink"] || (perms.value ?? []).some(grantsOthers);
   },
 
   async create_folder(ctx, a) {

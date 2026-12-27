@@ -29,6 +29,8 @@ export const MIN_TTL_MS = 5 * 60_000;
 export const MAX_TTL_MS = 7 * 86_400_000;
 /** Most webhook subscriptions held at once, across all callers. */
 export const MAX_SUBSCRIPTIONS = 20;
+// A cursor longer than this goes into a webhook body without its seen ids. Bodies may be 256 KiB at most, and many receivers stop at 100 KB.
+export const MAX_BODY_CURSOR = 32_000;
 /** Delivery attempts before signalling a mail gap or pausing delivery. */
 export const MAX_ATTEMPTS = 5;
 // How long the replaced secret keeps signing after a rotation.
@@ -187,12 +189,14 @@ export function matches(args: EventArgs, e: MailEvent["data"]): boolean {
 
 // Position per account: the newest message time seen, the ids seen inside the overlap window, and
 // the time the position started from, so the overlap never reaches back before the subscription.
+// `l` is when a look last listed everything there was. `w` stands still in a quiet mailbox, so only `l` says that nothing was missed.
 // `c` and `m` exist only while the accounts are too many for one look (see collectEvents in hub.ts):
 // the pass that last looked at the account, and whether it still had mail waiting then.
 export interface AccountPos {
   w: number;
   s: string[];
   f?: number;
+  l?: number;
   c?: number;
   m?: 1;
 }
@@ -219,6 +223,7 @@ export function decodeCursor(raw: unknown, name: EventName): Cursor | null {
       const f = Number.isSafeInteger(p.f) && p.f! >= 0 && p.f! <= now + CLOCK_SKEW_MS ? p.f : undefined;
       delete p.f;
       if (f !== undefined) p.f = f;
+      if (!Number.isSafeInteger(p.l) || p.l! < 0 || p.l! > now + CLOCK_SKEW_MS) delete p.l;
       // Rotation state only orders the work, so a bad value is dropped too.
       if (!Number.isSafeInteger(p.c) || p.c! < 0) delete p.c;
       if (p.m !== 1) delete p.m;
@@ -265,7 +270,8 @@ export function parseCallbackUrl(raw: unknown): string {
     throw new EventError(ERR.InvalidParams, "delivery.url must be an https URL");
   }
   if (u.protocol !== "https:" || u.username || u.password) throw new EventError(ERR.InvalidParams, "delivery.url must be an https URL");
-  if (PRIVATE_HOST.test(u.hostname)) throw new EventError(ERR.InvalidParams, "delivery.url must be a public address");
+  // The URL parser keeps a trailing dot, which means the same name.
+  if (PRIVATE_HOST.test(u.hostname.replace(/\.+$/, ""))) throw new EventError(ERR.InvalidParams, "delivery.url must be a public address");
   return u.toString();
 }
 

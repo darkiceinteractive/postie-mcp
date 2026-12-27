@@ -194,6 +194,8 @@ jobs:
           for (const check of checks) console.log(`${check.ok ? "ok  " : "FAIL"} ${check.name}`);
           process.exitCode = checks.every((check) => check.ok) ? 0 : 1;
           PROBE
+      - name: Sign in over http and https public addresses
+        run: node scripts/selfhost-check.mjs
 
   live-local:
     name: live runner against local fakes

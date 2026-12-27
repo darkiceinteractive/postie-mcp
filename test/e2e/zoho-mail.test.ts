@@ -59,8 +59,8 @@ zohoJourney("mail", async ({ call, deny, account, email }) => {
   expect(zohoFake.sent).toEqual(expect.arrayContaining([expect.objectContaining({ toAddress: "bob@example.test", subject: "Draft", content: "Updated" })]));
   const sendAs = await call("list_send_as", { account });
   expect(sendAs.sendAs).toEqual(expect.arrayContaining([expect.objectContaining({ sendAsEmail: email, enabled: true })]));
-  for (const name of ["list_filters", "create_filter"]) {
-    expect(await deny(name, { account, from: "alice@example.test" })).toMatch(/not available for Zoho/i);
+  for (const [name, args] of [["list_filters", {}], ["create_filter", { from: "alice@example.test" }]] as const) {
+    expect(await deny(name, { account, ...args })).toMatch(/not available for Zoho/i);
   }
   expect((await call("add_account")).url).toMatch(/^https?:\/\//);
 });

@@ -11,3 +11,10 @@ export function safeAssetPath(pathname) {
   if (/%[0-9a-fA-F]{2}/.test(decoded)) return null;
   return pathname;
 }
+
+// The origin of PUBLIC_URL, or null when it is not a full http or https address.
+export function publicOrigin(value) {
+  if (!URL.canParse(value)) return null;
+  const { protocol, origin } = new URL(value);
+  return protocol === "http:" || protocol === "https:" ? origin : null;
+}

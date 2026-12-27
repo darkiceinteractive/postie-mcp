@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { fake, installFake, registerGoogleArea } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msFake } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
-import { DOCS_SCOPES } from "../src/docs-tools";
+import { DOCS_SCOPES, DOCS_TOOLS } from "../src/docs-tools";
 import { MS_BASE_SCOPES } from "../src/microsoft";
 import { Budget } from "../src/docs-transport";
 import { exportDocument } from "../src/outlook-docs";
@@ -74,7 +74,8 @@ describe("documents", () => {
     await google();
     expect((await call("create_document", { account: "doc", title: "New" })).value.created).toBe(1);
     expect((await call("append_document_text", { ...doc, text: "one\ntwo" })).value.inserted).toBe(1);
-    expect(calls.at(-1)?.body.requests[0].insertText.text).toBe("one\ntwo");
+    // The fake document already ends with text, so the append starts a new paragraph.
+    expect(calls.at(-1)?.body.requests[0].insertText.text).toBe("\none\ntwo");
   });
   it("guards replace by switch, revision and match count", async () => {
     const account = await google();
@@ -134,11 +135,19 @@ describe("documents", () => {
     expect((await call("append_document_text", { account: "ungranted", document_id: "doc-1", text: "A" })).ok).toBe(false);
     expect(calls).toHaveLength(0);
   });
-  it("truncates long text and rejects unsupported elements", async () => {
+  it("truncates long text and shows items that are not text as placeholders", async () => {
     await google(); text = "a".repeat(1_000_001);
     expect((await call("read_document", doc)).value.truncated).toBeTruthy();
     rich = true;
-    expect((await call("read_document", doc)).text).toMatch(/unsupported rich/);
+    expect((await call("read_document", doc)).value).toMatchObject({ text: expect.stringContaining("[image]"), note: expect.stringContaining("will not include them") });
+  });
+  it("accepts the tab ids Google gives, such as t.0, in every tool that takes one", () => {
+    const more: Record<string, object> = { read_document: {}, append_document_text: { text: "y" }, replace_document_text: { match: "x", replacement: "y", revision: "r1", expected_count: 1 } };
+    for (const [name, args] of Object.entries(more)) {
+      const input = DOCS_TOOLS.find((tool) => tool.name === name)!.input;
+      expect(input.safeParse({ ...doc, tab_id: "t.0", ...args }).success, name).toBe(true);
+      expect(input.safeParse({ ...doc, tab_id: "t/0", ...args }).success, name).toBe(false);
+    }
   });
   it("reads Microsoft metadata and exports PDF through a redirect", async () => {
     await microsoft(); redirect = true;

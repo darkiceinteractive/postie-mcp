@@ -1,18 +1,26 @@
 import { providerFetch } from "./provider-fetch";
 import type { Env } from "./env";
-import type { TokenCache } from "./gmail";
+import type { Tokens } from "./gmail";
 import { ToolError, untrusted } from "./tool-common";
 import { boundedBytes } from "./slides-bytes";
 import { readCapped } from "./events";
 
-type Element = { shape?: { placeholder?: { type?: string }; text?: { textElements?: { textRun?: { content?: string } }[] } }; elementGroup?: { children?: Element[] } };
+type Text = { textElements?: { textRun?: { content?: string } }[] };
+type Element = {
+  shape?: { placeholder?: { type?: string }; text?: Text };
+  elementGroup?: { children?: Element[] };
+  table?: { tableRows?: { tableCells?: { text?: Text }[] }[] };
+  wordArt?: { renderedText?: string };
+  image?: object; video?: object; sheetsChart?: object;
+};
 type Page = { objectId: string; pageElements?: Element[] };
 type Deck = { presentationId: string; title?: string; revisionId?: string; slides?: Page[] };
 const enc = encodeURIComponent;
 const path = (id: string) => `/v1/presentations/${enc(id)}`;
+const textOf = (text?: Text) => (text?.textElements ?? []).map((t) => t.textRun?.content ?? "").join("");
 
 export class GoogleSlidesClient {
-  constructor(private env: Env, private tokens: TokenCache) {}
+  constructor(private env: Env, private tokens: Tokens) {}
 
   private async request(method: string, url: string, budget: number, body?: unknown): Promise<Response> {
     if (budget < 1) throw new ToolError("Request budget exceeded");
@@ -43,15 +51,19 @@ export class GoogleSlidesClient {
     if (budget < 2) throw new ToolError("Request budget exceeded");
     const d = await this.json<Deck>("GET", `${this.base()}${path(id)}?fields=presentationId,slides(objectId)`, budget);
     let cut = false;
+    let partial = false;
     const chosen = (d.slides ?? []).slice(start - 1, start - 1 + Math.min(count, 20, budget - 1));
     const slides: { id: string; position: number; title: string; text: string }[] = [];
     for (const selected of chosen) {
       const page = await this.json<Page>("GET", `${this.base()}${path(id)}/pages/${enc(selected.objectId)}?fields=objectId,pageElements`, budget - 1 - slides.length);
       let title = ""; let body = "";
       const walk = (elements: Element[]) => { for (const el of elements) {
-        const value = (el.shape?.text?.textElements ?? []).map((t) => t.textRun?.content ?? "").join("");
+        const value = textOf(el.shape?.text);
         if (el.shape?.placeholder?.type === "TITLE" || el.shape?.placeholder?.type === "CENTERED_TITLE") title += value;
         else body += value;
+        for (const row of el.table?.tableRows ?? []) body += `${(row.tableCells ?? []).map((cell) => textOf(cell.text).replace(/\n$/, "")).join("\t")}\n`;
+        if (el.wordArt?.renderedText) body += `${el.wordArt.renderedText}\n`;
+        if (el.image || el.video || el.sheetsChart) partial = true;
         walk(el.elementGroup?.children ?? []);
       } };
       walk(page.pageElements ?? []);
@@ -59,7 +71,8 @@ export class GoogleSlidesClient {
       slides.push({ id: page.objectId, position: start + slides.length, title: untrusted(alias, page.objectId, title.slice(0, 2000)), text: untrusted(alias, page.objectId, body.slice(0, 10000)) });
     }
     if (start - 1 + slides.length < (d.slides?.length ?? 0)) cut = true;
-    return { presentation_id: id, start, end: start + slides.length - 1, slides, ...(cut ? { truncated: true, note: "Slide interval or text was cut short." } : {}) };
+    const note = [cut && "Slide interval or text was cut short.", partial && "Images, videos and charts on these slides are not read."].filter(Boolean).join(" ");
+    return { presentation_id: id, start, end: start + slides.length - 1, slides, ...(cut ? { truncated: true } : {}), ...(partial ? { partial: true } : {}), ...(note ? { note } : {}) };
   }
 
   async create(title: string, budget: number) {
@@ -88,7 +101,7 @@ export class GoogleSlidesClient {
 
   async export(id: string, format: "pdf" | "original", budget: number) {
     if (budget < 2) throw new ToolError("Request budget exceeded");
-    const meta = await this.json<{ mimeType?: string }>("GET", `${this.driveBase()}/drive/v3/files/${enc(id)}?fields=mimeType`, budget);
+    const meta = await this.json<{ mimeType?: string }>("GET", `${this.driveBase()}/drive/v3/files/${enc(id)}?fields=mimeType&supportsAllDrives=true`, budget);
     if (meta.mimeType !== "application/vnd.google-apps.presentation") throw new ToolError("The selected file is not a Google presentation.");
     const mime = format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     const res = await this.request("GET", `${this.driveBase()}/drive/v3/files/${enc(id)}/export?mimeType=${enc(mime)}`, budget - 1);

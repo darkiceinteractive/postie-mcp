@@ -4,7 +4,7 @@ import { providerFetch, validTransferUrl } from "./provider-fetch";
 // What to ask Graph for is decided in outlook-tools.ts.
 
 import type { Env } from "./env";
-import { type AccessToken, TokenCache } from "./gmail";
+import type { AccessToken, Tokens } from "./gmail";
 import { graphBase } from "./microsoft";
 import { boundedBytes } from "./slides-bytes";
 import { ToolError } from "./tool-common";
@@ -53,9 +53,14 @@ export class GraphClient {
     return providerFetch(this.env, `${graphBase(this.env)}/v1.0/me/${path}`, { ...init, headers, redirect: "manual" });
   }
 
+  /** A request to an address that Graph gave for one upload or download. It carries no token. */
+  transfer(url: URL, init: RequestInit = {}): Promise<Response> {
+    return providerFetch(this.env, url, { ...init, redirect: "manual" });
+  }
+
   constructor(
     private env: Env,
-    private tokens: TokenCache,
+    private tokens: Tokens,
     // Folder ids never change, so the Hub keeps them per account across calls.
     private folderCache: { value?: Folders },
     private retryOn401 = true,
@@ -82,7 +87,7 @@ export class GraphClient {
       try { url = new URL(location ?? ""); } catch { throw new ToolError("Microsoft returned an invalid download URL"); }
       if (!validTransferUrl(this.demoMode, url, "download")) throw new ToolError("Microsoft returned an invalid download URL");
       if (budget < 2) throw new ToolError("Request budget exceeded");
-      const content = await providerFetch(this.env, url, { redirect: "manual" });
+      const content = await this.transfer(url);
       if (!content.ok) { await content.body?.cancel(); throw new GraphError(content.status, "Download failed"); }
       return boundedBytes(content);
     }
@@ -96,7 +101,7 @@ export class GraphClient {
   // `textBody` asks for plain text bodies. `binary` returns the raw bytes and content type.
   // `location` does not follow a redirect and returns its Location as `{ location }`, so the token is never sent to the redirect's host.
   // `path` is relative to /me unless it starts with "/" (then relative to /v1.0); "" is /me itself.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean; location?: boolean; maxJsonBytes?: number; retryOnThrottle?: boolean; noRetry?: boolean } = {}): Promise<T> {
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; textBody?: boolean; binary?: boolean; location?: boolean; maxJsonBytes?: number; retryOnThrottle?: boolean; retryOn503?: boolean; noRetry?: boolean } = {}): Promise<T> {
     const url = new URL(`${graphBase(this.env)}/v1.0${path.startsWith("/") ? path : path ? `/me/${path}` : "/me"}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
     // As in GmailClient: only a client's first call may retry, so follow-up calls cannot each add a refresh.
@@ -120,7 +125,7 @@ export class GraphClient {
       }
       // Graph throttles bursts on one mailbox; wait as told, once, then give up. A throttled (429) request was not
       // carried out, so any method may repeat; a 503 might have been, so a POST (send, create, move) is not repeated.
-      if (this.retryOn401 && !opts.noRetry && (res.status === 429 || (res.status === 503 && method !== "POST")) && !throttled && opts.retryOnThrottle !== false) {
+      if (this.retryOn401 && !opts.noRetry && (res.status === 429 || (res.status === 503 && method !== "POST" && opts.retryOn503 !== false)) && !throttled && opts.retryOnThrottle !== false) {
         throttled = true;
         const wait = Math.min(Number(res.headers.get("retry-after")) || 1, 5);
         await res.body?.cancel();
@@ -170,8 +175,9 @@ export class GraphClient {
     }
     // A mailbox without an Archive folder (some older ones) still works; archive then falls back to the well-known name.
     const value: Folders = { inbox: "", archive: "", junkemail: "", deleteditems: "", sentitems: "", drafts: "", ...out };
-    // Only cached when the lookup worked, so a failed batch is tried again on the next call.
-    if (value.inbox) this.folderCache.value = value;
+    // Only a whole answer is cached, so a lookup that failed is tried again on the next call. Archive is the one folder a mailbox may lack.
+    const noArchive = res.responses?.some((r) => r.id === "archive" && r.status === 404);
+    if (FOLDER_NAMES.every((name) => value[name] || (name === "archive" && noArchive))) this.folderCache.value = value;
     return value;
   }
 }

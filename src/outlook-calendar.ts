@@ -11,6 +11,7 @@ import type {
   CalendarInfo,
   CreateEventArgs,
   FindFreeTimeArgs,
+  GetEventArgs,
   ListEventsArgs,
   Person,
   Skipped,
@@ -22,9 +23,11 @@ import { recipient } from "./outlook-tools";
 import { ToolError } from "./tool-common";
 import type { ToolCtx } from "./tools";
 import { originalSlot } from "./calendar-occurrence";
+import { WINDOWS_ZONES } from "./windows-zones";
 
 type GTime = { dateTime: string; timeZone: string };
 type GAddress = { emailAddress?: { name?: string; address?: string } };
+type GAttendee = GAddress & { type?: string; status?: { response?: string } };
 type GRecurrence = {
   pattern?: { type?: string; interval?: number; month?: number; dayOfMonth?: number; daysOfWeek?: string[]; firstDayOfWeek?: string; index?: string };
   range?: { type?: string; endDate?: string; numberOfOccurrences?: number };
@@ -39,8 +42,11 @@ type GEvent = {
   location?: { displayName?: string };
   body?: { content?: string };
   bodyPreview?: string;
-  attendees?: (GAddress & { status?: { response?: string } })[];
+  attendees?: GAttendee[];
+  hideAttendees?: boolean;
   organizer?: GAddress;
+  isOrganizer?: boolean;
+  isOnlineMeeting?: boolean;
   webLink?: string;
   originalStartTimeZone?: string;
   recurrence?: GRecurrence | null;
@@ -157,9 +163,16 @@ function fromWall(w: string, tz: string): number {
   return asUtc - zoneOffset(asUtc - zoneOffset(asUtc, tz) * 60_000, tz) * 60_000;
 }
 
-function instant(t: GTime): number {
-  const ms = /^(utc|etc\/utc)$/i.test(t.timeZone) ? Date.parse(`${t.dateTime.slice(0, 19)}Z`) : validZone(t.timeZone) ? fromWall(t.dateTime, t.timeZone) : NaN;
-  if (Number.isNaN(ms)) throw new ToolError(`Microsoft Graph returned an event time this server cannot read (${t.timeZone})`);
+/** The instant of a time from Graph, or NaN when it is missing or cannot be read. */
+function parsed(t: GTime | undefined): number {
+  const asUtc = Date.parse(`${t?.dateTime?.slice(0, 19)}Z`);
+  if (!t || Number.isNaN(asUtc) || /^(utc|etc\/utc)$/i.test(t.timeZone)) return asUtc;
+  return validZone(t.timeZone) ? fromWall(t.dateTime, t.timeZone) : NaN;
+}
+
+function instant(t: GTime | undefined): number {
+  const ms = parsed(t);
+  if (Number.isNaN(ms)) throw new ToolError(`Microsoft Graph returned an event time this server cannot read (${t?.timeZone ?? "no time given"})`);
   return ms;
 }
 
@@ -175,11 +188,25 @@ function allDayDate(ms: number, zone: string | null): string {
   return new Date(ms + (nextDay ? 86_400_000 : 0)).toISOString().slice(0, 10);
 }
 
-/** Graph's start or end for a request. Timed input is rewritten as the wall clock in `tz`, so the offset typed by the caller is honoured. */
-function graphTime(value: string, tz: string | undefined): GTime {
-  if (!value.includes("T")) return { dateTime: `${value}T00:00:00`, timeZone: tz ?? "UTC" };
+/** Whether the wall clock in `tz` shows this instant's reading twice, as it does in the hour repeated when daylight saving ends. */
+function readsTwice(ms: number, tz: string): boolean {
+  const reading = ms + zoneOffset(ms, tz) * 60_000;
+  return [ms - 86_400_000, ms + 86_400_000].some((near) => {
+    const offset = zoneOffset(near, tz);
+    const other = reading - offset * 60_000;
+    return other !== ms && zoneOffset(other, tz) === offset;
+  });
+}
+
+/**
+ * Graph's start or end for a request. Timed input is rewritten as the wall clock in `zone`, an IANA or Windows name, so the
+ * offset typed by the caller is honoured. UTC is used when there is no zone, or when its clock could mean either of two instants.
+ */
+function graphTime(value: string, zone = "UTC"): GTime {
+  if (!value.includes("T")) return { dateTime: `${value}T00:00:00`, timeZone: zone };
   const ms = Date.parse(value);
-  return { dateTime: wall(ms, tz ? zoneOffset(ms, tz) : 0), timeZone: tz ?? "UTC" };
+  const tz = WINDOWS_ZONES.get(zone) ?? zone;
+  return readsTwice(ms, tz) ? { dateTime: wall(ms, 0), timeZone: "UTC" } : { dateTime: wall(ms, zoneOffset(ms, tz)), timeZone: zone };
 }
 
 // ---- Event shape ----
@@ -288,6 +315,9 @@ async function fetchEvent(g: GraphClient, calendarId: string | undefined, id: st
   return ev;
 }
 
+// The write has already happened and guests may have been told, so a failed read back must not look like a failed write.
+const readBack = (g: GraphClient, calendarId: string | undefined, written: GEvent) => fetchEvent(g, calendarId, written.id).catch(() => toEvent(written, calendarId ?? ""));
+
 async function listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: CalendarEvent[]; skipped?: Skipped }> {
   const g = graph(ctx);
   let left = budgetOf(ctx);
@@ -313,19 +343,27 @@ async function listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: Ca
       // Graph cannot search a calendar view, so a query is applied here and may need several pages. One more than
       // max_results is enough: the row uses the extra one to say there is more.
       const want = a.max_results + 1;
+      let unreadable = 0;
+      const accept = (x: GEvent) => {
+        if (!matches(x)) return false;
+        const readable = !Number.isNaN(parsed(x.start)) && !Number.isNaN(parsed(x.end));
+        if (!readable) unreadable++;
+        return readable;
+      };
       const { items, more } = await pages<GEvent>(
         g,
         viewPath(c.id),
         { startDateTime: a.start, endDateTime: a.end, $orderby: "start/dateTime", $select: LIST_FIELDS, $top: needle ? PAGE_SIZE : Math.min(PAGE_SIZE, want) },
-        { max: pagesFor(i), want, accept: matches },
+        { max: pagesFor(i), want, accept },
       ).catch(missing("Calendar"));
-      return { events: items.map((x) => toEvent(x, c.id)), cutShort: more && items.length < want };
+      return { events: items.map((x) => toEvent(x, c.id)), cutShort: more && items.length < want, unreadable };
     }),
   );
   const cutShort = perCalendar.filter((x) => x.cutShort).length;
   const events = perCalendar.flatMap((x) => x.events);
-  if (!notRead && !moreCalendars && !cutShort) return { events };
-  return { events, skipped: { calendars: notRead, ...(moreCalendars && { more_calendars: true }), ...(cutShort && { cut_short: cutShort }) } };
+  const unreadable = perCalendar.reduce((n, x) => n + x.unreadable, 0);
+  if (!notRead && !moreCalendars && !cutShort && !unreadable) return { events };
+  return { events, skipped: { calendars: notRead, ...(moreCalendars && { more_calendars: true }), ...(cutShort && { cut_short: cutShort }), ...(unreadable && { unreadable }) } };
 }
 
 async function findFreeTime(ctx: ToolCtx, a: FindFreeTimeArgs): Promise<TimeRange[]> {
@@ -368,7 +406,12 @@ function times(a: { start: string; end: string; timezone?: string }) {
   return { isAllDay: !a.start.includes("T"), start: graphTime(a.start, a.timezone), end: graphTime(a.end, a.timezone) };
 }
 
-const attendeeList = (list: string[]) => list.map((s) => ({ ...recipient(s), type: "required" }));
+// Graph replaces the whole list, so a guest who stays is sent as stored, optional and room entries included.
+const attendeeList = (list: string[], stored: GAttendee[] = []): GAttendee[] =>
+  list.map((s) => {
+    const to = recipient(s);
+    return stored.find((x) => x.emailAddress?.address?.toLowerCase() === to.emailAddress?.address?.toLowerCase()) ?? { ...to, type: "required" };
+  });
 
 export const outlookCalendar: CalendarApi = {
   async listCalendars(ctx) {
@@ -377,6 +420,14 @@ export const outlookCalendar: CalendarApi = {
   },
   listEvents,
   getEvent: async (ctx, a) => fetchEvent(graph(ctx), a.calendar_id, a.event_id),
+  async involvesOthers(ctx: ToolCtx, a: GetEventArgs) {
+    const e = await graph(ctx)
+      .request<GEvent>("GET", eventPath(a.calendar_id, a.event_id), { query: { $select: "attendees,hideAttendees,isOrganizer,organizer" } })
+      .catch(missing("Event"));
+    // True for a person with no address too, as that may be anyone.
+    const other = (x: GAddress | undefined) => x?.emailAddress?.address?.trim().toLowerCase() !== ctx.email.toLowerCase();
+    return e.hideAttendees === true || (e.attendees ?? []).some(other) || (e.isOrganizer === false && other(e.organizer));
+  },
   findFreeTime,
 
   async createEvent(ctx: ToolCtx, a: CreateEventArgs) {
@@ -388,23 +439,31 @@ export const outlookCalendar: CalendarApi = {
       ...(a.description !== undefined && { body: { contentType: "text", content: a.description } }),
       ...(a.attendees?.length ? { attendees: attendeeList(a.attendees) } : {}),
     };
-    const made = await g.request<GEvent>("POST", a.calendar_id ? `calendars/${enc(a.calendar_id)}/events` : "events", { body }).catch(missing("Calendar"));
-    return fetchEvent(g, a.calendar_id, made.id);
+    const made = await g.request<GEvent>("POST", a.calendar_id ? `calendars/${enc(a.calendar_id)}/events` : "events", { body, textBody: true }).catch(missing("Calendar"));
+    return readBack(g, a.calendar_id, made);
   },
 
   async updateEvent(ctx: ToolCtx, a: UpdateEventArgs) {
     const g = graph(ctx);
     // Graph keeps the zone with the start and end, so a zone cannot change on its own.
     if (a.timezone !== undefined && a.start === undefined) throw new ToolError("timezone can only change together with start and end");
+    const current = a.description !== undefined || a.attendees?.length || (a.start !== undefined && a.timezone === undefined)
+      ? await g.request<GEvent>("GET", eventPath(a.calendar_id, a.event_id), { query: { $select: "attendees,isOnlineMeeting,originalStartTimeZone" } }).catch(missing("Event"))
+      : undefined;
+    // Graph keeps the join details in the description, and replacing it turns the online meeting off.
+    if (a.description !== undefined && current?.isOnlineMeeting)
+      throw new ToolError("This is an online meeting and its description holds the join link, so nothing was changed. Edit the description in Outlook, or try again without it.");
+    const kept = current?.originalStartTimeZone;
+    const timezone = a.timezone ?? (kept && (WINDOWS_ZONES.has(kept) || validZone(kept)) ? kept : undefined);
     const body = {
       ...(a.title !== undefined && { subject: a.title }),
-      ...(a.start !== undefined && a.end !== undefined && times({ start: a.start, end: a.end, timezone: a.timezone })),
+      ...(a.start !== undefined && a.end !== undefined && times({ start: a.start, end: a.end, timezone })),
       ...(a.location !== undefined && { location: { displayName: a.location } }),
       ...(a.description !== undefined && { body: { contentType: "text", content: a.description } }),
-      ...(a.attendees !== undefined && { attendees: attendeeList(a.attendees) }),
+      ...(a.attendees !== undefined && { attendees: attendeeList(a.attendees, current?.attendees) }),
     };
-    await g.request("PATCH", eventPath(a.calendar_id, a.event_id), { body }).catch(missing("Event"));
-    return fetchEvent(g, a.calendar_id, a.event_id);
+    const changed = await g.request<GEvent>("PATCH", eventPath(a.calendar_id, a.event_id), { body, textBody: true }).catch(missing("Event"));
+    return readBack(g, a.calendar_id, { ...changed, id: a.event_id });
   },
 
   async deleteEvent(ctx, a) {

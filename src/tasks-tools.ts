@@ -38,7 +38,7 @@ export interface Task {
   status: TaskStatus;
   // YYYY-MM-DD.
   due: string | null;
-  // HH:MM in the account's time zone. Only Microsoft keeps a time; null elsewhere.
+  // HH:MM in the account's time zone. Only Microsoft keeps a time, and not for every account; null elsewhere.
   due_time: string | null;
   // YYYY-MM-DDTHH:MM in the account's time zone.
   reminder: string | null;
@@ -107,7 +107,7 @@ const dateTime = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T
 const listName = z.string().trim().min(1).max(256);
 
 const due = date.describe("Due date, YYYY-MM-DD");
-const dueTime = time.describe("Time on the due date, HH:MM in the account's time zone. Microsoft keeps it; Google keeps the date only, and the result says the time was dropped");
+const dueTime = time.describe("Time on the due date, HH:MM in the account's time zone. Google and some Microsoft accounts keep the date only, and the result says the time was dropped");
 const reminder = dateTime.describe("Reminder, YYYY-MM-DDTHH:MM in the account's time zone. Microsoft only; ignored with a note on Google");
 const importance = z.enum(["low", "normal", "high"]).describe("Microsoft only; ignored with a note on Google");
 const notes = z.string().max(8_000);
@@ -317,7 +317,7 @@ export const TASK_TOOLS: ToolDef[] = [
     zohoScope: TASK_SCOPES.zoho.delete,
     requiredScopes: (provider) => provider === "zoho" ? [TASK_SCOPES.zoho.read] : [],
     destructive: true,
-    description: "Delete one task. It cannot be undone. Off by default; the owner enables it per account.",
+    description: "Delete one task. On Google, its subtasks are deleted with it. It cannot be undone. Off by default; the owner enables it per account.",
     input: deleteTaskInput,
     handler: google.deleteTask,
     outlook: outlook.deleteTask,

@@ -8,20 +8,45 @@ const drawing = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const presentation = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const pkg = "http://schemas.openxmlformats.org/package/2006/relationships";
+const compatibility = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+
+type XmlHandlers = Parameters<typeof parseOfficeXml>;
+
+// parseOfficeXml without the subtrees `drop` names, or an mc:Fallback that repeats its mc:Choice, as Word saves a text box.
+// A Choice that gave no text, as for a Word emoji, leaves the words to the Fallback. `text` reports whether it kept the value.
+function parseOnce(xml: string, open: XmlHandlers[1], text: (value: string) => boolean, close: (tag: Parameters<XmlHandlers[1]>[0]) => void, drop: (tag: Parameters<XmlHandlers[1]>[0]) => boolean = () => false) {
+  let depth = 0, skipped = 0;
+  // By depth of an mc:Choice: whether it gave any text.
+  const choices = new Map<number, boolean>();
+  parseOfficeXml(xml, tag => {
+    depth++;
+    if (skipped) return;
+    if (tag.uri === compatibility && tag.local === "Choice" && !choices.has(depth)) choices.set(depth, false);
+    if ((tag.uri === compatibility && tag.local === "Fallback" && choices.get(depth)) || drop(tag)) skipped = depth;
+    else open(tag);
+  }, value => { if (!skipped && text(value)) for (const at of choices.keys()) choices.set(at, true); }, tag => {
+    if (!skipped) {
+      close(tag);
+      if (tag.uri === compatibility && tag.local === "AlternateContent") choices.delete(depth + 1);
+    } else if (depth === skipped) skipped = 0;
+    depth--;
+  });
+}
 
 function extract(xml: string, ns: string, root: string): string {
-  let result = "", inText = 0, depth = 0, validRoot = false;
-  parseOfficeXml(xml, tag => {
-    if (depth++ === 0) validRoot = tag.uri === ns && tag.local === root;
+  let result = "", inText = 0, seen = false, validRoot = false;
+  parseOnce(xml, tag => {
+    if (!seen) { seen = true; validRoot = tag.uri === ns && tag.local === root; }
     if (tag.uri !== ns) return;
     if (tag.local === "t") inText++;
     else if (tag.local === "tab") result += "\t";
     else if (tag.local === "br" || tag.local === "cr") result += "\n";
-  }, value => { if (inText) result += value; }, tag => {
+    else if (tag.local === "noBreakHyphen") result += "-";
+  }, value => { if (inText) result += value; return inText > 0; }, tag => {
     if (tag.uri === ns && tag.local === "t") inText--;
     if (tag.uri === ns && tag.local === "p") result += "\n";
-    depth--;
-  });
+  // w:moveFrom is where tracked text used to be; it is read at its new place.
+  }, tag => tag.uri === ns && tag.local === "moveFrom");
   if (!validRoot) throw new ToolError("Office file has an unsupported document format.");
   return result;
 }
@@ -58,7 +83,7 @@ export async function slideText(zip: OfficeZip, alias: string, start: number, co
     if (!validSlide) throw new ToolError("Invalid slide content.");
     // Drawing text is nested under a presentation namespace root.
     let body = "", textDepth = 0;
-    parseOfficeXml(xml, tag => { if (tag.uri === drawing && tag.local === "t") textDepth++; }, value => { if (textDepth) body += value; }, tag => { if (tag.uri === drawing && tag.local === "t") textDepth--; if (tag.uri === drawing && tag.local === "p") body += "\n"; });
+    parseOnce(xml, tag => { if (tag.uri === drawing && tag.local === "t") textDepth++; if (tag.uri === drawing && tag.local === "br") body += "\n"; }, value => { if (textDepth) body += value; return textDepth > 0; }, tag => { if (tag.uri === drawing && tag.local === "t") textDepth--; if (tag.uri === drawing && tag.local === "p") body += "\n"; });
     if (body.length > 10000) truncated = true;
     slides.push({ id, position: start + index, title: untrusted(alias, id, ""), text: untrusted(alias, id, body.slice(0, 10000)) });
   }

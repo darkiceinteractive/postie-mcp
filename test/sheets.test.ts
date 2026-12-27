@@ -1,5 +1,6 @@
 import { reset, abortAllDurableObjects } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import type { ToolCtx } from "../src/mail-tools";
 import * as google from "../src/google-sheets";
 import * as microsoft from "../src/outlook-sheets";
@@ -17,7 +18,7 @@ const reply = (value: unknown, status = 200) => new Response(JSON.stringify(valu
 const fake = (responses: Response[]) => {
   const calls: { path: string; init: RequestInit }[] = [];
   const request = async (path: string, init: RequestInit = {}) => { calls.push({ path, init }); const response = responses.shift(); if (!response) throw new Error("Unexpected provider request"); return response; };
-  const ctx = { alias: "sample", capabilities: { "Files.ReadWrite": true }, gmail: { sheetsFetch: (_service: string, path: string, init: RequestInit) => request(path, init) }, graph: { sheetsFetch: request } } as unknown as ToolCtx;
+  const ctx = { alias: "sample", capabilities: { "Files.ReadWrite": true }, gmail: { sheetsFetch: (_service: string, path: string, init: RequestInit) => request(path, init) }, graph: { sheetsFetch: request, env: {}, transfer: GraphClient.prototype.transfer } } as unknown as ToolCtx;
   return { ctx, calls };
 };
 const work = () => reply({ driveType: "business" });

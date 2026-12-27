@@ -3,6 +3,7 @@ import type { ToolDef } from "./mail-tools";
 import type { Env } from "./env";
 import type { AccountView } from "./hub";
 import { AREAS } from "./areas";
+import { UNREADABLE_TEXT } from "./gmail";
 import { installedAreas } from "./features";
 import { personInput } from "./person-search";
 
@@ -10,7 +11,7 @@ const local = { group: "read", scope: null, noAccount: true, readOnly: true,
   handler: async () => { throw new Error("Run discovery through Hub"); } } as const;
 
 export const statusInput = z.object({
-  account: z.string().min(1).max(320).optional().describe("Optional linked alias or email"),
+  account: z.string().min(1).max(320).optional().describe("Optional linked alias, email or default"),
   area: z.enum(["mail", "calendar", "contacts", "files", "tasks", "docs", "sheets", "slides", "chat"]).optional().describe("Optional area for tool-level detail"),
 }).strict();
 
@@ -30,6 +31,7 @@ const labels: Record<string, string> = {
   configure_provider: "Ask the owner to configure this provider on the accounts page.",
   ready: "Ready for the indicated read. Other actions have separate checks.",
   sign_in: "Sign in again on the accounts page.",
+  unreadable: UNREADABLE_TEXT,
   permission: "Choose Allow for this area and review the provider consent.",
   off: "Review the account's group and individual tool switches.",
   unavailable: "Unsupported for this provider, account type or region.",
@@ -39,6 +41,7 @@ const labels: Record<string, string> = {
 function classify(reason: string | null) {
   if (reason === null) return "ready";
   if (reason.includes("reauth_needed")) return "sign_in";
+  if (reason.includes("(unreadable)")) return "unreadable";
   if (reason.includes("switched off")) return "off";
   if (reason.includes("needs_scopes")) return "permission";
   if (reason.includes("local preview")) return "preview_only";
@@ -55,12 +58,12 @@ export function connectionReport(env: Env, base: string, input: z.infer<typeof s
   gate: (account: AccountView, def: ToolDef) => string | null, configured: Record<AccountView["provider"], boolean>) {
   const installed = new Set(installedAreas(env).map(area => area.id));
   const wanted = input.account?.toLowerCase();
-  const accounts = visible.filter(a => !wanted || wanted === "all" || a.alias.toLowerCase() === wanted || a.email.toLowerCase() === wanted);
+  const accounts = visible.filter(a => !wanted || wanted === "all" || (wanted === "default" && a.isDefault) || a.alias.toLowerCase() === wanted || a.email.toLowerCase() === wanted);
   const actions = new Set<string>();
   const providers = (["google", "microsoft", "zoho"] as const).filter(provider =>
     !wanted || wanted === "all" || accounts.some(a => a.provider === provider)).map(provider => {
     const linked = accounts.filter(a => a.provider === provider);
-    const state = linked.length ? (linked.every(a => a.status === "reauth_needed") ? "sign_in" : "linked")
+    const state = linked.length ? (linked.every(a => a.status === "reauth_needed") ? "sign_in" : linked.every(a => a.status === "reauth_needed" || a.status === "unreadable") ? "unreadable" : "linked")
       : configured[provider] ? "link_account" : "configure_provider";
     if (state !== "linked") actions.add(state);
     return { provider, state, accounts: linked.map(a => a.alias) };

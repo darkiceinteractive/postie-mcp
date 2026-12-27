@@ -14,6 +14,7 @@ import { ZOHO_DEAD_GRANT, ZohoAuthError } from "./zoho";
 
 export const DEFAULT_GMAIL_BASE = "https://gmail.googleapis.com";
 const SEARCH_BATCH_SIZE = 5;
+const SEND_UNCONFIRMED = "The mail may have been sent. Check Sent before trying again.";
 // An attachment at the limit, as base64 inside its JSON reply.
 const MAX_ATTACHMENT_REPLY_BYTES = Math.ceil(MAX_ATTACHMENT_BYTES * 1.4);
 
@@ -34,6 +35,15 @@ export class ReauthRequired extends Error {
   }
 }
 
+export const UNREADABLE_TEXT = "The saved sign-in cannot be read with the current TOKEN_KEY (unreadable). Restore the previous key, or add the account again on the accounts page.";
+
+/** The stored refresh token does not open with the current TOKEN_KEY. The provider has not refused anything, so nothing is stored about it. */
+export class UnreadableToken extends ToolError {
+  constructor() {
+    super(UNREADABLE_TEXT);
+  }
+}
+
 /** `status` is Gmail's HTTP status. hub.ts shows it to the client with the message. */
 export class GmailError extends Error {
   constructor(
@@ -51,6 +61,9 @@ export interface AccessToken {
   gen: number;
 }
 
+// How long a token that replaced a refused one is kept although it is refused too. Another would fare no better, and Zoho issues only 10 in 10 minutes.
+const KEEP_REFUSED_MS = 2 * 60_000;
+
 /**
  * Caches one access token and refreshes it a minute before it expires. Works for Google by default;
  * Microsoft passes its own `issue` and `onRotate` (see opts).
@@ -58,6 +71,8 @@ export interface AccessToken {
 export class TokenCache {
   private cached: (AccessToken & { expires: number }) | null = null;
   private generation = 0;
+  // When a refused token was last given up for a new one.
+  private replacedAt = -Infinity;
 
   constructor(
     private env: Env,
@@ -67,6 +82,10 @@ export class TokenCache {
       issue?: (refreshToken: string) => Promise<TokenResponse>;
       // Called when the provider hands back a new refresh token (Microsoft rotates them).
       onRotate?: (refreshToken: string) => Promise<void>;
+      // Called when a provider refuses the cached access token, for a copy kept elsewhere.
+      onReject?: () => void;
+      // Called when the provider refuses the refresh token, before ReauthRequired is thrown.
+      onDead?: () => void;
     } = {},
   ) {}
 
@@ -75,9 +94,10 @@ export class TokenCache {
 
   // `rejected` is the token a caller just saw refused. It forces a refresh, but never one that
   // started at or before the refresh that issued that token, as it could return the same token.
+  // A token cached since then is newer than the refused one, so it is used as it is.
   async get(rejected?: AccessToken): Promise<AccessToken> {
     // A token within a minute of expiry counts as expired.
-    if (!rejected && this.cached && this.cached.expires - 60_000 > Date.now()) return this.cached;
+    if (this.cached && this.cached.expires - 60_000 > Date.now() && (!rejected || this.cached.gen > rejected.gen || this.justReplaced())) return this.cached;
     if (this.pending && (!rejected || this.pending.gen > rejected.gen)) return this.pending.promise;
     const gen = ++this.generation;
     const promise = this.refresh(gen).finally(() => {
@@ -85,6 +105,18 @@ export class TokenCache {
     });
     this.pending = { gen, promise };
     return promise;
+  }
+
+  private justReplaced(): boolean {
+    return Date.now() - this.replacedAt < KEEP_REFUSED_MS;
+  }
+
+  /** Drops the cached token if it is the one a provider just refused, so the next get() asks for a new one. One that has just replaced a refused token is kept. Costs no request. */
+  reject(token: string): void {
+    if (this.cached?.token !== token || this.justReplaced()) return;
+    this.replacedAt = Date.now();
+    this.cached = null;
+    this.opts.onReject?.();
   }
 
   private async refresh(gen: number): Promise<AccessToken> {
@@ -100,13 +132,19 @@ export class TokenCache {
       // A failed refresh drops any older token still cached, so it is not reused.
       if (this.cached && this.cached.gen < gen) this.cached = null;
       // A revoked or expired grant becomes ReauthRequired. Other errors pass through unchanged.
-      if (e instanceof GoogleAuthError && e.code === "invalid_grant") throw new ReauthRequired();
-      if (e instanceof MicrosoftAuthError && DEAD_GRANT.has(e.code)) throw new ReauthRequired();
-      if (e instanceof ZohoAuthError && ZOHO_DEAD_GRANT.has(e.code)) throw new ReauthRequired();
+      if ((e instanceof GoogleAuthError && e.code === "invalid_grant") ||
+          (e instanceof MicrosoftAuthError && DEAD_GRANT.has(e.code)) ||
+          (e instanceof ZohoAuthError && ZOHO_DEAD_GRANT.has(e.code))) {
+        this.opts.onDead?.();
+        throw new ReauthRequired();
+      }
       throw e;
     }
   }
 }
+
+/** What the API clients use of a TokenCache. */
+export type Tokens = Pick<TokenCache, "get" | "reject">;
 
 type Query = Record<string, string | number | string[] | undefined>;
 
@@ -130,7 +168,7 @@ export class GmailClient {
 
   constructor(
     private env: Env,
-    private tokens: TokenCache,
+    private tokens: Tokens,
     // Budgeted fan-out turns this off: a retry would add an uncounted token call and a second request.
     private retryOn401 = true,
   ) {}
@@ -148,7 +186,8 @@ export class GmailClient {
   }
 
   // `path` is relative to users/me. An array query value repeats its key. Errors throw GmailError.
-  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; maxJsonBytes?: number } = {}): Promise<T> {
+  // `unconfirmed` replaces the message of any failure that leaves open whether Gmail carried the request out.
+  async request<T = any>(method: string, path: string, opts: { query?: Query; body?: unknown; maxJsonBytes?: number; unconfirmed?: string } = {}): Promise<T> {
     const url = new URL(`${this.base()}/gmail/v1/users/me/${path}`);
     for (const [k, v] of Object.entries(opts.query ?? {})) {
       if (v === undefined) continue;
@@ -161,6 +200,9 @@ export class GmailClient {
     let rejected: AccessToken | undefined;
     let refreshed = false;
     let throttled = false;
+    const lost = (error: unknown): never => {
+      throw opts.unconfirmed ? new ToolError(opts.unconfirmed) : error;
+    };
     for (;;) {
       const access = await this.tokens.get(rejected);
       const { token } = access;
@@ -174,7 +216,7 @@ export class GmailClient {
           ...(opts.body !== undefined ? { "content-type": "application/json" } : {}),
         },
         body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      });
+      }).catch(lost);
       if (res.status === 401 && !refreshed && mayRetry) {
         refreshed = true;
         await res.body?.cancel().catch(() => {});
@@ -190,14 +232,14 @@ export class GmailClient {
       }
       if (!res.ok) {
         const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
-        throw new GmailError(res.status, data?.error?.message ?? `Gmail API ${res.status}`);
+        throw new GmailError(res.status, (res.status >= 500 && opts.unconfirmed) || (data?.error?.message ?? `Gmail API ${res.status}`));
       }
       if (opts.maxJsonBytes !== undefined) {
         const data = await readCapped(res.body, opts.maxJsonBytes);
         if (data.over) throw new ToolError(`Attachment is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
         return JSON.parse(data.text) as T;
       }
-      return (res.status === 204 ? {} : await res.json()) as T;
+      return (res.status === 204 ? {} : await res.json().catch(lost)) as T;
     }
   }
 
@@ -210,20 +252,27 @@ export class GmailClient {
   getThread(id: string, format: "full" | "metadata" = "full", searchSummary = false) {
     return this.request("GET", `threads/${encodeURIComponent(id)}`, { query: { format, ...(searchSummary ? { metadataHeaders: ["Subject", "From", "Date"], fields: "messages(id,labelIds,snippet,payload(headers(name,value)))" } : {}) } });
   }
+  // Null stands for a thread deleted since it was listed, so one does not fail the whole search.
+  private searchThread(id: string) {
+    return this.getThread(id, "metadata", true).catch((error) => {
+      if (error instanceof GmailError && error.status === 404) return null;
+      throw error;
+    });
+  }
   async getSearchThreads(ids: string[], callBudget = 0): Promise<any[]> {
     if (ids.length > 25 || ids.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(id))) throw new ToolError("Gmail returned an invalid thread list.");
-    if (ids.length < 2) return Promise.all(ids.map(id => this.getThread(id, "metadata", true)));
+    if (ids.length < 2) return Promise.all(ids.map(id => this.searchThread(id)));
     const base = this.base();
     const batchSize = gmailSearchBatchSize(this.env);
     if (batchSize === 1) {
-      return Promise.all(ids.map((id) => this.getThread(id, "metadata", true)));
+      return Promise.all(ids.map((id) => this.searchThread(id)));
     }
     const results: any[] = [];
     // One list request plus one per chunk. Only a named search may spend extra calls on individual reads.
     let spare = this.retryOn401 ? callBudget - 1 - Math.ceil(ids.length / batchSize) : 0;
     for (let i = 0; i < ids.length; i += batchSize) {
       const chunk = ids.slice(i, i + batchSize);
-      if (chunk.length === 1) results.push(await this.getThread(chunk[0], "metadata", true));
+      if (chunk.length === 1) results.push(await this.searchThread(chunk[0]));
       else {
         try {
           results.push(...await this.getSearchThreadBatch(base, chunk));
@@ -231,7 +280,7 @@ export class GmailClient {
           if (!(error instanceof ProviderResponseTooLarge)) throw error;
           if (spare < chunk.length) throw new ToolError("Gmail batch response exceeds the 16 MiB limit. Try a smaller max_results, or search one thread at a time.");
           spare -= chunk.length;
-          for (const id of chunk) results.push(await this.getThread(id, "metadata", true));
+          for (const id of chunk) results.push(await this.searchThread(id));
         }
       }
     }
@@ -259,6 +308,7 @@ export class GmailClient {
       throw new GmailError(res.status, data?.error?.message ?? `Gmail API ${res.status}`);
     }
     return parseThreadBatch(res.headers.get("content-type"), response, ids.length).map(({ status, data }) => {
+      if (status === 404) return null;
       if (status < 200 || status >= 300) throw new GmailError(status, data?.error?.message ?? `Gmail API ${status}`);
       if (!Array.isArray(data?.messages)) throw new ToolError("Gmail returned an invalid thread summary.");
       return data;
@@ -307,7 +357,7 @@ export class GmailClient {
   }
   // The only call in this file that sends mail. tools.ts puts it in the send group, which is off by default.
   sendDraft(id: string) {
-    return this.request("POST", "drafts/send", { body: { id } });
+    return this.request("POST", "drafts/send", { body: { id }, unconfirmed: SEND_UNCONFIRMED });
   }
   listFilters() {
     return this.request("GET", "settings/filters");

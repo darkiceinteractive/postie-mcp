@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import { SHEETS_TOOLS } from "../src/sheets-tools";
 import type { ToolCtx } from "../src/tools";
 
@@ -51,7 +52,7 @@ function fixture(provider: Provider) {
     if (operation !== "range.content.get") throw new Error("Unexpected Zoho operation");
     return { status: "success", method: operation, range_details: returnedValues(id)!.map((row, i) => ({ row_index: i + 1, row_details: row.map((content, j) => ({ column_index: j + 1, content })) })) };
   };
-  const ctx = { alias: provider, provider, email: `${provider}@example.test`, callBudget: 36, capabilities: { "Files.ReadWrite": true }, gmail: { sheetsFetch: (_service: string, path: string, init: RequestInit) => fetchSheets(path, init) }, graph: { sheetsFetch: fetchSheets, demoMode: false }, zoho: { request: zohoRequest } } as unknown as ToolCtx;
+  const ctx = { alias: provider, provider, email: `${provider}@example.test`, callBudget: 36, capabilities: { "Files.ReadWrite": true }, gmail: { sheetsFetch: (_service: string, path: string, init: RequestInit) => fetchSheets(path, init) }, graph: { sheetsFetch: fetchSheets, demoMode: false, env: {}, transfer: GraphClient.prototype.transfer }, zoho: { request: zohoRequest } } as unknown as ToolCtx;
   return { provider, ctx, books, calls, failWrites: () => { failWrite = true; }, mismatchReadback: () => { mismatch = true; }, setNames: (value: string[]) => { names = value; } };
 }
 async function call(f: ReturnType<typeof fixture>, name: string, args: Record<string, unknown>): Promise<any> {

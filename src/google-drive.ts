@@ -2,9 +2,9 @@
 // Ids are percent-encoded as one path segment. Search words go into a Drive query only as an escaped string literal.
 // Trash only: files are changed with trashed=true, and files.delete is never called. Whether a tool may run is decided in hub.ts.
 
-import type { AccessToken, TokenCache } from "./gmail";
+import type { AccessToken, Tokens } from "./gmail";
 import { readCapped } from "./events";
-import { type FileHandlers, type FileItem, type FileSharing, MAX_SHARING_ENTRIES, MAX_SHARING_IDENTITY_LENGTH, checkFileSize, fileContent, uploadBytes } from "./files-tools";
+import { type FileHandlers, type FileItem, type FileSharing, MAX_SHARING_ENTRIES, MAX_SHARING_IDENTITY_LENGTH, checkDestination, checkFileSize, fileContent, uploadBytes } from "./files-tools";
 import { MAX_ATTACHMENT_BYTES, ToolError } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
@@ -19,7 +19,7 @@ const EXPORT_TEXT: Record<string, string> = {
 };
 
 const enc = encodeURIComponent;
-const FILE_FIELDS = "id,name,mimeType,size,createdTime,modifiedTime,parents,webViewLink,shared,ownedByMe,owners(emailAddress,displayName)";
+const FILE_FIELDS = "id,name,mimeType,size,createdTime,modifiedTime,parents,webViewLink,shared,ownedByMe,owners(emailAddress,displayName),trashed,driveId";
 
 interface DriveFile {
   id: string;
@@ -33,6 +33,9 @@ interface DriveFile {
   shared?: boolean;
   ownedByMe?: boolean;
   owners?: { emailAddress?: string; displayName?: string }[];
+  trashed?: boolean;
+  // Set for items in a shared drive, where Drive reports no owner, shared state or permissions.
+  driveId?: string;
   permissions?: { type?: string; role?: string; emailAddress?: string; domain?: string }[];
 }
 type Query = Record<string, string | number | boolean | undefined>;
@@ -43,9 +46,9 @@ type Query = Record<string, string | number | boolean | undefined>;
 const driveUsed = new WeakSet<object>();
 
 // As in GmailClient, only a client's first Drive request may retry a 401, so later calls cannot each add a refresh.
-function authorisation(ctx: ToolCtx): { tokens: TokenCache; retryOn401: boolean } {
+function authorisation(ctx: ToolCtx): { tokens: Tokens; retryOn401: boolean } {
   if (ctx.provider !== "google") throw new ToolError("This tool needs a Google account");
-  const client = ctx.gmail as unknown as { tokens?: TokenCache; retryOn401?: boolean };
+  const client = ctx.gmail as unknown as { tokens?: Tokens; retryOn401?: boolean };
   if (!client.tokens) throw new ToolError("This tool needs a Google account");
   const first = !driveUsed.has(client);
   driveUsed.add(client);
@@ -66,6 +69,8 @@ async function send(ctx: ToolCtx, method: string, path: string, opts: { query?: 
   const { tokens, retryOn401 } = authorisation(ctx);
   const url = new URL(`${ctx.gmail.googleApiBase(API)}${path}`);
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
+  // Without this Drive answers "not found" for anything in a shared drive. files.export has no such parameter.
+  if (!path.endsWith("/export")) url.searchParams.set("supportsAllDrives", "true");
   let rejected: AccessToken | undefined;
   for (let attempt = 0; ; attempt++) {
     const access = await tokens.get(rejected);
@@ -127,15 +132,18 @@ function item(f: DriveFile): FileItem {
     modified: f.modifiedTime ?? "",
     parent_id: f.parents?.[0] ?? null,
     web_link: f.webViewLink ?? "",
-    shared: f.shared === true,
+    shared: f.driveId ? null : f.shared === true,
     owned_by_me: f.ownedByMe === true,
     owner: owner?.emailAddress ?? owner?.displayName ?? "",
+    ...(f.trashed ? { trashed: true as const } : {}),
   };
 }
 
-function sharing(f: DriveFile): { sharing: FileSharing[]; sharing_truncated?: true } {
+function sharing(f: DriveFile): { sharing: FileSharing[]; sharing_truncated?: true; sharing_note?: string } {
   const out: FileSharing[] = [];
-  const permissions = f.permissions ?? [];
+  // Drive leaves the list out, rather than sending an empty one, when the account may not see it.
+  if (!f.permissions) return { sharing: out, sharing_truncated: true, sharing_note: "Google did not give the sharing list for this file, so others may have access. Check it in Drive." };
+  const { permissions } = f;
   let truncated = permissions.length > MAX_SHARING_ENTRIES;
   for (const p of permissions.slice(0, MAX_SHARING_ENTRIES)) {
     if (p.type !== "user" && p.type !== "group" && p.type !== "domain" && p.type !== "anyone") continue;
@@ -147,11 +155,16 @@ function sharing(f: DriveFile): { sharing: FileSharing[]; sharing_truncated?: tr
   return { sharing: out, ...(truncated ? { sharing_truncated: true as const } : {}) };
 }
 
-async function listFiles(ctx: ToolCtx, q: string, max: number, orderBy?: string) {
-  const res = await json<{ files?: DriveFile[]; nextPageToken?: string }>(ctx, "GET", "/drive/v3/files", {
-    query: { q, pageSize: max, orderBy, fields: `nextPageToken,files(${FILE_FIELDS})` },
+async function listFiles(ctx: ToolCtx, q: string, max: number, extra: Query) {
+  const res = await json<{ files?: DriveFile[]; nextPageToken?: string; incompleteSearch?: boolean }>(ctx, "GET", "/drive/v3/files", {
+    query: { q, pageSize: max, ...extra, includeItemsFromAllDrives: true, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})` },
   });
-  return { account: ctx.alias, files: (res.files ?? []).map(item), ...(res.nextPageToken ? { more: true as const } : {}) };
+  return {
+    account: ctx.alias,
+    files: (res.files ?? []).map(item),
+    ...(res.nextPageToken || res.incompleteSearch ? { more: true as const } : {}),
+    ...(res.incompleteSearch ? { note: "Google did not search every shared drive, so some files may be missing. Try again, or search for the file by name." } : {}),
+  };
 }
 
 const fileUrl = (id: string) => `/drive/v3/files/${enc(id)}`;
@@ -171,10 +184,11 @@ function multipart(metadata: unknown, mediaType: string, media: Uint8Array): { b
 }
 
 export const googleDrive: FileHandlers = {
-  search_files: (ctx, a) => listFiles(ctx, `fullText contains ${literal(a.query)} and trashed = false`, a.max_results),
+  // The default corpus holds only the shared drive files the account has already opened, so search and folder lists ask for all.
+  search_files: (ctx, a) => listFiles(ctx, `fullText contains ${literal(a.query)} and trashed = false`, a.max_results, { corpora: "allDrives" }),
 
   async list_folder(ctx, a) {
-    const list = await listFiles(ctx, `${literal(a.folder_id ?? "root")} in parents and trashed = false`, a.max_results, "folder,name");
+    const list = await listFiles(ctx, `${literal(a.folder_id ?? "root")} in parents and trashed = false`, a.max_results, { orderBy: "folder,name", ...(a.folder_id ? { corpora: "allDrives" } : {}) });
     return { ...list, folder_id: a.folder_id ?? null };
   },
 
@@ -194,10 +208,18 @@ export const googleDrive: FileHandlers = {
       const text = EXPORT_TEXT[meta.mimeType];
       if (!text) throw new ToolError("Postie can only read Google Docs, Sheets and Slides.");
       const target = a.as_text ? text : "application/pdf";
-      return fileContent(ctx, file, await bytes(ctx, `${fileUrl(a.file_id)}/export`, { mimeType: target }), a.as_text, target);
+      const content = fileContent(ctx, file, await bytes(ctx, `${fileUrl(a.file_id)}/export`, { mimeType: target }), a.as_text, target);
+      return target === "text/csv" ? { ...content, note: "Only the first sheet is included. Use get_workbook and read_range to read the others." } : content;
     }
     checkFileSize(meta.size === undefined ? null : Number(meta.size));
     return fileContent(ctx, file, await bytes(ctx, fileUrl(a.file_id), { alt: "media" }), a.as_text);
+  },
+
+  async destination(ctx, folderId) {
+    const f = await getFile(ctx, folderId, "mimeType,trashed,shared,ownedByMe,driveId");
+    checkDestination(f.mimeType === FOLDER, f.trashed === true);
+    // Every member of a shared drive can see into it.
+    return !!f.driveId || f.shared === true || f.ownedByMe !== true;
   },
 
   async create_folder(ctx, a) {

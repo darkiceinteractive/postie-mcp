@@ -63,11 +63,21 @@ export interface DriveSpec {
   ownedByMe?: boolean;
   owners?: { emailAddress?: string; displayName?: string }[];
   permissions?: { id: string; type: string; role: string; emailAddress?: string; domain?: string }[];
+  // In a shared drive. Drive then needs supportsAllDrives and reports no owner, shared state or permissions.
+  driveId?: string;
+  // False for a file the account can only view or comment on: Drive then withholds permissions.
+  canShare?: boolean;
+  // Served by a download in place of `content`, for bytes that are not UTF-8.
+  bytes?: Uint8Array<ArrayBuffer>;
 }
 
-const driveJson = (f: DriveSpec, fields: string) => {
-  const { content, trashed, permissions, size, ...rest } = f;
-  return {
+// Drive counts a file as trashed when it or any folder above it is.
+const driveTrashed = (files: DriveSpec[], f: DriveSpec): boolean =>
+  !!f.trashed || (f.parents ?? []).some((p) => files.some((up) => up.id === p && driveTrashed(files, up)));
+
+const driveJson = (files: DriveSpec[], f: DriveSpec, fields: string) => {
+  const { content, trashed, permissions, size, canShare, bytes, ...rest } = f;
+  const json = {
     createdTime: "2026-11-23T09:00:00.000Z",
     modifiedTime: "2026-11-24T09:00:00.000Z",
     webViewLink: `https://drive.example.test/${f.id}`,
@@ -76,8 +86,12 @@ const driveJson = (f: DriveSpec, fields: string) => {
     owners: [{ emailAddress: OWNER, displayName: "Owner" }],
     ...rest,
     ...(f.mimeType === "application/vnd.google-apps.folder" ? {} : { size: size ?? String(new TextEncoder().encode(content ?? "").length) }),
-    ...(fields.includes("permissions") ? { permissions: permissions ?? [] } : {}),
+    ...(fields.includes("trashed") ? { trashed: driveTrashed(files, f) } : {}),
+    ...(fields.includes("permissions") && canShare !== false ? { permissions: permissions ?? [] } : {}),
   };
+  if (!f.driveId) return json;
+  const { ownedByMe, shared, owners, permissions: _permissions, ...inDrive } = json as typeof json & { permissions?: unknown };
+  return inDrive;
 };
 
 // The two parts of a multipart/related upload: the JSON metadata and the media.
@@ -105,6 +119,7 @@ export interface FakeCalendarEvent {
   start: { date?: string; dateTime?: string; timeZone?: string };
   end: { date?: string; dateTime?: string; timeZone?: string };
   attendees?: { email: string; displayName?: string; responseStatus?: string; self?: boolean; organizer?: boolean; comment?: string }[];
+  attendeesOmitted?: boolean;
   organizer?: { email: string; displayName?: string; self?: boolean };
   recurrence?: string[];
   htmlLink?: string;
@@ -240,10 +255,13 @@ export const fake = {
   calendarDown: new Set<string>(),
   // Calendars per calendarList page, so a test can make the list span pages.
   calendarPageSize: 250,
+  // Events Google looks at per page. Its pages can hold fewer matches than maxResults, or none, while more follow.
+  eventScanSize: Infinity,
   eventSeq: 0,
   // Drive files by mailbox address. Tests fill it; the Drive handlers read and change it.
   drive: {} as Record<string, DriveSpec[]>,
   driveSeq: 0,
+  driveIncompleteSearch: false,
   driveDown: new Set<string>(),
   // Drive requests whose path and query contain one of these get a single 401; the entry is then removed.
   driveUnauthorizedOnce: new Set<string>(),
@@ -279,6 +297,8 @@ export const fake = {
   attachmentSize: 1200,
   // Headers of every stored draft.
   draftHeaders: [] as { name: string; value: string }[],
+  // MIME tree of every stored draft below its headers, as format=full returns it.
+  draftBody: {} as Record<string, unknown>,
   revokeFails: false,
   // Number of upcoming refresh requests to answer with a transient 500.
   tokenFailures: 0,
@@ -300,11 +320,13 @@ export const fake = {
     this.driveUnauthorizedOnce.clear();
     this.drive = {};
     this.driveSeq = 0;
+    this.driveIncompleteSearch = false;
     this.unauthorized.clear();
     this.mailboxes = {};
     this.calendars = {};
     this.calendarDown.clear();
     this.calendarPageSize = 250;
+    this.eventScanSize = Infinity;
     this.eventSeq = 0;
     this.codes = {};
     this.calls = [];
@@ -322,6 +344,7 @@ export const fake = {
     this.revoked = [];
     this.attachmentSize = 1200;
     this.draftHeaders = [{ name: "To", value: "bob@example.test" }, { name: "Subject", value: "Re: Hello" }, { name: "In-Reply-To", value: "<orig@example.test>" }, { name: "References", value: "<orig@example.test>" }];
+    this.draftBody = { mimeType: "text/plain", body: { data: enc("draft text"), size: 10 } };
   },
 };
 
@@ -494,12 +517,14 @@ const handlers = [
       const max = Date.parse(url.searchParams.get("timeMax") ?? "");
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
       const maxResults = Number(url.searchParams.get("maxResults") ?? 250);
-      const items = cal.events
+      const offset = Number(url.searchParams.get("pageToken") ?? 0);
+      const scanned = [...cal.events].sort((a, b) => when(a.start) - when(b.start)).slice(offset, offset + fake.eventScanSize);
+      const items = scanned
         .filter((e) => e.status !== "cancelled" && when(e.end) > min && when(e.start) < max)
         .filter((e) => !q || [e.summary, e.description, e.location].some((v) => v?.toLowerCase().includes(q)))
-        .sort((a, b) => when(a.start) - when(b.start))
         .slice(0, maxResults);
-      return HttpResponse.json({ kind: "calendar#events", timeZone: cal.timeZone, items });
+      const next = offset + fake.eventScanSize;
+      return HttpResponse.json({ kind: "calendar#events", timeZone: cal.timeZone, items, ...(next < cal.events.length ? { nextPageToken: String(next) } : {}) });
     }
 
     if (!eventId && request.method === "POST") {
@@ -565,8 +590,16 @@ const handlers = [
     if (fake.driveDown.has(email)) return HttpResponse.json({ error: { message: "backend error" } }, { status: 500 });
     const files = (fake.drive[email] ??= []);
     const notFound = (id: string) => HttpResponse.json({ error: { message: `File not found: ${id}.` } }, { status: 404 });
+    const allDrives = url.searchParams.get("supportsAllDrives") === "true";
+    // Without supportsAllDrives Drive answers as if a shared drive item were not there. files.export alone needs no flag.
+    const hidden = (id: string) => !allDrives && !path.endsWith("/export") && files.some((x) => x.id === id && x.driveId);
+    const addressed = /^files\/([^/]+)/.exec(path)?.[1];
+    if (addressed && hidden(addressed)) return notFound(addressed);
     const create = (spec: Omit<DriveSpec, "id">) => {
-      const f: DriveSpec = { id: `new-${++fake.driveSeq}`, ...spec };
+      const parent = spec.parents?.find(hidden);
+      if (parent) return undefined;
+      const driveId = files.find((x) => spec.parents?.includes(x.id))?.driveId;
+      const f: DriveSpec = { id: `new-${++fake.driveSeq}`, ...spec, ...(driveId ? { driveId } : {}) };
       files.push(f);
       return f;
     };
@@ -577,23 +610,28 @@ const handlers = [
       const unquote = (s: string) => s.replace(/\\(.)/g, "$1");
       const words = new RegExp(`fullText contains ${lit}`).exec(q)?.[1];
       const parent = new RegExp(`${lit} in parents`).exec(q)?.[1];
+      // The default corpus holds only the shared drive files the account has opened, and this one has opened none.
+      const sharedDrives = allDrives && url.searchParams.get("includeItemsFromAllDrives") === "true" && url.searchParams.get("corpora") === "allDrives";
       const hits = files.filter(
         (f) =>
-          !(/trashed = false/.test(q) && f.trashed) &&
+          (sharedDrives || !f.driveId) &&
+          !(/trashed = false/.test(q) && driveTrashed(files, f)) &&
           (parent === undefined || (f.parents ?? ["root"]).includes(unquote(parent))) &&
           (words === undefined || `${f.name}\n${f.content ?? ""}`.toLowerCase().includes(unquote(words).toLowerCase())),
       );
       const max = Number(url.searchParams.get("pageSize") ?? 100);
-      return HttpResponse.json({ files: hits.slice(0, max).map((f) => driveJson(f, fields)), ...(hits.length > max ? { nextPageToken: "next" } : {}) });
+      const incomplete = fake.driveIncompleteSearch && url.searchParams.get("corpora") === "allDrives" && fields.includes("incompleteSearch");
+      return HttpResponse.json({ files: hits.slice(0, max).map((f) => driveJson(files, f, fields)), ...(hits.length > max ? { nextPageToken: "next" } : {}), ...(incomplete ? { incompleteSearch: true } : {}) });
     }
     if (upload) {
       const u = body as ReturnType<typeof parseUpload>;
       const f = create({ name: u.metadata.name, mimeType: u.mediaType, parents: u.metadata.parents ?? ["root"], content: u.media });
-      return HttpResponse.json(driveJson(f, fields));
+      return f ? HttpResponse.json(driveJson(files, f, fields)) : notFound(u.metadata.parents![0]);
     }
     if (path === "files" && request.method === "POST") {
       const b = body as { name: string; mimeType: string; parents?: string[] };
-      return HttpResponse.json(driveJson(create({ name: b.name, mimeType: b.mimeType, parents: b.parents ?? ["root"] }), fields));
+      const f = create({ name: b.name, mimeType: b.mimeType, parents: b.parents ?? ["root"] });
+      return f ? HttpResponse.json(driveJson(files, f, fields)) : notFound(b.parents![0]);
     }
     let m = /^files\/([^/]+)\/export$/.exec(path);
     if (m) {
@@ -627,14 +665,15 @@ const handlers = [
         if (b.trashed !== undefined) f.trashed = b.trashed;
         const remove = new Set((url.searchParams.get("removeParents") ?? "").split(",").filter(Boolean));
         const add = url.searchParams.get("addParents");
+        if (add && hidden(add)) return notFound(add);
         if (add || remove.size) f.parents = [...(f.parents ?? []).filter((p) => !remove.has(p)), ...(add ? [add] : [])];
-        return HttpResponse.json(driveJson(f, fields));
+        return HttpResponse.json(driveJson(files, f, fields));
       }
       if (url.searchParams.get("alt") === "media") {
         if (f.mimeType.startsWith("application/vnd.google-apps.")) return HttpResponse.json({ error: { message: "Only files with binary content can be downloaded." } }, { status: 403 });
-        return new HttpResponse(f.content ?? "", { headers: { "content-type": f.mimeType } });
+        return new HttpResponse(f.bytes ?? f.content ?? "", { headers: { "content-type": f.mimeType } });
       }
-      return HttpResponse.json(driveJson(f, fields));
+      return HttpResponse.json(driveJson(files, f, fields));
     }
     return HttpResponse.json({ error: { message: `unhandled ${path}` } }, { status: 404 });
   }),
@@ -951,14 +990,17 @@ const handlers = [
       }
       return hit ? HttpResponse.json(hit) : HttpResponse.json({ error: { message: "not found" } }, { status: 404 });
     }
-    if (path === "labels") return HttpResponse.json({ labels: [{ id: "Label_7", name: "Clients", type: "user" }, { id: "INBOX", name: "INBOX", type: "system" }] });
+    // Gmail lists its built in labels too, with the id as the name.
+    if (path === "labels") return HttpResponse.json({ labels: [{ id: "Label_7", name: "Clients", type: "user" }, ...["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH", "SENT", "DRAFT"].map((id) => ({ id, name: id, type: "system" }))] });
     if (/^threads\/[^/]+\/(modify|trash|untrash)$/.test(path)) return HttpResponse.json({ id: "t1" });
     if (path === "drafts" && request.method === "POST") return HttpResponse.json({ id: "d1", message: { id: "m-d1", threadId: body?.message?.threadId ?? "t-new" } });
     if (path === "drafts/send") return HttpResponse.json({ id: "sent1", threadId: "t1" });
     if ((m = /^drafts\/([^/]+)$/.exec(path))) {
       if (request.method === "PUT") return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: body?.message?.threadId } });
       if (request.method === "DELETE") return HttpResponse.json({});
-      return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: "t1", payload: { headers: fake.draftHeaders } } });
+      // format=metadata gives the headers only; the parts come with format=full.
+      const tree = url.searchParams.get("format") === "metadata" ? {} : fake.draftBody;
+      return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: "t1", payload: { headers: fake.draftHeaders, ...tree } } });
     }
     if (path === "settings/filters") return HttpResponse.json({ filter: [] });
     return HttpResponse.json({ error: { message: `unhandled ${path}` } }, { status: 404 });

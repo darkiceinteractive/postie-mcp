@@ -69,6 +69,14 @@ describe("MCP endpoint and sign-in", () => {
     }
   });
 
+  it("answers a POST to /authorize that is not a form with an error page", async () => {
+    for (const [type, body] of [["application/json", "{}"], ["multipart/form-data", "not a form"]]) {
+      const res = await send("/authorize", { method: "POST", headers: { "content-type": type }, body });
+      expect(res.status, type).toBe(400);
+      expect(await res.text(), type).toContain("Cannot continue");
+    }
+  });
+
   it("allows discovery before linking but never reports an empty all-account search as success", async () => {
     const token = await bearer();
     const mail = await rpc(token, "tools/list", {}, "/mcp/mail");

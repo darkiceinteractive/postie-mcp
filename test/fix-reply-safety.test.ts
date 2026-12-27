@@ -41,7 +41,11 @@ describe("the address a reply goes to", () => {
     expect(bareAddress(header)).toBe(address);
   });
 
-  it.each(['"<evil@bad.test>"', '"unterminated <evil@bad.test>', "(<evil@bad.test>)"])("finds no address in %j", (header) => {
+  it.each(['"unterminated <real@good.test>', "Real :( <real@good.test>", '5" Real <real@good.test>'])("bareAddress reads %j, where a quote or bracket is part of the name", (header) => {
+    expect(bareAddress(header)).toBe("real@good.test");
+  });
+
+  it.each(['"<evil@bad.test>"', "(<evil@bad.test>)"])("finds no address in %j", (header) => {
     expect(bareAddress(header)).toBe("");
   });
 

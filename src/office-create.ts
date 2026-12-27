@@ -1,4 +1,4 @@
-import { providerFetch, validTransferUrl } from "./provider-fetch";
+import { validTransferUrl } from "./provider-fetch";
 import type { ToolCtx } from "./tools";
 import { ToolError } from "./tool-common";
 import { Budget, json } from "./docs-transport";
@@ -45,8 +45,8 @@ export async function uploadOfficeFile(ctx: ToolCtx, path: string, data: Uint8Ar
   const uncertain = revision ? "Microsoft did not confirm the edit. Read the file before retrying." : "Microsoft did not confirm creation. Check the destination before retrying.";
   let response: Response;
   try {
-    response = await providerFetch({ DEMO_MODE: ctx.graph.demoMode ? "1" : undefined }, url, {
-      method: "PUT", headers: { "content-length": String(data.length), "content-range": `bytes 0-${data.length - 1}/${data.length}` }, body: data, redirect: "manual",
+    response = await ctx.graph.transfer(url, {
+      method: "PUT", headers: { "content-length": String(data.length), "content-range": `bytes 0-${data.length - 1}/${data.length}` }, body: data,
     });
   } catch { throw new ToolError(uncertain); }
   if (revision && [409, 412].includes(response.status)) { await response.body?.cancel(); throw new ToolError("File revision changed. Read it again."); }

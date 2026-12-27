@@ -540,14 +540,15 @@ describe("review follow-ups", () => {
     expect(graphCalls().filter((c) => c.path === "messages/om1/attachments/big").map((c) => c.query.$select)).toEqual(["id,size"]);
   });
 
-  it("replies to the last message from someone else, not to the owner's own sent message", async () => {
+  it("answers the recipients of the owner's own latest message, not the owner", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = [
       ...conversation("pat@contoso.test"),
       msMessage({ id: "om4", conv: "conv1", from: "Pat <pat@contoso.test>", to: "bob@example.test", subject: "RE: Quarterly numbers", body: "My answer", folder: "sentitems", date: "2026-11-22T09:00:00Z" }),
     ];
-    expect((await call("reply_draft", { account: "pat", thread_id: "conv1", body: "Following up" })).ok).toBe(true);
-    expect(graphCalls().some((c) => c.path === "messages/om2/createReply")).toBe(true);
+    const r = await call("reply_draft", { account: "pat", thread_id: "conv1", body: "Following up" });
+    expect(r.json.to).toEqual(["bob@example.test"]);
+    expect(graphCalls().some((c) => c.path === "messages/om4/createReply")).toBe(true);
   });
 
   it("says a reply to a note to self goes to the owner, rather than to nobody", async () => {

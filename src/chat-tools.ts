@@ -119,7 +119,7 @@ async function microsoft(ctx: ToolCtx, a: Args, op: Op) {
   };
   if (op === "spaces") {
     if (a.kind !== "channel") {
-      const r = await request("GET", "/me/chats", { query: { $top: a.max_results } });
+      const r = await request("GET", "/me/chats", { query: { $top: Math.min(a.max_results!, 50) } });
       return { account: ctx.alias, ...limited((r.value ?? []).slice(0, a.max_results).map((s: any) => compact({ account: ctx.alias, space_id: msId("chat", s.id), kind: "chat", title: label(ctx.alias, s.topic), threaded: false, web_link: s.webUrl })), !!r["@odata.nextLink"] || (r.value ?? []).length > a.max_results!) };
     }
     const teams = await request("GET", "/me/joinedTeams");

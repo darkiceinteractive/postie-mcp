@@ -59,6 +59,7 @@ beforeAll(() => {
       if (failure) return HttpResponse.json({ error: { message: "secret provider detail" } }, { status: failure });
       if (path.includes("missing")) return new HttpResponse(null, { status: 404 });
       if (request.method === "POST") return HttpResponse.json(invalidConfirmation ? {} : msMessage);
+      if (path === "/me/chats" && Number(new URL(request.url).searchParams.get("$top")) > 50) return HttpResponse.json({ error: { message: "Limit of '50' for Top query has been exceeded." } }, { status: 400 });
       if (path === "/me/chats") return HttpResponse.json({ value: [{ id: "c", topic: "Chat" }], ...(next ? { "@odata.nextLink": "more" } : {}) });
       if (path === "/me/joinedTeams") return HttpResponse.json({ value: Array.from({ length: manyTeams ? 12 : 1 }, (_, i) => ({ id: `t${i}` })) });
       if (/^\/teams\/t\d+\/channels$/.test(path)) return HttpResponse.json({ value: [{ id: "c", displayName: "Channel" }] });
@@ -129,6 +130,12 @@ describe("chat", () => {
     expect(calls).toHaveLength(0);
     await microsoft([MS_CHAT_SCOPES.channels, MS_CHAT_SCOPES.channelSend, MS_CHAT_SCOPES.messages]);
     expect(await stub().listEnabledTools()).toContain("reply_chat_message");
+  });
+
+  it("asks Teams for at most 50 chats, the most Graph accepts", async () => {
+    const a = await microsoft();
+    const r = await call("list_chat_spaces", { account: a.alias, max_results: 100 });
+    expect(r.ok, r.text).toBe(true);
   });
 
   it("keeps direct chats available without the channel grants", async () => {

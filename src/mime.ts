@@ -97,7 +97,7 @@ function encodedWords(text: string): string {
 }
 
 // RFC 5322 specials are refused, as unquoted they start a group, a comment or another address. The local part is a dot-atom.
-const isAddrSpec = (s: string) => s.length <= 254 && isAscii(s) && /^[^@\s,:;<>()"\\[\].]+(?:\.[^@\s,:;<>()"\\[\].]+)*@[^@\s,:;<>()"\\[\]]+$/.test(s);
+export const isAddrSpec = (s: string) => s.length <= 254 && isAscii(s) && /^[^@\s,:;<>()"\\[\].]+(?:\.[^@\s,:;<>()"\\[\].]+)*@[^@\s,:;<>()"\\[\]]+$/.test(s);
 
 // An RFC 2047 encoded word goes out unquoted, so no part of it may hold a character that means something to an address parser.
 const B_TEXT = "[Bb]\\?(?=[^?])(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?";

@@ -4,8 +4,11 @@
 // archive is the Archive folder, and filters are inbox rules. Whether a tool may run is decided in hub.ts.
 // Ids are Graph immutable ids, so they stay valid when a message moves folder (see graph.ts).
 import { fromB64, toB64 } from "./crypto";
-import type { Folders, GraphClient } from "./graph";
-import { MAX_ATTACHMENT_BYTES, ToolError, untrusted } from "./tool-common";
+import { GmailError, ReauthRequired } from "./gmail";
+import { GoogleAuthError } from "./google";
+import { type Folders, type GraphClient, GraphError } from "./graph";
+import { MicrosoftAuthError } from "./microsoft";
+import { MAX_ATTACHMENT_BYTES, ToolError, refuseState, replyTarget, untrusted } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
 type Address = { emailAddress?: { name?: string; address?: string } };
@@ -18,6 +21,7 @@ type GMsg = {
   toRecipients?: Address[];
   ccRecipients?: Address[];
   bccRecipients?: Address[];
+  replyTo?: Address[];
   receivedDateTime?: string;
   internetMessageId?: string;
   body?: { contentType?: string; content?: string };
@@ -53,6 +57,8 @@ const fmtList = (list: Address[] | undefined) => (list ?? []).map(fmtAddress).fi
 // Same rules as src/mime.ts: no control characters, one plain address, optional display name.
 export function recipient(raw: string): Address {
   if (/[\x00-\x1f\x7f]/.test(raw)) throw new ToolError("address contains a control character");
+  // The pattern below takes time that grows with the square of the length.
+  if (raw.length > 998) throw new ToolError("address is too long (limit 998 characters)");
   const value = raw.trim();
   const m = /^(.*?)\s*<([^<>]+)>$/.exec(value);
   const address = (m ? m[2] : value).trim();
@@ -86,20 +92,39 @@ function labelsOf(m: GMsg, folders: Folders): string[] {
 
 // ---- search
 
-/** A parsed Gmail query. `kql` goes to Outlook search; the other fields are filters that search() applies itself. */
+/** One condition for the provider's own search. Without a field it is a word or a phrase to find anywhere. */
+export interface Term {
+  field?: string;
+  /** Without quotes. `raw` is as it was written. */
+  text: string;
+  raw: string;
+  quoted: boolean;
+  not?: boolean;
+}
+/** Conditions that must all match, or of which any may. */
+export type Terms = Term | { all: Terms[]; not?: boolean } | { any: Terms[]; not?: boolean };
+
+/** A parsed Gmail query. `terms` go to the provider's search, and all of them must match; the other fields are filters that search() applies itself. */
 interface Parsed {
-  kql: string[];
+  terms: Terms[];
   unread?: boolean;
   starred?: boolean;
   folder?: keyof Folders;
   anywhere?: boolean;
   after?: number;
   before?: number;
-  label?: string;
+  labels?: string[];
 }
 
 // Gmail `in:` values and the Graph folder each one means.
-const IN_FOLDER: Record<string, keyof Folders> = { inbox: "inbox", spam: "junkemail", trash: "deleteditems", sent: "sentitems", drafts: "drafts", archive: "archive" };
+const IN_FOLDER: Record<string, keyof Folders> = { inbox: "inbox", spam: "junkemail", trash: "deleteditems", sent: "sentitems", draft: "drafts", drafts: "drafts", archive: "archive" };
+// The names labelsOf() gives to folders and states, which are no categories.
+const SYSTEM_LABEL: Record<string, [op: string, value: string]> = {
+  inbox: ["in", "inbox"], sent: ["in", "sent"], draft: ["in", "drafts"], spam: ["in", "spam"], trash: ["in", "trash"], unread: ["is", "unread"], starred: ["is", "starred"],
+};
+/** Gmail finds a label whatever its letter case, and takes a space, "-" and "_" for the same. */
+export const labelKey = (name: string) => name.toLowerCase().replace(/[\s_]/g, "-");
+export const noLabel = (name: string) => new ToolError(`This account has no label "${name}". list_labels shows the names.`);
 const DAY = 86_400_000;
 
 /** Gmail's newer_than and older_than values to a time. Months count as 30 days and years as 365. More than 36,500 days is refused. */
@@ -119,28 +144,189 @@ function absolute(v: string): number | undefined {
   return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]) ? t : undefined;
 }
 
-// Gmail operators that Outlook search does not know become filters; the rest is passed to Outlook search as is.
-export function parseQuery(q: string): Parsed {
-  const out: Parsed = { kql: [] };
-  for (const token of q.match(/\S+:"[^"]*"|"[^"]*"|\S+/g) ?? []) {
-    const i = token.indexOf(":");
-    const op = i > 0 ? token.slice(0, i).toLowerCase() : "";
-    const val = i > 0 ? token.slice(i + 1).replace(/^"|"$/g, "") : "";
-    if (op === "is" && val.toLowerCase() === "unread") out.unread = true;
-    else if (op === "is" && val.toLowerCase() === "read") out.unread = false;
-    else if (op === "is" && val.toLowerCase() === "starred") out.starred = true;
-    else if (op === "in" && val.toLowerCase() === "anywhere") out.anywhere = true;
-    else if (op === "in" && IN_FOLDER[val.toLowerCase()]) out.folder = IN_FOLDER[val.toLowerCase()];
-    else if (op === "newer_than" && relative(val) !== undefined) out.after = relative(val);
-    else if (op === "older_than" && relative(val) !== undefined) out.before = relative(val);
-    else if ((op === "after" || op === "since") && absolute(val) !== undefined) out.after = absolute(val);
-    else if (op === "before" && absolute(val) !== undefined) out.before = absolute(val);
-    else if (["newer_than", "older_than", "after", "since", "before"].includes(op)) throw new ToolError(`Not a date this search understands: ${token}`);
-    else if (op === "label" && val) out.label = val;
-    else if (op === "has" && val.toLowerCase() === "attachment") out.kql.push("hasAttachments:true");
-    else out.kql.push(token);
-  }
+// These become filters or say where to look, so they cannot be part of an OR or stand in brackets.
+const FILTER = /^(is|in|label|category|newer_than|older_than|newer|older|since|after|before)$/;
+// The last six are Outlook's own.
+const FIELD = /^(from|to|cc|bcc|subject|body|attachment|participants|recipients|importance|kind)$/;
+const OPERATOR = /^-?(from|to|cc|bcc|subject|body|attachment|participants|recipients|importance|kind|is|in|has|label|category|filename|larger|smaller|size|list|deliveredto|rfc822msgid|newer_than|older_than|newer|older|since|after|before):/i;
+const NO_OR = "OR cannot be used with is:, in:, label: or a date on Microsoft or Zoho accounts, and needs words on both sides. Search for each part on its own.";
+// A word of only these, as the "-" in "Review - Q3", is not searched for.
+const SIGNS = /^[\p{P}\p{Sm}\p{Sk}\p{Sc}\s]*$/u;
+
+/**
+ * Reads a Gmail query. Operators that a provider's search does not know become filters; the rest is left as terms for that search.
+ * What cannot be asked the same way is refused: a wider or different search would read as the answer. `me` is the account's address.
+ */
+export function parseQuery(q: string, me = "me"): Parsed {
+  const out: Parsed = { terms: [] };
+  let at = 0;
+  let skipped = false;
+  const only = <K extends "unread" | "folder">(key: K, value: Parsed[K], token: string) => {
+    if (out[key] !== undefined && out[key] !== value) throw new ToolError(`${token} does not go with another condition in this search. Search for each on its own.`);
+    out[key] = value;
+  };
+  const unavailable = (token: string) => new ToolError(`${token} is not available for Microsoft or Zoho accounts. Leave it out and search again.`);
+  const space = () => {
+    while (/\s/.test(q[at] ?? "")) at++;
+  };
+  // The text up to the next space or bracket. Quotes hold it together, and so does a pair of brackets inside a word, as in "call(back)".
+  const word = () => {
+    let text = "";
+    const open: [at: number, length: number][] = [];
+    for (; at < q.length && !/\s/.test(q[at]); at++) {
+      const close = q[at] === '"' ? q.indexOf('"', at + 1) : -1;
+      if (close > 0) {
+        // A quoted phrase is a word of its own, also when it touches the next one, as in "tax bill"-draft.
+        if (text && !/:$|^-$|:-$|\{$/.test(text)) break;
+        text += q.slice(at, close + 1);
+        at = close + 1;
+        break;
+      }
+      if (/^(OR|AND)$/.test(text) && /^-?["(]/.test(q.slice(at, at + 2))) break;
+      if (text === "|") break;
+      if (q[at] === '"') continue;
+      if (q[at] === ")" && !open.pop()) break;
+      if (q[at] === "(") open.push([at, text.length]);
+      text += q[at];
+    }
+    if (!open.length) return text;
+    at = open[0][0];
+    return text.slice(0, open[0][1]);
+  };
+
+  /** Applies one filter. False when the operator is none, or does not take this value. */
+  const filter = (op: string, val: string, token: string): boolean => {
+    const v = val.toLowerCase();
+    const time = op.endsWith("_than") ? relative(val) : absolute(val);
+    if (op === "label" && Object.hasOwn(SYSTEM_LABEL, v)) return filter(...SYSTEM_LABEL[v], token);
+    if (/^-?is$/.test(op) && (v === "unread" || v === "read")) only("unread", (v === "unread") !== op.startsWith("-"), token);
+    else if (op === "is" && v === "starred") out.starred = true;
+    else if (op === "in" && v === "anywhere") out.anywhere = true;
+    else if (op === "in" && Object.hasOwn(IN_FOLDER, v)) only("folder", IN_FOLDER[v], token);
+    else if (/^(newer_than|older_than|after|since|before|newer|older)$/.test(op)) {
+      if (time === undefined) throw new ToolError(`Not a date this search understands: ${token}. Write dates as 2026/07/01 and ages as 7d, 2m or 1y.`);
+      if (/^(newer|after|since)/.test(op)) out.after = Math.max(time, out.after ?? time);
+      else out.before = Math.min(time, out.before ?? time);
+    } else if (op === "label") (out.labels ??= []).push(val);
+    // These Gmail tabs do not exist here, so no mail is in one.
+    else return op === "-category" && /^(social|promotions|updates|forums|reservations|purchases)$/.test(v);
+    return true;
+  };
+
+  // The conditions up to the end, or up to the bracket that closes this group. `field` is the condition in front of the bracket.
+  const group = (inside: boolean, field?: string): Terms[] => {
+    const all: Terms[] = [];
+    let or = false;
+    // Whether the thing before is one that OR can join.
+    let left = false;
+    const add = (term: Terms) => {
+      const last = all.at(-1);
+      // OR binds more tightly than a space, so it takes only the condition on each side.
+      if (!or) all.push(term);
+      else if (last && "any" in last && !last.not) last.any.push(term);
+      else all[all.length - 1] = { any: [last!, term] };
+      or = false;
+      left = true;
+    };
+    for (space(); at < q.length; space()) {
+      if (q[at] === ")") {
+        at++;
+        if (inside) break;
+        skipped = true;
+        continue;
+      }
+      const from = at;
+      const bracket = /(-?)\(|(-?)([a-z0-9_]+):\s*\(/iy;
+      bracket.lastIndex = at;
+      const opened = bracket.exec(q);
+      const name = opened?.[3]?.toLowerCase();
+      if (opened && (!name || OPERATOR.test(`${name}:`))) {
+        const not = !!(opened[1] || opened[2]);
+        if (name && FILTER.test(name)) throw new ToolError(`${opened[0]} cannot be used with brackets on Microsoft or Zoho accounts. Write it outside them, once for each value.`);
+        if (name && !FIELD.test(name)) throw unavailable(opened[0]);
+        at = bracket.lastIndex;
+        const terms = group(true, name ?? field);
+        if (!terms.length && name) throw new ToolError(`${opened[0]} needs a value after the colon.`);
+        skipped ||= !terms.length;
+        if (terms.length === 1) add({ ...terms[0], not: not !== !!terms[0].not });
+        else if (terms.length) add({ all: terms, not });
+        continue;
+      }
+      let token = word();
+      if (token === "AROUND") throw new ToolError("AROUND is not available for Microsoft or Zoho accounts. Leave it out and search again.");
+      if (/^-?\{|\}$/.test(token.replace(/"[^"]*"/g, ""))) throw new ToolError("Curly brackets are not available for Microsoft or Zoho accounts. Write (a OR b) instead of {a b}.");
+      if (token === "OR" || token === "|") {
+        if (!left || or) throw new ToolError(NO_OR);
+        or = true;
+        continue;
+      }
+      if (token === "AND") {
+        if (or) throw new ToolError(NO_OR);
+        skipped = true;
+        continue;
+      }
+      // An operator and a value after a space belong together, as in "from: alice".
+      if (OPERATOR.test(token) && token.indexOf(":") === token.length - 1) {
+        space();
+        const next = at;
+        const value = word();
+        if (OPERATOR.test(value) || /^(OR|AND|\|)$/.test(value)) at = next;
+        else token += value;
+      }
+      const not = /^-./.test(token);
+      const m = OPERATOR.test(token) ? /^-?([^:]+):(.*)$/s.exec(token) : null;
+      const op = m?.[1].toLowerCase();
+      const raw = m ? m[2] : not ? token.slice(1) : token;
+      const val = raw.replace(/"/g, "").replace(/^[\s:]+|[\s:]+$/g, "");
+      if (op && !val) throw new ToolError(`${token} needs a value after the colon.`);
+      const key = `${not ? "-" : ""}${op}`;
+      if (op && FILTER.test(op)) {
+        if (inside) throw new ToolError(`${token} cannot be used with brackets on Microsoft or Zoho accounts. Write it outside them, once for each value.`);
+        if (or) throw new ToolError(NO_OR);
+        left = false;
+        if (!filter(key, val, token)) throw unavailable(token);
+      } else if (op && !FIELD.test(op)) {
+        if (key !== "has" || val.toLowerCase() !== "attachment") throw unavailable(token);
+        add({ field: "has", text: "attachment", raw, quoted: false });
+      } else if (SIGNS.test(val)) {
+        if (op) throw new ToolError(`${token} needs a value after the colon.`);
+        skipped = true;
+      } else {
+        const on = op ?? field;
+        const own = on && /^(from|to|cc|bcc|participants|recipients)$/.test(on) && val.toLowerCase() === "me";
+        add({ field: on, text: own ? me : val, raw, quoted: !own && raw.includes('"'), not });
+      }
+      // Nothing above may leave the reader where it was.
+      if (at === from) at++;
+    }
+    if (or) throw new ToolError(NO_OR);
+    return all;
+  };
+  out.terms = group(false);
+  if (skipped && !out.terms.length && Object.keys(out).length === 1) throw new ToolError(`There is no word to search for in: ${q.trim()}`);
   return out;
+}
+
+// Outlook's own conditions, which Gmail does not have. They are passed on as they are.
+const OUTLOOK_FIELD = /^(hasattachments|received|sent)[:<>=]+[^:<>=]/i;
+
+/** Writes the terms in Outlook's search language. Each AND is written out, because Outlook reads two conditions on one field with only a space between them as OR. */
+function kql(term: Terms, nested = false): string {
+  // Outlook finds nothing for a "-" before brackets, so it goes on each word inside instead.
+  if (term.not && !("text" in term)) {
+    const turned = ("any" in term ? term.any : term.all).map((t) => ({ ...t, not: !t.not }));
+    return kql("any" in term ? { all: turned } : { any: turned }, nested);
+  }
+  const not = term.not ? "-" : "";
+  if ("text" in term) {
+    if (term.field === "has") return `${not}hasAttachments:true`;
+    if (!term.field && OUTLOOK_FIELD.test(term.raw)) return not + term.raw;
+    // These signs and words mean something to Outlook, and quotes make them text.
+    const quote = term.quoted || /[:()<>=]|^[-+]|^(NOT|NEAR|ONEAR)$/.test(term.text);
+    return `${not}${term.field ? `${term.field}:` : ""}${quote ? `"${term.text}"` : term.text}`;
+  }
+  const text = "any" in term ? term.any.map((t) => kql(t, true)).join(" OR ") : term.all.map((t) => kql(t, true)).join(" AND ");
+  return nested ? `(${text})` : text;
 }
 
 // Formats a time as UTC without milliseconds, for a Graph filter.
@@ -151,26 +337,41 @@ const when = (m: GMsg) => {
   return Number.isFinite(t) ? t : 0;
 };
 
+// Filters are checked here, so older matches sit on later pages. This many are followed at most.
+const FILTER_PAGES = 10;
+
 export function extraSearchFolders(query: string, includeSpamTrash: boolean) {
   const parsed = parseQuery(query);
-  return parsed.kql.length > 0 && !parsed.folder && (includeSpamTrash || !!parsed.anywhere);
+  return parsed.terms.length > 0 && !parsed.folder && (includeSpamTrash || !!parsed.anywhere);
 }
 
 export async function search(ctx: ToolCtx, a: { query: string; max_results: number; include_spam_trash: boolean; detail?: "full" | "compact" }) {
   const g = graph(ctx);
-  const p = parseQuery(a.query);
+  const p = parseQuery(a.query, ctx.email);
   const path = p.folder ? `mailFolders/${p.folder}/messages` : "messages";
   const extraFolders = extraSearchFolders(a.query, a.include_spam_trash);
   const retryOnThrottle = (ctx.callBudget ?? Infinity) >= (extraFolders ? 8 : 4);
   if ((ctx.callBudget ?? Infinity) < (extraFolders ? 4 : 2)) throw new ToolError("This Outlook search exceeds its request budget. Search a single account or a specific folder.");
-  // Outlook search cannot be combined with a filter, so filters the server cannot apply run on the page fetched here.
-  const clientFiltered = p.kql.length ? p.unread !== undefined || p.after !== undefined || p.before !== undefined : false;
+  // Outlook search cannot be combined with a filter, so with search words these are checked here, on the pages that were fetched.
+  const filtered = !!(p.starred || p.labels || (p.terms.length && (p.unread !== undefined || p.after !== undefined || p.before !== undefined)));
   // Fetch extra when the results are filtered here, or grouped into conversations, so the page is likely to hold enough threads.
-  const top = clientFiltered || p.starred || p.label ? 50 : Math.min(50, a.max_results * 2);
+  const top = filtered ? 50 : Math.min(50, a.max_results * 2);
   let res: List<GMsg>;
-  if (p.kql.length) {
+  // Next page links still to follow.
+  const queue: string[] = [];
+  // Requests left for more pages. One is kept back to check a label that nothing was found for.
+  let spare = (ctx.callBudget ?? Infinity) - (extraFolders ? 4 : 2) - (p.labels ? 1 : 0);
+  if (p.terms.length) {
+    // Outlook counts days in the mailbox's own time zone, so the range is a day wider on each side. The exact times are checked below.
+    const day = (sign: string, t: number) => {
+      // Outside these years there is no mail to leave out, and the date would not have four digits.
+      if (!(t > 0 && t < Date.UTC(9999, 0))) return [];
+      const text = `received${sign}${iso(t).slice(0, 10)}`;
+      return [{ text, raw: text, quoted: false }];
+    };
+    const all = [...p.terms, ...day(">=", (p.after ?? 0) - DAY), ...day("<", (p.before ?? Infinity) + 2 * DAY - 1)];
     // The text is sent as one quoted $search string, so backslash and quote are escaped.
-    const text = p.kql.join(" ").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const text = kql(all.length > 1 ? { all } : all[0]).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
     const query = { $search: `"${text}"`, $top: top, $select: LIST_FIELDS };
     res = await g.request<List<GMsg>>("GET", path, { query, retryOnThrottle });
     // A mailbox-wide search skips Deleted Items, so those folders are searched on their own when asked for.
@@ -178,8 +379,8 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
       const extra = await Promise.all(["junkemail", "deleteditems"].map((f) => g.request<List<GMsg>>("GET", `mailFolders/${f}/messages`, { query, retryOnThrottle })));
       const seen = new Set((res.value ?? []).map((m) => m.id));
       const more = extra.flatMap((r) => r.value ?? []).filter((m) => !seen.has(m.id) && seen.add(m.id));
-      const next = res["@odata.nextLink"] ?? extra.find((page) => page["@odata.nextLink"])?.["@odata.nextLink"];
-      res = { value: [...(res.value ?? []), ...more], ...(next ? { "@odata.nextLink": next } : {}) };
+      queue.push(...extra.flatMap((page) => page["@odata.nextLink"] ?? []));
+      res = { value: [...(res.value ?? []), ...more], ...(res["@odata.nextLink"] ? { "@odata.nextLink": res["@odata.nextLink"] } : {}) };
     }
   } else {
     // Outlook requires a property used in $orderby to come first in $filter.
@@ -191,18 +392,42 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
   const folders = await g.folders({ retryOnThrottle });
   // Junk and Deleted Items are left out unless asked for, as Gmail leaves out Spam and Trash.
   const hidden = a.include_spam_trash || p.anywhere || p.folder ? new Set<string>() : new Set([folders.junkemail, folders.deleteditems].filter(Boolean));
-  const hits = (res.value ?? []).filter((m) => {
+  const keep = (m: GMsg) => {
     if (m.parentFolderId && hidden.has(m.parentFolderId)) return false;
     if (p.unread !== undefined && m.isRead === p.unread) return false;
     if (p.starred && m.flag?.flagStatus !== "flagged") return false;
     const at = m.receivedDateTime ? Date.parse(m.receivedDateTime) : NaN;
     if (p.after !== undefined && !(at >= p.after)) return false;
     if (p.before !== undefined && !(at < p.before)) return false;
-    if (p.label && !(m.categories ?? []).some((c) => c.toLowerCase() === p.label!.toLowerCase())) return false;
+    if (p.labels && !p.labels.every((l) => (m.categories ?? []).some((c) => labelKey(c) === labelKey(l)))) return false;
     return true;
-  })
-    // Graph refuses $orderby with $search, and the folder searches are appended one after another.
-    .sort((x, y) => when(y) - when(x));
+  };
+  const hits = (res.value ?? []).filter(keep);
+  if (res["@odata.nextLink"]) queue.unshift(res["@odata.nextLink"]);
+  if (filtered) {
+    const found = () => new Set(hits.map((m) => m.conversationId || m.id)).size;
+    for (let pages = 0; pages < FILTER_PAGES && spare > 0 && queue.length && found() < a.max_results; pages++, spare--) {
+      // Only the path and query of the link are used, never its host, so a link cannot send the token elsewhere.
+      const next = new URL(queue.shift()!);
+      if (!next.pathname.startsWith("/v1.0/")) throw new ToolError("Microsoft Graph sent an unexpected next page link");
+      const page = await g.request<List<GMsg>>("GET", next.pathname.slice("/v1.0".length), { query: Object.fromEntries(next.searchParams), retryOnThrottle });
+      const seen = new Set(hits.map((m) => m.id));
+      hits.push(...(page.value ?? []).filter((m) => keep(m) && !seen.has(m.id)));
+      if (page["@odata.nextLink"]) queue.push(page["@odata.nextLink"]);
+    }
+  }
+  let unchecked: string | undefined;
+  if (p.labels && !hits.length) {
+    const known = spare < 0 ? undefined : await categories(g, { retryOnThrottle }).catch((e) => {
+      if (!(e instanceof GraphError)) throw e;
+      return undefined;
+    });
+    const missing = known && p.labels.find((l) => !known.some((c) => labelKey(c) === labelKey(l)));
+    if (missing !== undefined) throw noLabel(missing);
+    if (!known) unchecked = "The list of labels could not be read, so check that the label exists.";
+  }
+  // Graph refuses $orderby with $search, and the folder searches are appended one after another.
+  hits.sort((x, y) => when(y) - when(x));
   // Messages become Gmail style threads by grouping on conversation id, newest first.
   const byConversation = new Map<string, GMsg[]>();
   for (const m of hits) {
@@ -210,19 +435,26 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
     byConversation.set(key, [...(byConversation.get(key) ?? []), m]);
   }
   const threads = [...byConversation].slice(0, a.max_results).map(([id, msgs]) => {
-    const newest = msgs[0];
+    // An unsent draft is not the latest message, unless the thread holds nothing else.
+    const newest = msgs.find((m) => !m.isDraft) ?? msgs[0];
     return {
       thread_id: id,
       subject: newest.subject ?? "",
       from: fmtAddress(newest.from),
       date: newest.receivedDateTime ?? "",
       messages: msgs.length,
+      ...(msgs.some((m) => m.isDraft) ? { has_draft: true } : {}),
       ...(a.detail === "compact" ? {} : { labels: labelsOf(newest, folders) }),
       snippet: a.detail === "compact" ? (newest.bodyPreview ?? "").slice(0, 100) : (newest.bodyPreview ?? ""),
     };
   });
-  const more = byConversation.size > a.max_results || !!res["@odata.nextLink"];
-  return { account: ctx.alias, threads, ...(more ? { more: true } : {}) };
+  const more = byConversation.size > a.max_results || queue.length > 0;
+  const stopped = (filtered || !hits.length) && queue.length > 0 && byConversation.size < a.max_results;
+  const older = stopped ? `Older messages were not checked for this. ${p.terms.length ? "Use narrower search words or dates" : "Add before:YYYY/MM/DD"} to reach them.` : undefined;
+  const unknown = p.folder ? [] : [folders.junkemail ? "" : "Junk", folders.deleteditems ? "" : "Deleted Items"].filter(Boolean);
+  const unmarked = unknown.length ? `Outlook did not say which folder is ${unknown.join(" or ")}, so mail from there may be listed here without a label.` : undefined;
+  const note = [older, unchecked, unmarked].filter(Boolean).join(" ");
+  return { account: ctx.alias, threads, ...(more ? { more: true } : {}), ...(note ? { note } : {}) };
 }
 
 // ---- reading
@@ -307,8 +539,8 @@ export async function getAttachment(ctx: ToolCtx, a: { message_id: string; attac
 const SYSTEM = ["INBOX", "UNREAD", "STARRED"];
 
 /** The names of the account's master categories, which stand in for the label list. */
-async function categories(g: GraphClient): Promise<string[]> {
-  const res = await g.request<List<{ displayName: string }>>("GET", "outlook/masterCategories");
+async function categories(g: GraphClient, opts: { retryOnThrottle?: boolean } = {}): Promise<string[]> {
+  const res = await g.request<List<{ displayName: string }>>("GET", "outlook/masterCategories", opts);
   return (res.value ?? []).map((c) => c.displayName);
 }
 
@@ -381,12 +613,20 @@ export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: st
   const g = graph(ctx);
   const has = (list: string[], n: string) => list.some((x) => x.toUpperCase() === n);
   // These are folders or states in Outlook, not categories, so they cannot be set here.
-  for (const n of [...a.add, ...a.remove]) {
-    if (["SPAM", "TRASH", "SENT", "DRAFT"].includes(n.toUpperCase())) throw new ToolError(`${n} cannot be set as a label on a Microsoft account; use trash or untrash.`);
-  }
+  for (const n of [...a.add, ...a.remove]) refuseState(n, n, "Microsoft", "Outlook");
   const add = await knownCategories(g, a.add);
   const remove = await knownCategories(g, a.remove);
-  const msgs = await conversation(g, a.thread_id, "id,isRead,flag,categories,isDraft,receivedDateTime");
+  const msgs = await conversation(g, a.thread_id, "id,isRead,flag,categories,isDraft,receivedDateTime,parentFolderId");
+  // Deleted Items and Junk are not moved to the Inbox here. Checked first, so a refusal leaves nothing half done.
+  let stuck: GMsg[] = [];
+  const where = "in Deleted Items or Junk";
+  const how = "Use untrash for Deleted Items; move Junk in Outlook.";
+  if (has(a.add, "INBOX")) {
+    const folders = await g.folders();
+    stuck = msgs.filter((m) => !!m.parentFolderId && [folders.deleteditems, folders.junkemail].includes(m.parentFolderId));
+    if (stuck.length && !msgs.some((m) => m.parentFolderId === folders.inbox || m.parentFolderId === folders.archive))
+      throw new ToolError(`This thread is ${where}, so modify_labels cannot move it to the Inbox. ${how}`);
+  }
   const lower = (s: string) => s.toLowerCase();
   await patchAll(g, msgs, (m) => {
     const body: Record<string, unknown> = {};
@@ -405,7 +645,8 @@ export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: st
   if (has(a.remove, "INBOX")) await moveAll(g, await conversation(g, a.thread_id, "id", "inbox"), "archive");
   if (has(a.add, "INBOX")) await moveAll(g, await conversation(g, a.thread_id, "id", "archive"), "inbox");
   const sys = (list: string[]) => list.filter((n) => SYSTEM.includes(n.toUpperCase())).map((n) => n.toUpperCase());
-  return done(ctx, a.thread_id, [...sys(a.add), ...add], [...sys(a.remove), ...remove]);
+  const result = done(ctx, a.thread_id, [...sys(a.add), ...add], [...sys(a.remove), ...remove]);
+  return stuck.length ? { ...result, note: `Messages ${where} were not moved. ${how}` } : result;
 }
 
 export async function createLabel(ctx: ToolCtx, a: { name: string }) {
@@ -474,36 +715,72 @@ export async function createDraft(ctx: ToolCtx, a: DraftIn & { to: string[]; sub
 
 export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; html_body?: string; reply_all: boolean }) {
   const g = graph(ctx);
-  const msgs = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime,from")).filter((m) => !m.isDraft);
-  const self = ctx.email.toLowerCase();
-  // Replying to one's own sent message would address the draft to oneself; answer the last message from someone else.
-  const others = msgs.filter((m) => (m.from?.emailAddress?.address ?? "").toLowerCase() !== self);
-  const last = others[others.length - 1] ?? msgs[msgs.length - 1];
-  if (!last) throw new ToolError("Thread has no messages to reply to.");
-  // createReply honours Reply-To and sets In-Reply-To and References itself.
-  const action = `messages/${enc(last.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`;
+  const sent = (await conversation(g, a.thread_id, "id,isDraft,receivedDateTime,from,replyTo,toRecipients,ccRecipients,parentFolderId,internetMessageId")).filter((m) => !m.isDraft);
+  // A failed lookup does not stop the draft. The note says what could not be checked.
+  const folders = await g.folders().catch(() => undefined);
+  const binned = [folders?.junkemail, folders?.deleteditems].filter(Boolean);
+  const kept = sent.filter((m) => !m.parentFolderId || !binned.includes(m.parentFolderId));
+  const unchecked = binned.length < 2 ? "Could not check Junk and Deleted Items, so this may answer a message from there. Check the address before sending." : undefined;
+  const noSent = folders?.sentitems ? undefined : "Could not check Sent Items, so this may answer your own mail from another address. Check the address before sending.";
+  const skipped = kept.length === sent.length ? undefined
+    : kept.length ? "Messages in Junk or Deleted Items were skipped when choosing who to reply to."
+    : "The whole thread is in Junk or Deleted Items. Check the address before sending.";
+  // Mail to oneself is also in the Inbox, as a copy with the same internet message id.
+  const mine = new Set(sent.filter((m) => m.internetMessageId && m.parentFolderId && m.parentFolderId === folders?.sentitems).map((m) => m.internetMessageId));
+  const addressOf = (r: Address) => (r.emailAddress?.address ?? "").trim();
+  const target = await replyTarget<GMsg, Address>(kept.length ? kept : sent, { emailAddress: { address: ctx.email } }, a.reply_all, {
+    parties: (m) => ({ from: m.from ? [m.from] : [], to: m.toRecipients ?? [], cc: m.ccRecipients ?? [], sent: mine.has(m.internetMessageId) || (!!m.parentFolderId && m.parentFolderId === folders?.sentitems) }),
+    replyTo: (m) => m.replyTo ?? [],
+    addressOf,
+    textOf: (r) => (addressOf(r) ? fmtAddress(r) : r.emailAddress?.name?.trim() || "someone without a name or address"),
+    // Exchange may give a colleague as "/O=EXCHANGELABS/...", and takes it back.
+    usable: (address) => address.includes("@") || /^\/o=/i.test(address),
+  });
+  const note = [unchecked, noSent, skipped, target.note].filter(Boolean).join(" ");
+  // createReply sets In-Reply-To and References itself. It also picks recipients, and can pick the owner, so they are always set below.
+  const action = `messages/${enc(target.message.id)}/${a.reply_all ? "createReplyAll" : "createReply"}`;
+  const recipientsSet = { toRecipients: target.to, ccRecipients: target.cc };
+  // Until this has worked the draft may be addressed to the wrong person, so a failure must not leave it there unsaid.
+  const finish = async (id: string, body: object) => {
+    try {
+      await g.request("PATCH", `messages/${enc(id)}`, { body });
+    } catch (e) {
+      await g.request("DELETE", `messages/${enc(id)}`).catch(() => {
+        const why = e instanceof GraphError || e instanceof ToolError ? `: ${e.message}` : ".";
+        throw new ToolError(`A draft with the wrong recipients is in Drafts and could not be deleted. Delete it in Outlook. The recipients could not be set${why}`, { cause: e });
+      });
+      throw e;
+    }
+  };
   let d: GMsg;
-  if (a.html_body === undefined) d = await g.request<GMsg>("POST", action, { body: { comment: a.body } });
-  else {
+  if (a.html_body === undefined) {
+    d = await g.request<GMsg>("POST", action, { body: { comment: a.body } });
+    await finish(d.id, recipientsSet);
+  } else {
     // A comment is plain text. Create the reply empty, then put the HTML above the quoted original Exchange added.
     d = await g.request<GMsg>("POST", action, { body: {} });
     const quoted = d.body?.contentType?.toLowerCase() === "html" ? d.body.content ?? "" : textAsHtml(d.body?.content ?? "");
     const content = /<body[^>]*>/i.test(quoted) ? quoted.replace(/<body[^>]*>/i, (tag) => `${tag}${a.html_body}`) : `${a.html_body}${quoted}`;
-    await g.request("PATCH", `messages/${enc(d.id)}`, { body: { body: { contentType: "html", content } } });
+    await finish(d.id, { body: { contentType: "html", content }, ...recipientsSet });
   }
-  // Reply-all lists the user among the recipients, so they are left out, unless the thread is a note to self.
-  const all = (list: Address[] | undefined) => (list ?? []).map((r) => r.emailAddress?.address ?? "").filter(Boolean);
-  const to = all(d.toRecipients).filter((x) => x.toLowerCase() !== self);
-  const cc = all(d.ccRecipients).filter((x) => x.toLowerCase() !== self);
-  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: to.length || cc.length ? to : all(d.toRecipients), cc };
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: target.to.map(addressOf), cc: target.cc.map(addressOf), ...(note ? { note } : {}) };
 }
 
 /** createForward builds a draft that quotes the original, with `body` as the comment above it. */
 export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: string[]; body: string }) {
-  const d = await graph(ctx).request<GMsg>("POST", `messages/${enc(a.message_id)}/createForward`, {
+  const g = graph(ctx);
+  const d = await g.request<GMsg>("POST", `messages/${enc(a.message_id)}/createForward`, {
     body: { toRecipients: recipients(a.to), ...(a.body ? { comment: a.body } : {}) },
   });
-  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId };
+  const result = { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId };
+  if (!d.hasAttachments) return result;
+  // The draft exists by now, so a failed lookup must not fail the call: trying again would write a second draft.
+  try {
+    const list = await g.request<List<{ name?: string; isInline?: boolean }>>("GET", `messages/${enc(d.id)}/attachments`, { query: { $select: "name,isInline" } });
+    return { ...result, attachments: (list.value ?? []).filter((x) => !x.isInline).map((x) => x.name ?? "") };
+  } catch {
+    return { ...result, note: "The original's attachments are on the draft but could not be listed; check them before sending." };
+  }
 }
 
 export async function updateDraft(ctx: ToolCtx, a: DraftIn & { draft_id: string; body: string }) {
@@ -521,11 +798,29 @@ export async function deleteDraft(ctx: ToolCtx, a: { draft_id: string }) {
   return { account: ctx.alias, draft_id: a.draft_id, deleted: true };
 }
 
+const SEND_UNKNOWN = "The mail may have been sent. Check Sent before trying again.";
+
+/**
+ * What to report when the send call of Google or Microsoft fails. A refusal means nothing went. A server error, a timeout
+ * or a lost answer leaves that unknown, so the message says to check.
+ */
+export function sendFailure(e: unknown): unknown {
+  const warned = (message: string) => `${message.replace(/\.$/, "")}. ${SEND_UNKNOWN}`;
+  // The provider client may have given the warning already.
+  const done = (x: Error & { status: number }) => x.status < 500 || x.message.includes(SEND_UNKNOWN);
+  if (e instanceof GraphError) return done(e) ? e : new GraphError(e.status, warned(e.message));
+  if (e instanceof GmailError) return done(e) ? e : new GmailError(e.status, warned(e.message));
+  if (e instanceof ToolError || e instanceof ReauthRequired || e instanceof GoogleAuthError || e instanceof MicrosoftAuthError) return e;
+  return new ToolError(SEND_UNKNOWN);
+}
+
 /** Send answers with no body, so the draft id is reported as message_id. */
 export async function sendDraft(ctx: ToolCtx, a: { draft_id: string }) {
   const g = graph(ctx);
   const cur = await draftOnly(g, a.draft_id);
-  await g.request("POST", `messages/${enc(a.draft_id)}/send`);
+  await g.request("POST", `messages/${enc(a.draft_id)}/send`).catch((e) => {
+    throw sendFailure(e);
+  });
   return { account: ctx.alias, message_id: a.draft_id, thread_id: cur.conversationId, sent: true };
 }
 

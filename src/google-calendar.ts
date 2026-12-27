@@ -26,6 +26,7 @@ import { originalSlot } from "./calendar-occurrence";
 // events.list is one request per calendar. ctx.callBudget caps the calendars read as well; this is the cap when the budget is large.
 const MAX_CALENDARS = 25;
 const MAX_CALENDAR_PAGES = 10;
+const MAX_EVENT_PAGES = 5;
 
 interface GTime {
   date?: string;
@@ -48,7 +49,8 @@ interface GEvent {
   start?: GTime;
   end?: GTime;
   attendees?: GAttendee[];
-  organizer?: { email?: string; displayName?: string };
+  attendeesOmitted?: boolean;
+  organizer?: { email?: string; displayName?: string; self?: boolean };
   recurrence?: string[];
   htmlLink?: string;
   recurringEventId?: string;
@@ -150,15 +152,16 @@ function toEvent(e: GEvent, calendar: string, calendarZone: string | null): Cale
   };
 }
 
-function attendeeList(raw: string[]): { email: string }[] {
+// Google replaces the whole list, so a guest who stays is sent as stored: answer, comment, optional and room settings included.
+function attendeeList(raw: string[], stored: GAttendee[] = []): GAttendee[] {
   const seen = new Set<string>();
-  const out: { email: string }[] = [];
+  const out: GAttendee[] = [];
   for (const item of raw) {
     const email = bareAddress(item);
     if (!/^[^\s@<>,;]+@[^\s@<>,;]+$/.test(email)) throw new ToolError(`Not a valid attendee address: ${item}`);
     if (seen.has(email.toLowerCase())) continue;
     seen.add(email.toLowerCase());
-    out.push({ email });
+    out.push(stored.find((x) => x.email?.toLowerCase() === email.toLowerCase()) ?? { email });
   }
   return out;
 }
@@ -186,6 +189,12 @@ async function calendarList(g: GoogleApiClient, maxPages: number): Promise<{ ite
 }
 
 const budgetOf = (ctx: ToolCtx) => Math.max(2, ctx.callBudget ?? Infinity);
+
+async function storedEvent(ctx: ToolCtx, a: GetEventArgs): Promise<GEvent> {
+  const e = await call<GEvent>(clientOf(ctx), "GET", eventPath(a.calendar_id ?? "primary", a.event_id));
+  if (e.status === "cancelled") throw new ToolError("That event has been deleted");
+  return e;
+}
 
 /** Free ranges of at least `minutes` inside [start, end], from busy ranges that may overlap, touch or reach outside the window. */
 function freeRanges(busy: { start: string; end: string }[], start: string, end: string, minutes: number): TimeRange[] {
@@ -222,37 +231,63 @@ export const googleCalendar: CalendarApi = {
 
   async listEvents(ctx: ToolCtx, a: ListEventsArgs): Promise<{ events: CalendarEvent[]; skipped?: Skipped }> {
     const g = clientOf(ctx);
-    const budget = budgetOf(ctx);
+    let left = budgetOf(ctx);
     let ids = a.calendar_id ? [a.calendar_id] : [];
     let skipped: Skipped | undefined;
     if (!a.calendar_id) {
       // One call is kept back so at least the primary calendar's events are read.
-      const list = await calendarList(g, budget - 1);
+      const list = await calendarList(g, left - 1);
+      left -= list.calls;
       // A calendar shared as free/busy only cannot list events, so it is left out of the sweep.
       const readable = list.items.filter((c) => c.accessRole !== "freeBusyReader").sort((x, y) => Number(Boolean(y.primary)) - Number(Boolean(x.primary)));
-      ids = readable.slice(0, Math.min(MAX_CALENDARS, budget - list.calls)).map((c) => c.id);
+      ids = readable.slice(0, Math.min(MAX_CALENDARS, left)).map((c) => c.id);
       const notRead = readable.length - ids.length;
       if (notRead > 0 || list.more) skipped = { calendars: notRead, ...(list.more && { more_calendars: true }) };
     }
+    // The calls left are shared out evenly, the spare ones to the first calendars, so the primary calendar is read furthest.
+    const pagesFor = (i: number) => Math.min(MAX_EVENT_PAGES, Math.floor(left / ids.length) + (i < left % ids.length ? 1 : 0));
     const perCalendar = await Promise.all(
-      ids.map(async (id) => {
+      ids.map(async (id, i) => {
+        const events: CalendarEvent[] = [];
+        let unreadable = 0;
+        let pageToken: string | undefined;
         // One more than asked for, so the row can tell whether there are more events than max_results.
-        const res = await call<{ items?: GEvent[]; timeZone?: string; nextPageToken?: string }>(g, "GET", eventsPath(id), {
-          query: { timeMin: utc(a.start), timeMax: utc(a.end), singleEvents: "true", orderBy: "startTime", maxResults: a.max_results + 1, q: a.query },
-        });
-        if (!Array.isArray(res.items)) throw new ToolError("Google Calendar returned an invalid event list");
-        return { events: res.items.filter((e) => e.status !== "cancelled").map((e) => toEvent(e, id, res.timeZone ?? null)), more: !!res.nextPageToken };
+        const want = a.max_results + 1;
+        // Google may return a short or empty page while more events match.
+        for (let page = 0; page < pagesFor(i); page++) {
+          const res = await call<{ items?: GEvent[]; timeZone?: string; nextPageToken?: string }>(g, "GET", eventsPath(id), {
+            query: { timeMin: utc(a.start), timeMax: utc(a.end), singleEvents: "true", orderBy: "startTime", maxResults: want, q: a.query, pageToken },
+          });
+          if (!Array.isArray(res.items)) throw new ToolError("Google Calendar returned an invalid event list");
+          for (const e of res.items) {
+            if (e.status === "cancelled") continue;
+            const event = toEvent(e, id, res.timeZone ?? null);
+            if (Number.isNaN(Date.parse(event.start)) || Number.isNaN(Date.parse(event.end))) unreadable++;
+            else events.push(event);
+          }
+          pageToken = res.nextPageToken;
+          if (!pageToken || events.length >= want) break;
+        }
+        return { events, more: !!pageToken && events.length < want, unreadable };
       }),
     );
     const cutShort = perCalendar.filter(x => x.more).length;
     if (cutShort) skipped = { ...(skipped ?? { calendars: 0 }), cut_short: cutShort };
+    const unreadable = perCalendar.reduce((n, x) => n + x.unreadable, 0);
+    if (unreadable) skipped = { ...(skipped ?? { calendars: 0 }), unreadable };
     return { events: perCalendar.flatMap(x => x.events), ...(skipped && { skipped }) };
   },
 
   async getEvent(ctx: ToolCtx, a: GetEventArgs): Promise<CalendarEvent> {
-    const e = await call<GEvent>(clientOf(ctx), "GET", eventPath(a.calendar_id ?? "primary", a.event_id));
-    if (e.status === "cancelled") throw new ToolError("That event has been deleted");
-    return toEvent(e, a.calendar_id ?? ctx.email, null);
+    return toEvent(await storedEvent(ctx, a), a.calendar_id ?? ctx.email, null);
+  },
+
+  async involvesOthers(ctx: ToolCtx, a: GetEventArgs): Promise<boolean> {
+    const e = await storedEvent(ctx, a);
+    // A person with no address may be anyone, so only `self` says it is the owner.
+    const other = (x: { email?: string; self?: boolean }) => (x.email ? x.email.toLowerCase() !== ctx.email.toLowerCase() : x.self !== true);
+    // On a secondary calendar the organiser is the calendar's own address, which only `self` tells apart from another person.
+    return e.attendeesOmitted === true || (e.attendees ?? []).some(other) || (!!e.organizer && e.organizer.self !== true && other(e.organizer));
   },
 
   async findFreeTime(ctx: ToolCtx, a: FindFreeTimeArgs): Promise<TimeRange[]> {
@@ -291,7 +326,7 @@ export const googleCalendar: CalendarApi = {
     // An empty string clears the field; Google clears a field set to null.
     if (a.location !== undefined) body.location = a.location === "" ? null : a.location;
     if (a.description !== undefined) body.description = a.description === "" ? null : a.description;
-    if (a.attendees !== undefined) body.attendees = attendeeList(a.attendees);
+    if (a.attendees !== undefined) body.attendees = attendeeList(a.attendees, a.attendees.length ? (await storedEvent(ctx, a)).attendees : []);
     if (a.start !== undefined && a.end !== undefined) {
       body.start = timePart(a.start, a.timezone, true);
       body.end = timePart(a.end, a.timezone, true);

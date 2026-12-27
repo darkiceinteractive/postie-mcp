@@ -5,6 +5,7 @@ import type { GraphClient } from "./graph";
 import { GraphError } from "./graph";
 import { ToolError, untrusted } from "./tool-common";
 import { boundedTaskList } from "./tasks-tools";
+import { WINDOWS_ZONES } from "./windows-zones";
 import type {
   CompleteTaskArgs,
   CreateTaskArgs,
@@ -95,13 +96,17 @@ function dueParts(d: GDateTime | undefined): { due: string | null; time: string 
   return { due: m[1], time: m[2] === "00:00" ? null : m[2] };
 }
 
-const ZONES: Record<string, string> = { "E. Australia Standard Time": "Australia/Brisbane", "AUS Eastern Standard Time": "Australia/Sydney", "UTC": "UTC" };
-const zoneName = (name: string) => ZONES[name] ?? name;
+// How To Do answers for a date with no time.
+const isDateOnly = (d: GDateTime | undefined) => d?.timeZone === "UTC" && /T00:00(?::00(?:\.0+)?)?$/.test(d.dateTime ?? "");
+
+// Only for Intl: Graph is sent the name it gave.
+const zoneName = (name: string) => WINDOWS_ZONES.get(name) ?? name;
+const UNKNOWN_ZONE = "Some task dates and times are left blank because the account's time zone was not available. Check them in Microsoft To Do.";
 
 function localStamp(d: GDateTime | undefined, target: string | undefined, notes: Set<string>, dateOnly = false): GDateTime | undefined {
   if (!d?.dateTime) return d;
   const source = d.timeZone;
-  if (dateOnly && source === "UTC" && /T00:00(?::00(?:\.0+)?)?$/.test(d.dateTime)) return d;
+  if (dateOnly && isDateOnly(d)) return d;
   if (source && target && source === target) return d;
   try {
     if (!source || !target) throw new Error();
@@ -118,16 +123,37 @@ function localStamp(d: GDateTime | undefined, target: string | undefined, notes:
     const local = new Date(format(target, instant)).toISOString().slice(0, 19);
     return { dateTime: local, timeZone: target };
   } catch {
-    notes.add("Some task times are shown as returned because their time zone could not be interpreted.");
-    return d;
+    // Shown as returned, a UTC time would read as another hour or another day.
+    notes.add(UNKNOWN_ZONE);
+    return null;
   }
 }
 
 function localTask(task: GTask, zone: string | undefined, notes: Set<string>, timedDue = false): GTask {
-  return { ...task, dueDateTime: localStamp(task.dueDateTime, zone, notes, !timedDue), reminderDateTime: localStamp(task.reminderDateTime, zone, notes) };
+  return { ...task, dueDateTime: localStamp(task.dueDateTime, zone, notes, !timedDue), reminderDateTime: task.isReminderOn ? localStamp(task.reminderDateTime, zone, notes) : null };
 }
 
-const needsZone = (t: GTask) => !!(t.reminderDateTime?.dateTime && t.isReminderOn) || !!(t.dueDateTime?.dateTime && !/T00:00(?::00(?:\.0+)?)?$/.test(t.dueDateTime.dateTime));
+const TIME_DROPPED = "The due time was not kept: Microsoft To Do saved only the date for this account.";
+const TIME_UNSURE = "The due time may not have been kept: Microsoft To Do gave the answer it also gives when it saves only the date. Check the task there.";
+
+const timeMoved = (saved: string, sent: string) => `Microsoft To Do saved ${saved} as the due time, not ${sent}. This happens when the clocks go forward and skip the time that was given.`;
+
+/** A task just written with a due time (`sent`), as it was saved. Some accounts keep the date and drop the time, which comes back as midnight UTC. */
+function savedTask(task: GTask, sent: { dateTime: string; timeZone: string }, notes: Set<string>): GTask {
+  const local = localTask(task, sent.timeZone, notes, true);
+  if (task.dueDateTime && !local.dueDateTime) return local;
+  if (local.dueDateTime?.dateTime?.slice(0, 16) !== sent.dateTime.slice(0, 16)) {
+    const shown = localTask(task, sent.timeZone, notes);
+    const { time } = dueParts(shown.dueDateTime);
+    notes.add(time ? timeMoved(time, sent.dateTime.slice(11, 16)) : TIME_DROPPED);
+    return shown;
+  }
+  // In some zones the time that was sent is midnight UTC on the same date. Midnight itself is shown as no time, so there is nothing to say about it.
+  if (isDateOnly(task.dueDateTime) && dueParts(task.dueDateTime).due === dueParts(sent).due && dueParts(sent).time) notes.add(TIME_UNSURE);
+  return local;
+}
+
+const needsZone = (t: GTask) => !!(t.reminderDateTime?.dateTime && t.isReminderOn) || !!(t.dueDateTime?.dateTime && !isDateOnly(t.dueDateTime));
 
 function recurrenceOf(r: GRecurrence | null | undefined): string | null {
   const p = r?.pattern;
@@ -261,16 +287,18 @@ export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksRe
 
   const notes = new Set<string>();
   const raw = res.value ?? [];
+  // Only a list across all accounts has a request budget that can run out before the zone is read.
+  const outOfBudget = !!budget && budget.left < 1;
   const zone = await readZone(g, raw, budget);
   const text = a.text?.toLowerCase();
   const kept = raw.map((t) => {
     const dueNotes = new Set<string>();
     const dueDateTime = localStamp(t.dueDateTime, zone, dueNotes, true);
     if (dueNotes.size && (a.due_before || a.due_after)) {
-      throw new ToolError("Cannot filter by due date without the account's time zone. Try this account on its own.");
+      throw new ToolError(`Cannot filter by due date without the account's time zone. ${outOfBudget ? "Try this account on its own." : "Check due dates in Microsoft To Do."}`);
     }
     for (const note of dueNotes) notes.add(note);
-    return { ...t, dueDateTime, reminderDateTime: localStamp(t.reminderDateTime, zone, notes) };
+    return { ...t, dueDateTime, reminderDateTime: t.isReminderOn ? localStamp(t.reminderDateTime, zone, notes) : null };
   }).filter((t) => {
     const { due } = dueParts(t.dueDateTime);
     if ((a.due_before || a.due_after) && !due) return false;
@@ -279,6 +307,7 @@ export async function listTasks(ctx: ToolCtx, a: ListTasksArgs): Promise<TasksRe
     if (text && !`${t.title ?? ""}\n${noteText(t.body) ?? ""}`.toLowerCase().includes(text)) return false;
     return true;
   });
+  if (outOfBudget && notes.size) notes.add("Ask for this account on its own to include them.");
   // Soonest due first, tasks with no date last.
   kept.sort((x, y) => (dueParts(x.dueDateTime).due ?? "9999-99-99").localeCompare(dueParts(y.dueDateTime).due ?? "9999-99-99"));
   const tasks = kept.slice(0, a.max_results).map((t) => toTask(ctx.alias, list, t));
@@ -304,6 +333,8 @@ async function messageLink(g: GraphClient, id: string): Promise<{ resource?: Rec
     return { resource: { webUrl: m.webLink, applicationName: "Outlook", displayName: clean(m.subject) ?? "Email", externalId: id } };
   } catch (e) {
     if (e instanceof GraphError && e.status === 404) throw new ToolError("No such message in this account, so nothing was created.");
+    // hub.ts refuses this read when reading mail was switched off meanwhile. When it is the whole call that was stopped, the next request is refused too.
+    if (e instanceof ToolError) return { note: e.message };
     if (e instanceof GraphError && e.status === 403) return { note: "link_message_id was not linked: this account has not given permission to read that message." };
     throw e;
   }
@@ -329,7 +360,7 @@ export async function createTask(ctx: ToolCtx, a: CreateTaskArgs): Promise<TaskR
 
   const made = await found(g.request<GTask>("POST", taskPath(list.id), { body, textBody: true }));
   const timeNotes = new Set<string>();
-  const local = localTask(made, zone, timeNotes, !!a.due_time);
+  const local = a.due && a.due_time ? savedTask(made, dueStamp(a.due, a.due_time, zone), timeNotes) : localTask(made, zone, timeNotes);
   notes.push(...timeNotes);
   return { account: ctx.alias, task: toTask(ctx.alias, list, local, link.resource?.webUrl ?? null), ...(notes.length ? { note: notes.join(" ") } : {}) };
 }
@@ -350,6 +381,7 @@ export async function updateTask(ctx: ToolCtx, a: UpdateTaskArgs): Promise<TaskR
       const now = await readTask(g, a.list_id, a.task_id);
       const currentZone = await readZone(g, [now]);
       const local = localTask(now, currentZone, new Set());
+      if (now.dueDateTime && !local.dueDateTime) throw new ToolError("Could not work out this task's current due time in the account's time zone, so nothing was changed. Give due_time with the date, or change it in Microsoft To Do.");
       const kept = dueParts(local.dueDateTime).time;
       body.dueDateTime = kept ? dueStamp(a.due, kept, currentZone || now.dueDateTime?.timeZone || "UTC") : dueStamp(a.due, null, "UTC");
     }
@@ -360,7 +392,7 @@ export async function updateTask(ctx: ToolCtx, a: UpdateTaskArgs): Promise<TaskR
   await found(g.request("PATCH", taskPath(a.list_id, a.task_id), { body }));
   const [task, list] = await Promise.all([readTask(g, a.list_id, a.task_id), oneList(g, a.list_id)]);
   const notes = new Set<string>();
-  const local = localTask(task, a.due_time ? zone : await readZone(g, [task]), notes, !!a.due_time);
+  const local = a.due && a.due_time ? savedTask(task, dueStamp(a.due, a.due_time, zone), notes) : localTask(task, await readZone(g, [task]), notes);
   return { account: ctx.alias, task: toTask(ctx.alias, list, local), ...(notes.size ? { note: [...notes].join(" ") } : {}) };
 }
 

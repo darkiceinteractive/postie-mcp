@@ -48,9 +48,10 @@ describe("Sheets provider dispatch", () => {
   it("dispatches Google reads and writes through the Hub and checks switches", async () => {
     const acct = await seed("google-sheet@example.test", { scopes: [...BASE_SCOPES, SHEETS_SCOPES.edit, SHEETS_SCOPES.export] });
     const a = { ...base, account: acct.alias };
+    const book = { account: acct.alias, workbook_id: base.workbook_id };
     for (const [name, args] of [
-      ["get_workbook", a], ["read_range", a], ["create_workbook", { account: acct.alias, title: "Book" }],
-      ["append_rows", { ...a, values: [["=1", 2]] }], ["export_workbook", { ...a, format: "pdf" }],
+      ["get_workbook", book], ["read_range", a], ["create_workbook", { account: acct.alias, title: "Book" }],
+      ["append_rows", { ...a, values: [["=1", 2]] }], ["export_workbook", { ...book, format: "pdf" }],
     ] as const) expect((await call(name, args)).ok, name).toBe(true);
     expect((await call("write_range", { ...a, values: [["x", 2]] })).ok).toBe(false);
     await stub().setSwitch(acct.sub, { group: "sheets_replace" }, true);
@@ -73,7 +74,8 @@ describe("Sheets provider dispatch", () => {
     await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
     const acct = await stub().upsertAccount({ sub: "ms:work-sheet", email: "work-sheet@example.test", refreshToken: "msrt-work-sheet@example.test", scopes: [...MS_BASE_SCOPES, "Files.ReadWrite"], provider: "microsoft" });
     const a = { ...base, account: acct.alias };
-    for (const [name, args] of [["get_workbook", a], ["read_range", a], ["create_workbook", { account: acct.alias, title: "Book" }], ["append_rows", { ...a, range: "Table1", values: [["x", 2]] }], ["export_workbook", { ...a, format: "xlsx" }]] as const) expect((await call(name, args)).ok, name).toBe(true);
+    const book = { account: acct.alias, workbook_id: base.workbook_id };
+    for (const [name, args] of [["get_workbook", book], ["read_range", a], ["create_workbook", { account: acct.alias, title: "Book" }], ["append_rows", { ...a, range: "Table1", values: [["x", 2]] }], ["export_workbook", { ...book, format: "xlsx" }]] as const) expect((await call(name, args)).ok, name).toBe(true);
     await stub().setSwitch(acct.sub, { group: "sheets_replace" }, true);
     expect((await call("write_range", { ...a, values: [["x", 2]] })).ok).toBe(true);
     expect(requests.some(r => r.url === "https://download.test/file")).toBe(true);

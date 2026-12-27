@@ -4,11 +4,13 @@
 // Labels are Zoho labels; INBOX, UNREAD and STARRED map to the folder, read state and flag. Archive is Zoho's archive action.
 // Zoho cannot change, send or forward an existing draft, so update_draft and send_draft rebuild it and forward_draft quotes the original.
 import { toB64 } from "./crypto";
-import { parseQuery, recipient } from "./outlook-tools";
-import { MAX_ATTACHMENT_BYTES, ToolError, splitAddresses, untrusted } from "./tool-common";
+import { type Terms, labelKey, noLabel, parseQuery, recipient } from "./outlook-tools";
+import { MAX_ATTACHMENT_BYTES, type Mailbox, ToolError, allRead, headerEntries, htmlToText, mailboxes, ownerEntry, refuseState, replyTarget, untrusted } from "./tool-common";
 import type { ToolCtx } from "./tools";
 import type { ZohoFolders } from "./zoho";
 import { SEND_UNCONFIRMED, type ZohoBinary, type ZohoClient, ZohoError } from "./zoho-client";
+
+const HOUR = 3_600_000;
 
 // The fields of a Zoho list, search or details item that these tools use. Zoho sends most of them as strings, some as numbers.
 type ZMsg = {
@@ -21,7 +23,6 @@ type ZMsg = {
   fromAddress?: string;
   toAddress?: string;
   ccAddress?: string;
-  REPLYTO?: string;
   receivedTime?: string | number;
   sentDateInGMT?: string | number;
   status?: string | number;
@@ -95,22 +96,14 @@ async function locate<T>(z: ZohoClient, r: Ref, suffix: string, budget?: ReadBud
 
 const decodeEntities = (t: string) => t.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
 
-type Addr = { name: string; address: string };
-
 /** Zoho address fields come HTML-escaped, as `"Name"&lt;a@b&gt;`, and as "Not Provided" when empty. */
-function addrList(raw: unknown): Addr[] {
+function addrList(raw: unknown): Mailbox[] {
   const text = decodeEntities(str(raw)).trim();
-  if (!text || /^not provided$/i.test(text)) return [];
-  return splitAddresses(text)
-    .map((item) => {
-      const m = /^(.*?)\s*<([^<>]+)>$/.exec(item);
-      return m ? { name: m[1].trim().replace(/^"|"$/g, "").trim(), address: m[2].trim() } : { name: "", address: item.trim() };
-    })
-    .filter((a) => a.address);
+  return /^not provided$/i.test(text) ? [] : mailboxes(text);
 }
 
-const fmt = (a: Addr) => (a.name && a.name.toLowerCase() !== a.address.toLowerCase() ? `${a.name} <${a.address}>` : a.address);
-const fmtList = (raw: unknown) => addrList(raw).map(fmt).join(", ");
+const fmt = (a: { name: string; address: string }) => (a.name && a.name.toLowerCase() !== a.address.toLowerCase() ? `${a.name} <${a.address}>` : a.address);
+const fmtList = (raw: unknown) => addrList(raw).map((a) => (a.address ? fmt({ name: a.name.replace(/^"|"$/g, "").trim(), address: a.address }) : a.text)).join(", ");
 const fromOf = (m: ZMsg) => fmt({ name: decodeEntities(str(m.sender)).trim(), address: str(m.fromAddress).trim() });
 // Messages without a time sort first, so "newest" is never one of them by accident.
 const when = (m: ZMsg) => Number(str(m.receivedTime) || str(m.sentDateInGMT)) || 0;
@@ -134,23 +127,12 @@ function labelsOf(m: ZMsg, f: ZohoFolders): string[] {
   return out;
 }
 
-const looksHtml = (t: string) => /<(html|body|div|p|br|span|table|a|b|i|font|blockquote)\b[^>]*>/i.test(t);
-
-/** Rough HTML to text, as in tools.ts: strips tags and decodes a few entities only. */
-function htmlToText(html: string): string {
-  return html
-    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, "")
-    .replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
+// The tag name must end there, so an address such as <a.jones@example.test> in plain text is not taken for a tag.
+// The ">" is looked for once, after the first tag name, as a search from every name would take quadratic time.
+const looksHtml = (t: string) => {
+  const tag = t.search(/<(html|body|div|p|br|span|table|a|b|i|font|blockquote)(?=[\s/>])/i);
+  return tag >= 0 && t.includes(">", tag);
+};
 
 const asText = (content: string) => (looksHtml(content) ? htmlToText(content) : content).trim();
 
@@ -187,12 +169,16 @@ async function threadMessages(z: ZohoClient, id: string, folderId?: string, budg
     return { id: threadOf(m), msgs: folderId && ref.folderId !== folderId ? [] : [m] };
   }
   // Archived and sent mail are left out of a listing unless asked for.
-  const query = { threadId: t.threadId, folderId, includearchive: true, includesent: true, sortorder: true, limit: THREAD_MAX + 1 };
+  const query = { threadId: t.threadId, folderId, includearchive: true, includesent: true, includeto: true, sortorder: true, limit: THREAD_MAX + 1 };
   takeRead(budget);
   const list = arr<ZMsg>(await z.request("mail", "GET", "messages/view", { query, ...(budget ? { retryOnThrottle: false } : {}) }));
   if (list.length > THREAD_MAX) throw new ToolError(`This conversation has more than ${THREAD_MAX} messages, which is more than these tools handle.`);
   return { id, msgs: list.filter((m) => DIGITS.test(str(m.folderId)) && DIGITS.test(str(m.messageId))).sort((a, b) => when(a) - when(b)) };
 }
+
+/** A message's content. Zoho leaves quoted blocks out unless asked for them. */
+const contentOf = async (z: ZohoClient, r: Ref, opts: { retryOnThrottle?: boolean } = {}) =>
+  str((await z.request<{ content?: string }>("mail", "GET", path(r, "content"), { query: { includeBlockContent: true }, ...opts })).content);
 
 async function attachmentList(z: ZohoClient, r: Ref, budget?: ReadBudget): Promise<AttInfo[]> {
   takeRead(budget);
@@ -214,8 +200,7 @@ export async function getThread(ctx: ToolCtx, a: { thread_id: string; max_body_c
     messages: await mapInBatches(msgs, async (m) => {
       const r = refOf(m);
       takeRead(budget);
-      const content = await z.request<{ content?: string }>("mail", "GET", path(r, "content"), { retryOnThrottle: false });
-      const text = asText(str(content.content));
+      const text = asText(await contentOf(z, r, { retryOnThrottle: false }));
       const atts = hasAttachment(m)
         ? (await attachmentList(z, r, budget)).map((x) => ({ attachment_id: str(x.attachmentId), filename: str(x.attachmentName), mime_type: "", size: Number(x.attachmentSize) || 0 }))
         : [];
@@ -264,33 +249,30 @@ const IN_FOLDER: Record<string, { key: keyof ZohoFolders; name: string }> = {
   deleteditems: { key: "trash", name: "Trash" },
   archive: { key: "archive", name: "Archive" },
 };
-// Gmail operators and the Zoho search field for each. Anything else is free text, which Zoho takes only as entire:.
-const FIELD: Record<string, string> = { from: "sender", sender: "sender", to: "to", cc: "cc", subject: "subject", entire: "entire" };
+// Gmail operators and the Zoho search field for each. Anything without one is free text, which Zoho takes only as entire:.
+const FIELD: Record<string, string> = { from: "sender", to: "to", cc: "cc", subject: "subject" };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const dmy = (t: number) => {
   const d = new Date(t);
   return `${String(d.getUTCDate()).padStart(2, "0")}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
 };
 
-/** Turns the words parseQuery leaves for the provider into Zoho search terms, to be joined with "::" (all must match). */
-function zohoTerms(words: string[]): string[] {
-  const out: string[] = [];
-  for (const token of words) {
+/** Turns the terms parseQuery leaves for the provider into Zoho search terms, to be joined with "::" (all must match). */
+function zohoTerms(terms: Terms[]): string[] {
+  return terms.flatMap((term) => {
     // Zoho accepted :or: but matched nothing where it should have, so OR is refused rather than answered wrongly.
-    if (token === "OR" || token === "|" || token === "AND") throw new ToolError("OR and AND searches are not available for Zoho accounts. Search for each part on its own.");
-    if (token.startsWith("-")) throw new ToolError(`Excluding words is not available for Zoho accounts: ${token}`);
-    if (token === "hasAttachments:true") {
-      out.push("has:attachment");
-      continue;
-    }
-    const i = token.indexOf(":");
-    const field = i > 0 ? FIELD[token.slice(0, i).toLowerCase()] : undefined;
-    const val = (field ? token.slice(i + 1) : token).replace(/^"|"$/g, "").trim();
-    if (!val) continue;
-    if (val.includes("::") || /[\x00-\x1f\x7f]/.test(val)) throw new ToolError(`Not a search term Zoho accepts: ${token}`);
-    out.push(`${field ?? "entire"}:${/[\s"]/.test(val) ? `"${val.replace(/"/g, "")}"` : val}`);
-  }
-  return out;
+    if ("any" in term) throw new ToolError("OR searches are not available for Zoho accounts. Search for each part on its own.");
+    if (term.not) throw new ToolError(`Excluding words is not available for Zoho accounts${"text" in term ? `: -${term.raw}` : ""}. Leave it out and search again.`);
+    if ("all" in term) return zohoTerms(term.all);
+    if (term.field === "has") return "has:attachment";
+    if (term.field && !Object.hasOwn(FIELD, term.field)) throw new ToolError(`${term.field}:${term.text} is not available for Zoho accounts. Leave it out and search again.`);
+    // Zoho's own names for its fields work too.
+    const own = term.field ? null : /^(sender|entire):(.+)$/is.exec(term.text);
+    const field = own ? own[1].toLowerCase() : term.field ? FIELD[term.field] : "entire";
+    const val = own ? own[2] : term.text;
+    if (val.includes("::") || /[\x00-\x1f\x7f]/.test(val)) throw new ToolError(`Not a search term Zoho accepts: ${term.raw}`);
+    return `${field}:${/\s/.test(val) ? `"${val}"` : val}`;
+  });
 }
 
 type Label = { labelId?: string | number; displayName?: string };
@@ -313,32 +295,71 @@ async function labelIds(z: ZohoClient, names: string[]): Promise<{ id: string; n
 export async function search(ctx: ToolCtx, a: { query: string; max_results: number; include_spam_trash: boolean; detail?: "full" | "compact" }) {
   const z = zoho(ctx);
   const f = z.folders;
-  const p = parseQuery(a.query);
-  const terms = zohoTerms(p.kql);
+  const p = parseQuery(a.query, ctx.email);
+  const terms = zohoTerms(p.terms);
   const folder = p.folder ? IN_FOLDER[p.folder] : undefined;
   const folderId = folder ? f[folder.key] : undefined;
   if (folder && !folderId) throw new ToolError(`This Zoho mailbox has no ${folder.name} folder.`);
   // Fetch extra when results are filtered here, or grouped into threads, so the page is likely to hold enough threads.
-  const limit = p.unread !== undefined || p.starred || p.label ? 50 : Math.min(50, a.max_results * 2);
+  // The days at the edges of a date range can fill a page on their own, so a range asks for the most Zoho gives.
+  const limit = p.after !== undefined || p.before !== undefined ? 200 : p.unread !== undefined || p.starred || p.labels ? 50 : Math.min(50, a.max_results * 2);
+  const everywhere = a.include_spam_trash || !!p.anywhere;
+  // Zoho's search leaves Spam and Trash out unless the search key says otherwise.
+  const searchFor = async (keys: string[]) => {
+    const searchKey = [...keys, ...(everywhere || folderId === f.spam || folderId === f.trash ? ["inclspamtrash:true"] : [])].join("::");
+    return arr<ZMsg>(await z.request("mail", "GET", "messages/search", { query: { searchKey, limit } }));
+  };
+  if (p.labels && p.labels.length > 1) throw new ToolError("Zoho accounts can be searched for one label at a time. Search for each on its own.");
   let list: ZMsg[];
+  let full = false;
+  let note: string | undefined;
   if (terms.length || p.after !== undefined || p.before !== undefined) {
-    if (p.label) throw new ToolError("label: cannot be combined with other search words for Zoho accounts. Search for the label on its own.");
-    // Zoho dates are whole days; the exact times are applied below.
-    const dates = [...(p.after !== undefined ? [`fromDate:${dmy(p.after)}`] : []), ...(p.before !== undefined ? [`toDate:${dmy(p.before)}`] : [])];
-    const searchKey = [...(folder ? [`in:${folder.name}`] : []), ...terms, ...dates].join("::");
-    list = arr<ZMsg>(await z.request("mail", "GET", "messages/search", { query: { searchKey, limit } }));
+    if (p.labels) throw new ToolError("label: cannot be combined with other search words for Zoho accounts. Search for the label on its own.");
+    // Zoho takes whole days in the mailbox's own time zone, both included, so these are the first and last day it can be anywhere. The exact times are applied below.
+    const dates = [...(p.after !== undefined ? [`fromDate:${dmy(p.after - 12 * HOUR)}`] : []), ...(p.before !== undefined ? [`toDate:${dmy(p.before + 14 * HOUR)}`] : [])];
+    list = await searchFor([...(folder ? [`in:${folder.name}`] : []), ...terms, ...dates]);
+    full = list.length >= limit;
   } else {
     // Without words to search for, the folder (the Inbox by default) or the label is listed directly, newest first.
-    const label = p.label ? (await labelIds(z, [p.label]))[0].id : undefined;
+    let label: string | undefined;
+    if (p.labels) {
+      const [name] = p.labels;
+      const known = await labels(z);
+      const hit = known.find((l) => str(l.labelId) === name || str(l.displayName) === name) ?? known.find((l) => labelKey(str(l.displayName)) === labelKey(name));
+      if (!hit) throw noLabel(name);
+      label = str(hit.labelId);
+    }
     const query = {
       folderId: folderId ?? (label ? undefined : f.inbox),
       labelid: label,
       status: p.unread === undefined ? undefined : p.unread ? "unread" : "read",
       flaggedMails: p.starred ? true : undefined,
+      // A listing leaves out archived and sent mail unless asked. With a folder given, only that folder is meant.
+      includearchive: label && !folder ? true : undefined,
+      includesent: label && !folder ? true : undefined,
       includeto: true,
       limit,
     };
     list = arr<ZMsg>(await z.request("mail", "GET", "messages/view", { query }));
+    full = list.length >= limit;
+    // That listing reads one folder. A search reaches the others; the listing stays for new mail the search may not show yet.
+    if (!folder && !p.labels) {
+      const key = p.starred ? "has:flags" : p.unread ? "newMails" : everywhere ? "fromDate:01-Jan-1970" : undefined;
+      if (key) {
+        // What the Inbox gave is still worth having.
+        const found = await searchFor([key]).catch((e) => {
+          if (!(e instanceof ZohoError)) throw e;
+          return undefined;
+        });
+        if (!found) note = "Only the Inbox was searched, because Zoho refused the wider search. Add in: to search another folder.";
+        else {
+          full ||= found.length >= limit;
+          const seen = new Set(list.map((m) => str(m.messageId)));
+          list = [...list, ...found.filter((m) => !seen.has(str(m.messageId)))].sort((x, y) => when(y) - when(x));
+          if (key === "newMails") note = "Outside the Inbox, unread mail comes from Zoho's new mail search, which may not list all of it.";
+        }
+      } else note = `Only the Inbox was searched${p.unread === false ? " for read mail" : ""}. Add in: to search another folder.`;
+    }
   }
   // Spam and Trash are left out unless asked for, as Gmail leaves them out.
   const hidden = a.include_spam_trash || p.anywhere || folder ? new Set<string>() : new Set([f.spam, f.trash]);
@@ -356,19 +377,23 @@ export async function search(ctx: ToolCtx, a: { query: string; max_results: numb
   const byThread = new Map<string, ZMsg[]>();
   for (const m of hits) byThread.set(threadOf(m), [...(byThread.get(threadOf(m)) ?? []), m]);
   const threads = [...byThread].slice(0, a.max_results).map(([id, msgs]) => {
-    const newest = msgs.reduce((x, y) => (when(y) > when(x) ? y : x));
+    // An unsent draft is not the latest message, unless the thread holds nothing else.
+    const real = msgs.filter((m) => str(m.folderId) !== f.drafts);
+    const newest = (real.length ? real : msgs).reduce((x, y) => (when(y) > when(x) ? y : x));
     return {
       thread_id: id,
       subject: str(newest.subject),
       from: fromOf(newest),
       date: isoOf(when(newest)),
       messages: Math.max(msgs.length, Number(str(newest.threadCount)) || 0),
+      ...(real.length < msgs.length ? { has_draft: true } : {}),
       ...(a.detail === "compact" ? {} : { labels: labelsOf(newest, f) }),
       snippet: a.detail === "compact" ? str(newest.summary).slice(0, 100) : str(newest.summary),
     };
   });
-  const more = byThread.size > a.max_results || list.length >= limit;
-  return { account: ctx.alias, threads, ...(more ? { more: true } : {}) };
+  const more = byThread.size > a.max_results || full;
+  if (full && threads.length < a.max_results && hits.length < list.length) note = [note, `Older messages were not checked for this.${p.labels ? "" : " Use an earlier before: date to reach them."}`].filter(Boolean).join(" ");
+  return { account: ctx.alias, threads, ...(more ? { more: true } : {}), ...(note ? { note } : {}) };
 }
 
 // ---- labels
@@ -428,13 +453,16 @@ export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: st
   const z = zoho(ctx);
   const has = (list: string[], n: string) => list.some((x) => x.toUpperCase() === n);
   // These are folders or states in Zoho, not labels, so they cannot be set here.
-  for (const n of [...a.add, ...a.remove]) {
-    if (["SPAM", "TRASH", "SENT", "DRAFT"].includes(n.toUpperCase())) throw new ToolError(`${n} cannot be set as a label on a Zoho account; use trash or untrash.`);
-  }
+  for (const n of [...a.add, ...a.remove]) refuseState(n, n, "Zoho", "Zoho Mail");
   const custom = (list: string[]) => list.filter((n) => !SYSTEM.includes(n.toUpperCase()));
   const add = await labelIds(z, custom(a.add));
   const remove = await labelIds(z, custom(a.remove));
   const { id, msgs } = await threadMessages(z, a.thread_id);
+  // Trash and Spam are not moved to the Inbox here. Checked first, so a refusal leaves nothing half done.
+  const stuck = has(a.add, "INBOX") ? msgs.filter((m) => [z.folders.trash, z.folders.spam].includes(str(m.folderId))) : [];
+  const where = "in Trash or Spam";
+  const how = "Use untrash for Trash; move Spam in Zoho Mail.";
+  if (stuck.length && !msgs.some(inInbox(z))) throw new ToolError(`This thread is ${where}, so modify_labels cannot move it to the Inbox. ${how}`);
   if (add.length) await update(z, "applyLabel", msgs, { labelId: add.map((l) => l.id), isArchive: true });
   if (remove.length) await update(z, "removeLabel", msgs, { labelId: remove.map((l) => l.id), isArchive: true });
   if (has(a.add, "UNREAD")) await update(z, "markAsUnread", msgs.filter((m) => !isUnread(m)));
@@ -445,7 +473,8 @@ export async function modifyLabels(ctx: ToolCtx, a: { thread_id: string; add: st
   if (has(a.remove, "INBOX")) await update(z, "archiveMails", msgs.filter((m) => str(m.folderId) === z.folders.inbox));
   if (has(a.add, "INBOX")) await update(z, "unArchiveMails", msgs.filter(inInbox(z)));
   const sys = (list: string[]) => list.filter((n) => SYSTEM.includes(n.toUpperCase())).map((n) => n.toUpperCase());
-  return done(ctx, id, [...sys(a.add), ...add.map((l) => l.name)], [...sys(a.remove), ...remove.map((l) => l.name)]);
+  const result = done(ctx, id, [...sys(a.add), ...add.map((l) => l.name)], [...sys(a.remove), ...remove.map((l) => l.name)]);
+  return stuck.length ? { ...result, note: `Messages ${where} were not moved. ${how}` } : result;
 }
 
 /** Moves the thread to Trash, skipping messages already there. A single message's thread id then names Trash. */
@@ -505,10 +534,10 @@ async function headersOf(z: ZohoClient, r: Ref): Promise<(name: string) => strin
  * Copies a message's attachments for a new message: each is downloaded and uploaded again. Attachments over the size limit
  * are listed in `skipped` and not copied.
  */
-async function carryAttachments(z: ZohoClient, r: Ref): Promise<{ attachments: Upload[]; skipped: string[] }> {
+async function carryAttachments(z: ZohoClient, r: Ref, list: AttInfo[]): Promise<{ attachments: Upload[]; skipped: string[] }> {
   const attachments: Upload[] = [];
   const skipped: string[] = [];
-  for (const att of await attachmentList(z, r)) {
+  for (const att of list) {
     const name = str(att.attachmentName).replace(/[\x00-\x1f\x7f/\\]/g, "").trim() || "attachment";
     const size = Number(att.attachmentSize);
     if (!Number.isFinite(size) || size > MAX_ATTACHMENT_BYTES) {
@@ -555,41 +584,49 @@ export async function createDraft(ctx: ToolCtx, a: DraftIn & { to: string[]; sub
 export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: string; html_body?: string; reply_all: boolean }) {
   const z = zoho(ctx);
   const { id, msgs } = await threadMessages(z, a.thread_id);
-  const received = msgs.filter((m) => str(m.folderId) !== z.folders.drafts);
-  const self = ctx.email.toLowerCase();
-  const isSelf = (address: string) => address.toLowerCase() === self;
-  // Replying to one's own sent message would address the draft to oneself; answer the last message from someone else.
-  const others = received.filter((m) => !isSelf(str(m.fromAddress)));
-  const last = others[others.length - 1] ?? received[received.length - 1];
-  if (!last) throw new ToolError("Thread has no messages to reply to.");
-  const fromSelf = isSelf(str(last.fromAddress));
-  // Reply to the sender (Reply-To if Zoho gave it). If the latest message is the owner's own, reply to its recipients instead.
-  // Reply-all adds the other To and Cc addresses, minus the owner and the primary recipients.
-  const primary = (fromSelf ? addrList(last.toAddress) : addrList(last.REPLYTO).length ? addrList(last.REPLYTO) : [{ name: "", address: str(last.fromAddress) }]).map((x) => x.address);
-  if (!primary.length) throw new ToolError("The message has no address to reply to.");
-  const rest = a.reply_all ? [...(fromSelf ? [] : addrList(last.toAddress)), ...addrList(last.ccAddress)].map((x) => x.address) : [];
-  const lower = primary.map((x) => x.toLowerCase());
-  const cc = [...new Set(rest)].filter((x) => !isSelf(x) && !lower.includes(x.toLowerCase()));
+  const sent = msgs.filter((m) => str(m.folderId) !== z.folders.drafts);
+  const kept = sent.filter((m) => ![z.folders.spam, z.folders.trash].includes(str(m.folderId)));
+  let unchecked: string | undefined;
+  const target = await replyTarget(kept.length ? kept : sent, ownerEntry(ctx.email), a.reply_all, {
+    ...headerEntries,
+    parties: (m) => ({ from: addrList(m.fromAddress), to: addrList(m.toAddress), cc: addrList(m.ccAddress), sent: str(m.folderId) === z.folders.sent }),
+    // A listing leaves the reply address out, so the headers are read, for this one message.
+    replyTo: async (m) => {
+      const header = await headersOf(z, refOf(m)).catch(() => undefined);
+      const value = header?.("Reply-To") ?? "";
+      // Every message has a From header, so an answer without one shows nothing.
+      if (!value && !header?.("From")) unchecked = "The reply address (Reply-To) of this message could not be checked, so it is not used. Check the address before sending.";
+      // Zoho escapes the brackets in a listing. Should it do so here too, "x@y.test&gt" must not pass for an address.
+      return mailboxes(value.includes("<") ? value : value.replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+    },
+  });
+  const last = target.message;
+  const to = target.to.map((x) => x.address);
+  const cc = target.cc.map((x) => x.address);
+  const skipped = kept.length === sent.length ? undefined
+    : kept.length ? "Messages in Spam or Trash were skipped when choosing who to reply to."
+    : "The whole thread is in Spam or Trash. Check the address before sending.";
+  const note = [unchecked, skipped, target.note].filter(Boolean).join(" ");
   // Zoho's reply action sets the subject and the reply headers itself.
   const d = await z.request<{ messageId?: string | number }>("mail", "POST", `messages/${enc(str(last.messageId))}`, {
     body: {
       action: a.reply_all ? "replyall" : "reply",
       mode: "draft",
       fromAddress: ctx.email,
-      toAddress: zAddrs(primary),
+      toAddress: zAddrs(to),
       ...(cc.length ? { ccAddress: zAddrs(cc) } : {}),
       content: a.html_body ?? a.body,
       mailFormat: a.html_body !== undefined ? "html" : "plaintext",
     },
   });
-  return { account: ctx.alias, draft_id: newDraftId(z, d), thread_id: id, to: primary, cc };
+  return { account: ctx.alias, draft_id: newDraftId(z, d), thread_id: id, to, cc, ...(note ? { note } : {}) };
 }
 
 /** Zoho cannot forward as a draft, so the draft is a new message that quotes the original and carries its attachments. */
 export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: string[]; body: string }) {
   const z = zoho(ctx);
   const { ref, data: m } = await locate<ZMsg>(z, parseRef(a.message_id, "message id"), "details");
-  const content = await z.request<{ content?: string }>("mail", "GET", path(ref, "content"));
+  const content = await contentOf(z, ref);
   const quoted = [
     "---------- Forwarded message ---------",
     `From: ${fromOf(m)}`,
@@ -597,9 +634,9 @@ export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: st
     `Subject: ${str(m.subject)}`,
     `To: ${fmtList(m.toAddress)}`,
     "",
-    asText(str(content.content)),
+    asText(content),
   ].join("\n");
-  const carried = hasAttachment(m) ? await carryAttachments(z, ref) : { attachments: [], skipped: [] };
+  const carried = hasAttachment(m) ? await carryAttachments(z, ref, await attachmentList(z, ref)) : { attachments: [], skipped: [] };
   const d = await z.request<{ messageId?: string | number }>("mail", "POST", "messages", {
     body: {
       ...messageFields(ctx, { to: a.to, subject: fwdSubject(str(m.subject)), body: a.body ? `${a.body}\n\n${quoted}` : quoted }),
@@ -609,17 +646,24 @@ export async function forwardDraft(ctx: ToolCtx, a: { message_id: string; to: st
   });
   const draftId = newDraftId(z, d);
   const skipped = carried.skipped.length ? { skipped_attachments: carried.skipped, note: `Attachments over the ${MAX_ATTACHMENT_BYTES} byte limit were not carried over.` } : {};
-  return { account: ctx.alias, draft_id: draftId, thread_id: `m${draftId}`, ...skipped };
+  const names = carried.attachments.map((x) => x.attachmentName);
+  return { account: ctx.alias, draft_id: draftId, thread_id: `m${draftId}`, ...(names.length ? { attachments: names } : {}), ...skipped };
 }
 
-/** A draft as Zoho holds it, with what is needed to write it again: recipients, reply headers and attachments. */
-async function readDraft(z: ZohoClient, draftId: string, withContent: boolean) {
+/** A draft as Zoho holds it, with what is needed to write it again: recipients, reply headers and attachments. A list in `given` replaces the draft's. */
+async function readDraft(z: ZohoClient, draftId: string, withContent: boolean, given: { to?: string[]; cc?: string[]; bcc?: string[] } = {}) {
   const { ref, m } = await draftOnly(z, draftId);
   const header = await headersOf(z, ref);
-  const content = withContent ? str((await z.request<{ content?: string }>("mail", "GET", path(ref, "content"))).content) : "";
-  const carried = hasAttachment(m) ? await carryAttachments(z, ref) : { attachments: [], skipped: [] };
+  const content = withContent ? await contentOf(z, ref) : "";
+  // Zoho lists inline images only when asked, and hasAttachment may not count them. A body without <img> shows none.
+  const info = !withContent || hasAttachment(m) || /<img\b/i.test(content)
+    ? await z.request<{ attachments?: AttInfo[]; inline?: AttInfo[] }>("mail", "GET", path(ref, "attachmentinfo"), { query: { includeInline: true } })
+    : {};
+  if (arr(info.inline).length) throw new ToolError("This draft has an image inside the text, which these tools cannot carry over. Finish it in Zoho Mail.");
+  const carried = hasAttachment(m) ? await carryAttachments(z, ref, arr<AttInfo>(info.attachments)) : { attachments: [], skipped: [] };
   // Dropping an attachment would change what the owner wrote, so a draft whose attachment cannot be carried is refused.
   if (carried.skipped.length) throw new ToolError(`This draft has an attachment over the ${MAX_ATTACHMENT_BYTES} byte limit, which these tools cannot carry over. Finish it in Zoho Mail.`);
+  const people = (raw: unknown) => allRead(addrList(raw), (address) => /^[^\s@]+@[^\s@]+$/.test(address), "Zoho Mail").map((x) => x.address);
   const reply = {
     ...(header("In-Reply-To") ? { inReplyTo: plain("In-Reply-To", header("In-Reply-To")) } : {}),
     ...(header("References") ? { refHeader: plain("References", header("References")) } : {}),
@@ -628,9 +672,9 @@ async function readDraft(z: ZohoClient, draftId: string, withContent: boolean) {
     ref,
     m,
     content,
-    to: addrList(m.toAddress).map((x) => x.address),
-    cc: addrList(m.ccAddress).map((x) => x.address),
-    bcc: addrList(header("Bcc")).map((x) => x.address),
+    to: given.to ?? people(m.toAddress),
+    cc: given.cc ?? people(m.ccAddress),
+    bcc: given.bcc ?? people(header("Bcc")),
     reply,
     attachments: carried.attachments,
   };
@@ -649,8 +693,8 @@ async function removeDraft(z: ZohoClient, r: Ref): Promise<boolean> {
 /** Zoho cannot change a draft, so a new one is written with the changes and the old one deleted. The draft id changes. */
 export async function updateDraft(ctx: ToolCtx, a: DraftIn & { draft_id: string; body: string }) {
   const z = zoho(ctx);
-  const old = await readDraft(z, a.draft_id, false);
-  const fields = messageFields(ctx, { to: a.to ?? old.to, cc: a.cc ?? old.cc, bcc: a.bcc ?? old.bcc, subject: a.subject ?? str(old.m.subject), body: a.body, html_body: a.html_body });
+  const old = await readDraft(z, a.draft_id, false, a);
+  const fields = messageFields(ctx, { to: old.to, cc: old.cc, bcc: old.bcc, subject: a.subject ?? str(old.m.subject), body: a.body, html_body: a.html_body });
   // The sender of an existing draft is not changed on update.
   const fromAddress = str(old.m.fromAddress) || ctx.email;
   const d = await z.request<{ messageId?: string | number }>("mail", "POST", "messages", {

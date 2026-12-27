@@ -1,12 +1,12 @@
-// Providers for local.mjs: the test fakes, plus the state the live cases need and the shared fakes do not keep (Gmail drafts and search,
+// Providers for the local runs: the test fakes, plus the state the live cases need and the shared fakes do not keep (Gmail drafts and search,
 // office files made through the API, mail passing between accounts). No network. All values are fake.
 import { http, HttpResponse } from "msw";
 import { fake, fakeResponse, gmailMessage, registerGoogleArea } from "../fake-google";
 import { FOLDER_IDS, MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "../fake-microsoft";
-import { ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_FOLDER_IDS, zohoFake, zohoMessage } from "../fake-zoho";
+import { ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_FOLDER_IDS, zohoFake, zohoMessage, zohoResource } from "../fake-zoho";
 import { officeFake } from "../fake-zoho-office";
 
-export { fake, msFake, zohoFake, MS_CLIENT_ID, MS_CLIENT_SECRET, ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET };
+export { fake, msFake, zohoFake, gmailMessage, msMessage, zohoMessage, MS_CLIENT_ID, MS_CLIENT_SECRET, ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET };
 
 /** Set by local.mjs to prove that the runner notices a provider that does not do what it says. */
 export const faults = { ignoreEventChanges: false, watch: (_request: Request): void => {} };
@@ -44,6 +44,8 @@ function parseRaw(raw: string) {
 function putThread(email: string, m: { threadId?: string; from: string; to: string; subject: string; body: string; label: string }) {
   const id = nextId("m"), threadId = m.threadId ?? nextId("t");
   const thread = [gmailMessage({ id, threadId, from: m.from, to: m.to, subject: m.subject, body: m.body, messageId: `<${id}@example.test>`, labels: [m.label], date: new Date().toUTCString() })];
+  // The shared fake gives every message a PDF; a draft written here has none.
+  if (m.label === "DRAFT") thread[0].payload.parts.length = 1;
   const box = mailboxOf(email), i = box.findIndex((t) => t[0].threadId === threadId);
   if (i < 0) box.push(thread); else box[i] = thread;
   return { id, threadId };
@@ -237,7 +239,7 @@ const zohoFolder = http.get(/^https:\/\/www\.zohoapis\.com\.au\/workdrive\/api\/
 const contents = new Map<string, ArrayBuffer>();
 const shares = new Map<string, { email_id: string; role_id: string }[]>();
 const workdrive = (email: string, id: string, name: string) =>
-  (zohoFake.workdriveFiles[email] ??= []).push({ type: "files", id, attributes: { name, type: "file", owner: String(zohoFake.mailboxes[email].zuid) } });
+  (zohoFake.workdriveFiles[email] ??= []).push(zohoResource(zohoFake.mailboxes[email].zuid, id, { name }));
 
 const zohoWriter = http.all(/^https:\/\/www\.zohoapis\.com\.au\/writer\/api\/v1\//, async ({ request }) => {
   const url = new URL(request.url), [kind, id] = url.pathname.split("/").slice(4);
@@ -300,8 +302,11 @@ const zohoShow = http.all(/^https:\/\/show\.zoho\.com\.au\/api\/v1\/presentation
   return ok({ slides: deck.slides.filter((s) => !ids || ids.includes(s.id)).map((s) => ({ slide_id: s.id, content: ids ? { graphic_objects: [{ shape: { text: { paragraphs: [{ portions: [{ text: s.text }] }] } } }] } : {} })) });
 });
 
-const zohoShares = http.get(/^https:\/\/www\.zohoapis\.com\.au\/workdrive\/api\/v1\/files\/[^/]+\/permissions$/, ({ request }) =>
-  HttpResponse.json({ data: (shares.get(request.url.split("/").at(-2)!) ?? []).map((a) => ({ id: nextId("share"), type: "permissions", attributes: { ...a, shared_type: "personal" } })) }));
+const zohoShares = http.get(/^https:\/\/www\.zohoapis\.com\.au\/workdrive\/api\/v1\/files\/[^/]+\/permissions$/, ({ request }) => {
+  const made = shares.get(request.url.split("/").at(-2)!);
+  // With nothing shared here, the shared fake answers, with the user's own entry for My Folders.
+  return made && HttpResponse.json({ data: made.map((a) => ({ id: nextId("share"), type: "permissions", attributes: { ...a, shared_type: "personal" } })) });
+});
 
 const zohoDownload = http.get(/^https:\/\/download\.zoho\.com\.au\/v1\/workdrive\/download\//, ({ request }) => {
   const bytes = contents.get(new URL(request.url).pathname.split("/").at(-1)!);

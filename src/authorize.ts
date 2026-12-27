@@ -2,7 +2,7 @@
 // Both prove identity with Google (google.ts) and allow only addresses in OWNER_EMAILS. The first owner sign-in marks the server claimed in the Hub.
 // Tokens for MCP clients are issued by the OAuth provider library; this file runs the consent and upstream steps.
 import { AuthorizationError, CimdFetchError, authorizationErrorRedirect, type ConsentDescription } from "@cloudflare/workers-oauth-provider";
-import { randomToken } from "./crypto";
+import { randomToken, tokenKeyOk } from "./crypto";
 import { installedAreas } from "./features";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { setupState } from "./setup";
@@ -45,10 +45,10 @@ function errorPage(e: unknown): Response {
   throw e;
 }
 
-// Null when all required secrets are set. Otherwise a redirect to the home page, which shows setup (GET while setup is open), or else a 503 page listing the names, never the values.
+// Null when all required secrets are set and TOKEN_KEY can be used. Otherwise a redirect to the home page, which shows setup (GET while setup is open), or else a 503 page listing the names, never the values.
 function notReady(env: Env, request: Request): Response | null {
   const missing = missingSecrets(env);
-  if (!missing.length) return null;
+  if (!missing.length) return tokenKeyOk(env.TOKEN_KEY) ? null : page("Setup needed", "<p>The secret TOKEN_KEY is not valid. Set it to base64 of exactly 32 bytes.</p>", 503);
   if (request.method === "GET" && setupState(env) === "open") return redirect("/");
   return page("Setup needed", `<p>These secrets are not set: ${escapeHtml(missing.join(", "))}.</p>`, 503);
 }
@@ -70,7 +70,8 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       return res;
     }
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-    const form = await request.formData();
+    const form = await request.formData().catch(() => null);
+    if (!form) return page("Cannot continue", "<p>The form could not be read.</p>", 400);
     const handle = String(form.get("handle") ?? "");
     if (form.get("decision") !== "approve") {
       const denied = await oauth.denyConsent(request, handle);

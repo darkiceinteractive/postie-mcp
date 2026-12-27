@@ -44,6 +44,14 @@ describe("staged person search", () => {
     expect(JSON.stringify(result)).not.toContain("secret error");
   });
 
+  it("tells a search it had no requests for from one that failed, and names the address", async () => {
+    const result = await findPerson(input({ email: "one@example.test" }), async tool =>
+      tool === "search" ? { ok: false, text: "", unsearched: true } : tool === "list_events" ? { ok: false, text: "" } : ok({}), () => true, ["work"]) as any;
+    const of = (area: string) => result.coverage.find((x: any) => x.area === area);
+    expect(of("search")).toEqual({ account: "work", area: "search", state: "not searched: request limit reached", note: "Mail with one@example.test was not searched. Search again with that email and area mail." });
+    expect(of("list_events").state).toBe("failed");
+  });
+
   it("rejects query syntax, limits dates and supports area continuation", async () => {
     expect(() => input({ name: 'John" OR from:other' })).toThrow();
     expect(() => input({ email: 'a@example.test OR other' })).toThrow();
@@ -78,5 +86,52 @@ describe("staged person search", () => {
     }, () => true, ["a", "b", "c", "d", "e"]);
     expect(tools).toEqual(["search", "search", "search", "search", "search"]);
     expect(peak).toBeLessThanOrEqual(3);
+  });
+});
+
+describe("one person, several addresses and spellings", () => {
+  const run = async (name: string, contacts: unknown[], extra: Record<string, unknown> = {}) => {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const result = await findPerson(input({ name, ...extra }), async (tool, args) => {
+      calls.push([tool, args]);
+      if (tool === "search_contacts") return ok({ contacts });
+      if (tool === "search") return ok({ threads: [{ thread_id: "shared" }, { thread_id: String(args.query) }] });
+      if (tool === "list_events") return ok({ events: [{ id: "e1", attendees: [{ email: "sam@home.test" }] }] });
+      return ok({ files: [] });
+    }, () => true, ["work"]) as any;
+    return { result, calls, queries: calls.filter(([tool]) => tool === "search").map(([, args]) => args.query) };
+  };
+
+  it("searches each address of one contact, listing a thread once", async () => {
+    const { result, queries } = await run("Sam Lee", [{ id: "c1", name: "Sam Lee", emails: ["sam@work.test", "sam@home.test"] }]);
+    expect(result).toMatchObject({ ambiguous: false, person: { email: "sam@work.test" } });
+    expect(queries).toEqual(["sam@work.test", "sam@home.test"]);
+    expect(result.mail.map((m: any) => m.thread_id)).toEqual(["shared", "sam@work.test", "sam@home.test"]);
+    expect(result.appointments).toHaveLength(1);
+  });
+
+  it("joins contacts that share an address, and keeps unrelated ones apart", async () => {
+    const two = [{ id: "c1", name: "Sam Lee", emails: ["a@example.test"] }, { id: "c2", name: "Sam Lee", emails: ["b@example.test"] }];
+    expect((await run("Sam Lee", two)).result.ambiguous).toBe(true);
+    const joined = await run("Sam Lee", [...two, { id: "c3", name: "Sam Lee", emails: ["b@example.test", "a@example.test"] }]);
+    expect(joined.result.ambiguous).toBe(false);
+    expect([...joined.queries].sort()).toEqual(["a@example.test", "b@example.test"]);
+  });
+
+  it.each(["Siobhan O’Brien", "प्रिया शर्मा", "สมหญิง ใจดี", "José".normalize("NFD")])("accepts the name %s", (name) => {
+    expect(input({ name }).name).toBe(name.normalize("NFC"));
+  });
+
+  it("uses an address with an apostrophe, given or found on the contact", async () => {
+    const contacts = [{ id: "c1", name: "Pat Brien", emails: ["pat.o'brien@example.test"] }];
+    for (const extra of [{}, { email: "pat.o'brien@example.test" }]) {
+      const { result, queries } = await run("Pat Brien", contacts, extra);
+      expect(result.ambiguous).toBe(false);
+      expect(queries).toEqual(["pat.o'brien@example.test"]);
+    }
+  });
+
+  it("matches a stored name in another Unicode form or apostrophe style", async () => {
+    expect((await run("José O'Ruiz", [{ id: "c1", name: "José O’Ruiz".normalize("NFD"), emails: ["j@example.test"] }])).result.candidates).toHaveLength(1);
   });
 });

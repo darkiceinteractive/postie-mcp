@@ -41,7 +41,8 @@ const FOLDER_LIST = [
   { folderId: ZOHO_FOLDER_IDS.archive, folderName: "Archive", folderType: "Archive" },
 ].map((f) => ({ ...f, path: `/${f.folderName}`, isArchived: 0, imapAccess: true, VW: false, HIDE: false, folderIcon: "default", URI: `${ZOHO_MAIL}/api/accounts/x/folders/${f.folderId}` }));
 
-export type FakeZohoAttachment = { attachmentId: string; attachmentName: string; attachmentSize: number; data: string };
+// An attachment with a `cid` is an inline image: listed only with includeInline, and not counted by hasAttachment.
+export type FakeZohoAttachment = { attachmentId: string; attachmentName: string; attachmentSize: number; data: string; cid?: string };
 
 export type FakeZohoMsg = {
   messageId: string;
@@ -118,7 +119,7 @@ export function zohoMessage(m: {
     sentDateInGMT: time,
     status: m.read ? "1" : "0",
     flagid: m.flag ?? "flag_not_set",
-    hasAttachment: m.attachments?.length ? "1" : "0",
+    hasAttachment: m.attachments?.some((a) => !a.cid) ? "1" : "0",
     priority: "3",
     size: String(m.body.length),
     content: m.body,
@@ -129,6 +130,17 @@ export function zohoMessage(m: {
     headers: m.headers ?? {},
   };
 }
+
+/** A WorkDrive file or folder as the real service describes one in My Folders. `owner` is one number for the whole account and never the user's own. */
+export const zohoResource = (zuid: number | string, id: string, attributes: Record<string, unknown> = {}) => ({
+  type: "files", id,
+  attributes: {
+    name: id, type: "file", is_folder: attributes.type === "folder", status: 1, is_published: false, role_id: 1,
+    creator: String(zuid), created_by: "Zoho User", owner: "1029384756", parent_id: "space", library_id: "space", org_id: "org", share_data: [], ...attributes,
+  },
+});
+/** My Folders itself, which /files does not call a folder. */
+export const zohoPrivateSpace = (zuid: number | string) => zohoResource(zuid, "space", { type: "privatespace", parent_id: "org", library_id: "org-library" });
 
 export interface FakeZohoMailbox {
   accountId: string;
@@ -177,6 +189,12 @@ export const zohoFake = {
   categoryRows: {} as Record<string, { category_id: string; category_name: string }[]>,
   calendarEvents: {} as Record<string, any[]>,
   workdriveFiles: {} as Record<string, any[]>,
+  // External share links by file or folder id, as `attributes` of each link.
+  workdriveLinks: {} as Record<string, Record<string, unknown>[]>,
+  // Direct shares, in the same way.
+  workdriveShares: {} as Record<string, Record<string, unknown>[]>,
+  /** Ids whose details answer 500. */
+  workdriveDown: new Set<string>(),
   rejectServiceTokenOnce: false,
   tokenForms: [] as Record<string, string>[],
   seq: 0,
@@ -204,6 +222,9 @@ export const zohoFake = {
     this.categoryRows = {};
     this.calendarEvents = {};
     this.workdriveFiles = {};
+    this.workdriveLinks = {};
+    this.workdriveShares = {};
+    this.workdriveDown.clear();
     this.rejectServiceTokenOnce = false;
     this.tokenForms = [];
     this.seq = 0;
@@ -227,6 +248,12 @@ const fail = (status: number, data: Record<string, string>, description = status
 // Access tokens are "zat-" + the refresh token; refresh tokens are "zrt-<email>".
 const mailboxOf = (req: Request) => (req.headers.get("authorization") ?? "").replace(/^Zoho-oauthtoken zat-zrt-/, "");
 
+const summaryItem = (q: URLSearchParams) => (m: FakeZohoMsg) => {
+  const item: Record<string, unknown> = listItem(m);
+  if (q.get("includeto") !== "true") delete item.toAddress;
+  return item;
+};
+
 const listItem = (m: FakeZohoMsg) => {
   const { content: _c, mailFormat: _f, archived: _a, labelIds: _l, attachments: _t, headers: _h, threadId, ...rest } = m;
   return { ...rest, calendarType: 0, status2: "0", hasInline: "false", ...(threadId ? { threadId, threadCount: "2" } : {}) };
@@ -240,11 +267,13 @@ function parseDmy(s: string): number {
 }
 
 // Search keys are terms joined with "::". A bare word is refused, as the live API refused it.
+// Spam and Trash are searched only with inclspamtrash:true, as Zoho documents.
 function search(box: FakeZohoMailbox, key: string): FakeZohoMsg[] | null {
-  if (key === "newMails") return box.messages.filter((m) => m.status === "0");
   if (key.includes(":or:")) return [];
-  let out = [...box.messages];
-  for (const term of key.split("::")) {
+  const terms = key.split("::");
+  let out = terms.includes("inclspamtrash:true") ? [...box.messages] : box.messages.filter((m) => m.folderId !== ZOHO_FOLDER_IDS.spam && m.folderId !== ZOHO_FOLDER_IDS.trash);
+  for (const term of terms) {
+    if (term === "inclspamtrash:true") continue;
     const i = term.indexOf(":");
     if (i <= 0) {
       if (term === "newMails") {
@@ -263,6 +292,7 @@ function search(box: FakeZohoMailbox, key: string): FakeZohoMsg[] | null {
     else if (op === "entire") out = out.filter((m) => has(m.subject) || has(m.content) || has(m.fromAddress));
     else if (op === "in") out = out.filter((m) => FOLDER_LIST.find((f) => f.folderId === m.folderId)?.folderName.toLowerCase() === val);
     else if (op === "has" && val === "attachment") out = out.filter((m) => m.attachments.length > 0);
+    else if (op === "has" && val === "flags") out = out.filter((m) => m.flagid !== "flag_not_set");
     else if (op === "fromdate") out = out.filter((m) => Number(m.receivedTime) >= parseDmy(term.slice(i + 1)));
     else if (op === "todate") out = out.filter((m) => Number(m.receivedTime) < parseDmy(term.slice(i + 1)) + 86_400_000);
     else return null;
@@ -447,11 +477,11 @@ async function mailApi(request: Request): Promise<Response> {
     }
     return ok(box.labels.map((l, i) => ({ ...l, sequence: i + 1, tagId: l.labelId })));
   }
-  if (p === "messages/view" && request.method === "GET") return ok(view(box, url.searchParams).map(listItem));
+  if (p === "messages/view" && request.method === "GET") return ok(view(box, url.searchParams).map(summaryItem(url.searchParams)));
   if (p === "messages/search" && request.method === "GET") {
     const hits = search(box, url.searchParams.get("searchKey") ?? "");
     if (!hits) return fail(400, { moreInfo: "Invalid search query" });
-    return ok(hits.slice(0, Math.min(200, Number(url.searchParams.get("limit") ?? 10))).map(listItem));
+    return ok(hits.slice(0, Math.min(200, Number(url.searchParams.get("limit") ?? 10))).map(summaryItem(url.searchParams)));
   }
   if (p === "updatemessage" && request.method === "PUT") return updateMessages(box, body ?? {});
   if (p === "messages/attachments" && request.method === "POST") {
@@ -516,13 +546,19 @@ async function mailApi(request: Request): Promise<Response> {
     }
     if (request.method !== "GET") return fail(404, { errorCode: "INVALID_INPUT" });
     if (what === "details") return ok(listItem(msg));
-    if (what === "content") return ok({ messageId: Number(msg.messageId), content: msg.content });
+    // Quoted blocks come only with includeBlockContent.
+    if (what === "content") return ok({ messageId: Number(msg.messageId), content: url.searchParams.get("includeBlockContent") === "true" ? msg.content : msg.content.replace(/<blockquote[\s\S]*<\/blockquote>/gi, "") });
     if (what === "header") {
       const h: Record<string, string[]> = { From: [msg.fromAddress], To: [msg.toAddress], Subject: [msg.subject], "Message-ID": [`<${msg.messageId}@zohomail.test>`] };
       for (const [k, v] of Object.entries(msg.headers)) h[k] = [v];
+      // The answer is one block of text unless raw=false asks for it by name.
+      if (url.searchParams.get("raw") !== "false") return ok({ headerContent: Object.entries(h).flatMap(([k, list]) => list.map((v) => `${k}: ${v}\r\n`)).join(""), messageId: Number(msg.messageId) });
       return ok({ headerContent: h, messageId: Number(msg.messageId) });
     }
-    if (what === "attachmentinfo") return ok({ attachments: msg.attachments.map(({ data: _d, ...a }) => a), messageId: msg.messageId });
+    if (what === "attachmentinfo") {
+      const listed = msg.attachments.map(({ data: _d, ...a }) => a);
+      return ok({ attachments: listed.filter((a) => !a.cid), ...(url.searchParams.get("includeInline") === "true" ? { inline: listed.filter((a) => a.cid) } : {}), messageId: msg.messageId });
+    }
     if (what?.startsWith("attachments/")) {
       const att = msg.attachments.find((a) => a.attachmentId === m![4]);
       if (!att) return fail(404, { errorCode: "INVALID_ATTACHMENT" });
@@ -565,32 +601,42 @@ const handlers = [
     zohoFake.serviceCalls.push({ host: url.host, path, mailbox });
     const box = zohoFake.mailboxes[mailbox];
     if (!box || request.headers.get("accept") !== "application/vnd.api+json") return fail(401, { errorCode: "INVALID_REQUEST" });
-    const file = { type: "files", id: "doc", attributes: { name: "Document", type: "file", owner: String(box.zuid) } };
-    const files = zohoFake.workdriveFiles[mailbox] ??= [file];
+    const files = zohoFake.workdriveFiles[mailbox] ??= [zohoResource(box.zuid, "doc", { name: "Document" })];
+    const libraryOf = (parent: unknown) => files.find(f => f.id === parent)?.attributes.library_id ?? "space";
     const fileMatch = /^\/files\/([A-Za-z0-9_-]+)$/.exec(path);
-    if (fileMatch && request.method === "GET") return HttpResponse.json({ data: files.find(f => f.id === fileMatch[1]) });
+    // "folder" is a folder that exists without being listed among the files.
+    if (fileMatch && request.method === "GET") {
+      if (zohoFake.workdriveDown.has(fileMatch[1])) return fail(500, { errorCode: "INTERNAL_ERROR" });
+      const found = [...files, zohoResource(box.zuid, "folder", { name: "Folder", type: "folder" }), zohoPrivateSpace(box.zuid)].find(f => f.id === fileMatch[1]);
+      return found ? HttpResponse.json({ data: found }) : fail(404, { errorCode: "NOT_FOUND" });
+    }
     if (fileMatch && request.method === "PATCH") {
       const data = await request.json() as any;
       const target = files.find(f => f.id === fileMatch[1]);
       if (!target) return fail(404, { errorCode: "NOT_FOUND" });
-      Object.assign(target.attributes, data.data.attributes);
+      const changes = data.data.attributes;
+      Object.assign(target.attributes, changes, changes.parent_id ? { library_id: libraryOf(changes.parent_id) } : {});
       return HttpResponse.json({ data: [target] });
     }
     if (path === "/files" && request.method === "POST") {
       const data = await request.json() as any;
-      const created = { type: "files", id: `folder${++zohoFake.seq}`, attributes: { ...data.data.attributes, type: "folder", owner: String(box.zuid) } };
+      const created = zohoResource(box.zuid, `folder${++zohoFake.seq}`, { ...data.data.attributes, type: "folder", library_id: libraryOf(data.data.attributes.parent_id) });
       files.push(created); return HttpResponse.json({ data: [created] });
     }
     if (path === "/upload" && request.method === "POST") {
       const form = await request.formData();
-      const created = { type: "files", id: `upload${++zohoFake.seq}`, attributes: { name: decodeURIComponent(String(form.get("filename"))), type: "file", parent_id: String(form.get("parent_id")), owner: String(box.zuid) } };
+      const parent = String(form.get("parent_id"));
+      const created = zohoResource(box.zuid, `upload${++zohoFake.seq}`, { name: decodeURIComponent(String(form.get("filename"))), parent_id: parent, library_id: libraryOf(parent) });
       files.push(created); return HttpResponse.json({ data: [{ attributes: { resource_id: created.id } }] });
     }
     if (path === "/permissions" && request.method === "POST") {
       const data = await request.json() as any;
       return HttpResponse.json({ data: [{ id: `permission${++zohoFake.seq}`, type: "permissions", attributes: data.data.attributes }] });
     }
-    if (path === "/files/doc/permissions") return HttpResponse.json({ data: [] });
+    const sharesMatch = /^\/files\/([A-Za-z0-9_-]+)\/permissions$/.exec(path);
+    if (sharesMatch) return HttpResponse.json({ data: (zohoFake.workdriveShares[sharesMatch[1]] ?? (sharesMatch[1] === "space" ? [{ share_to: String(box.zuid), role_id: 0, shared_type: "zz", is_expired: false }] : [])).map((attributes, i) => ({ type: "permissions", id: `share${i}`, attributes })) });
+    const linksMatch = /^\/files\/([A-Za-z0-9_-]+)\/links$/.exec(path);
+    if (linksMatch) return HttpResponse.json({ data: (zohoFake.workdriveLinks[linksMatch[1]] ?? []).map((attributes, i) => ({ type: "links", id: `link${i}`, attributes })) });
     if (path === `/users/${box.zuid}/teams`) return HttpResponse.json({ data: [{ id: "work", type: "teams", attributes: {} }] });
     if (path === "/teams/work/currentuser") return HttpResponse.json({ data: { id: "member", type: "users", attributes: {} } });
     if (path === "/users/member/privatespace") return HttpResponse.json({ data: { id: "space", type: "privatespace", attributes: {} } });
@@ -622,10 +668,13 @@ const handlers = [
       if (path === "/calendars/main/events" && request.method === "GET") return HttpResponse.json({ events: events.length ? events : [{ message: "No events found." }] });
       const match = /^\/calendars\/main\/events\/([^/]+)$/.exec(path);
       if (match) {
-        const found = events.find(e => e.uid === match[1]);
+        const data = JSON.parse(url.searchParams.get("eventdata") ?? "{}");
+        // Occurrences share the uid of their series. A change that names no recurrenceid reaches all of them.
+        const reached = events.filter(e => e.uid === match[1] && (!data.recurrenceid || e.recurrenceid === data.recurrenceid));
+        const found = reached[0];
         if (!found) return fail(404, { errorCode: "NOT_FOUND" });
-        if (request.method === "PATCH") { Object.assign(found, JSON.parse(url.searchParams.get("eventdata") ?? "{}")); return HttpResponse.json({ events: [found] }); }
-        if (request.method === "DELETE") { events.splice(events.indexOf(found), 1); return HttpResponse.json({ events: [{ ...found, estatus: "deleted" }] }); }
+        if (request.method === "PATCH") { for (const e of reached) Object.assign(e, data); return HttpResponse.json({ events: [found] }); }
+        if (request.method === "DELETE") { for (const e of reached) events.splice(events.indexOf(e), 1); return HttpResponse.json({ events: [{ ...found, estatus: "deleted" }] }); }
         return HttpResponse.json({ events: [found] });
       }
     } else {

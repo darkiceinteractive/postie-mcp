@@ -163,7 +163,8 @@ describe("account page in headless Chrome", { skip }, () => {
     const outgoing = [];
     await send("Network.enable");
     const unsubscribe = cdp.on(event => {
-      if (event.method === "Network.requestWillBeSent") outgoing.push(event.params.request.url);
+      // Chrome asks for the icon by itself, sometimes only now.
+      if (event.method === "Network.requestWillBeSent" && event.params.request.url !== base + "/favicon.ico") outgoing.push(event.params.request.url);
     });
     const filter = (query, area) => ev(`(() => {
       document.getElementById("area").value = ${JSON.stringify(area)};
@@ -576,6 +577,47 @@ describe("account page in headless Chrome", { skip }, () => {
       await waitFor("document.getElementById('notice').hidden === false", "notice");
       assert.match(await ev("document.getElementById('notice').textContent"), /Google did not confirm the revoke/);
       assert.equal((await info()).length, 11);
+    });
+  });
+
+  describe("webhooks", () => {
+    const items = () => ev("JSON.stringify([...document.querySelectorAll('[aria-labelledby=webhooks-h] li')].map((li) => li.innerText))").then(JSON.parse);
+
+    test("lists what each one watches, where it sends and its state, and removes one after asking", async () => {
+      await visit("three");
+      const [mail, calendar] = await items();
+      assert.match(mail, /New mail, work \(m\.reyes@northwind\.example\.test\)/);
+      assert.match(mail, /Only mail from "bank"/);
+      assert.match(mail, /Sends to hooks\.example\.test/);
+      assert.match(mail, /Does not expire/);
+      assert.match(mail, /Active\s+Last error: the receiver refused a message/);
+      assert.match(calendar, /Calendar changes, personal/);
+      assert.match(calendar, /Expires .*2026/);
+      assert.match(calendar, /Paused: Calendar is not enabled on this server\./);
+
+      const remove = () => ev(`setTimeout(() => document.querySelector('${fkSel("sub_00000000000000000000000a|remove")}').click(), 0)`);
+      dialogAnswer = false;
+      await remove();
+      await waitUntil(() => dialogs.length === 1, "confirmation dialog");
+      assert.match(dialogs[0], /hooks\.example\.test/);
+      await settle();
+      assert.deepEqual(requests, []);
+      dialogAnswer = true;
+      await remove();
+      await waitFor("document.querySelectorAll('[aria-labelledby=webhooks-h] li').length === 2", "webhook removed");
+      assert.deepEqual(requests, [{ method: "DELETE", path: "/api/webhooks/sub_00000000000000000000000a" }]);
+    });
+
+    test("every Remove button stays on screen beside a 200-character filter, and the list is absent when there are none", async () => {
+      for (const width of [1280, 390, 320]) {
+        await visit("three", { width, height: 800 });
+        const m = await ev("JSON.stringify({ sw: document.documentElement.scrollWidth, iw: innerWidth, right: [...document.querySelectorAll('[aria-labelledby=webhooks-h] li button')].map((b) => b.getBoundingClientRect().right) })").then(JSON.parse);
+        assert.ok(m.sw <= width && m.iw === width, `page is ${m.sw}px wide in a ${width}px viewport (innerWidth ${m.iw})`);
+        assert.equal(m.right.length, 3);
+        assert.ok(m.right.every((x) => x <= width), `Remove buttons end at ${m.right.join(", ")} in a ${width}px viewport`);
+      }
+      await visit("twelve");
+      assert.equal(await ev("!!document.getElementById('webhooks-h')"), false);
     });
   });
 

@@ -13,8 +13,8 @@ import { MS_SCOPES } from "./microsoft";
 import { ZOHO_SCOPES } from "./zoho";
 import * as outlook from "./outlook-tools";
 import * as zoho from "./zoho-tools";
-import { buildMessage, threadIds, toRaw } from "./mime";
-import { MAX_ATTACHMENT_BYTES, ToolError, headerAddresses, splitAddresses, stringList, untrusted } from "./tool-common";
+import { buildMessage, isAddrSpec, threadIds, toRaw } from "./mime";
+import { MAX_ATTACHMENT_BYTES, ToolError, allRead, headerEntries, htmlToText, mailboxes, ownerEntry, refuseState, replyTarget, stringList, untrusted } from "./tool-common";
 
 /** Gmail OAuth scopes. Each tool row names the one it needs. */
 export const SCOPES = {
@@ -41,6 +41,7 @@ export interface AccountSummary {
   provider: Provider;
   isDefault: boolean;
   status: string;
+  problem?: string;
 }
 
 /**
@@ -90,6 +91,8 @@ export interface ToolDef {
   budgeted?: boolean;
   fitBudget?: (args: any, perAccount: number) => { args: any; note?: string };
   withAttendees?: (ctx: ToolCtx, args: any) => Promise<boolean>;
+  // Checks the folder something is about to go into, and reports whether other people can see it.
+  intoShared?: (ctx: ToolCtx, args: any) => Promise<boolean>;
   readOnly?: boolean;
   destructive?: boolean;
   chat?: boolean;
@@ -123,7 +126,10 @@ type Msg = { id: string; threadId: string; labelIds?: string[]; snippet?: string
 
 const header = (m: Msg, name: string) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 // A header the provider returned folded, back on one line. buildMessage refuses the line breaks and tabs.
-const unfolded = (m: Msg, name: string) => header(m, name).replace(/\r?\n(?=[ \t])/g, "").replace(/\t/g, " ");
+const unfold = (value: string) => value.replace(/\r?\n(?=[ \t])/g, "").replace(/\t/g, " ");
+const unfolded = (m: Msg, name: string) => unfold(header(m, name));
+// An address header is sometimes there more than once.
+const people = (m: Msg, name: string) => (m.payload?.headers ?? []).filter((h) => h.name.toLowerCase() === name.toLowerCase()).flatMap((h) => mailboxes(h.value));
 // The sender chose these characters and buildMessage refuses them, which would block the reply or forward.
 const receivedSubject = (m: Msg) => unfolded(m, "Subject").replace(/[\x80-\x9f\u2028\u2029]/g, "");
 const decodeUtf8 = (b64: string) => new TextDecoder().decode(fromB64(b64));
@@ -134,32 +140,64 @@ function walk(part: Part | undefined, fn: (p: Part) => void) {
   for (const child of part.parts ?? []) walk(child, fn);
 }
 
-/** Rough HTML to text for the fallback when a message has no text/plain part. It strips tags and decodes a few entities only. */
-function htmlToText(html: string): string {
-  return html
-    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, "")
-    .replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+// `gap` says a bracketed placeholder stands in the text for something left out.
+type Text = { text: string; gap?: boolean };
+const EMAIL_NOT_SHOWN: Text = { text: "[An attached email is not shown.]", gap: true };
+
+const isFile = (p: Part) => !!p.filename && !p.mimeType?.startsWith("multipart/");
+
+/** The order in which alternatives are tried, found without decoding any: 0 plain text, 1 HTML, 2 holds text that was not returned, 3 no text. */
+function rank(p: Part): number {
+  if (isFile(p)) return 3;
+  if (p.mimeType === "message/rfc822") return 2;
+  if (p.parts?.length) {
+    const ranks = p.parts.map(rank).filter((r) => r < 3);
+    if (!ranks.length) return 3;
+    return p.mimeType === "multipart/alternative" ? Math.min(...ranks) : Math.max(...ranks);
+  }
+  if (p.mimeType !== "text/plain" && p.mimeType !== "text/html") return 3;
+  if (!p.body?.data) return p.body?.attachmentId ? 2 : 3;
+  return p.mimeType === "text/plain" ? 0 : 1;
 }
 
-/** The plain text of a Gmail message: the first text/plain part, else the first text/html part as text. Attachment parts are skipped. */
+/**
+ * Alternatives are one text in several forms, so the first with any text is used. Other multiparts are pieces of the message, so all are joined.
+ * Files and attached emails are not part of the sender's text and are never opened.
+ */
+function partText(p: Part): Text {
+  if (isFile(p)) return { text: "" };
+  // Without a filename it is not listed under attachments either, so the reader is told.
+  if (p.mimeType === "message/rfc822") return EMAIL_NOT_SHOWN;
+  if (p.parts?.length) {
+    if (p.mimeType === "multipart/alternative") {
+      const ranked = p.parts.map((part) => ({ part, rank: rank(part) })).sort((a, b) => a.rank - b.rank);
+      for (const { part } of ranked) {
+        const t = partText(part);
+        if (t.text.trim()) return t;
+      }
+      return { text: "" };
+    }
+    const found = p.parts.map(partText).filter((t) => t.text.trim());
+    return { text: found.map((t) => t.text).join("\n\n"), gap: found.some((t) => t.gap) };
+  }
+  if (p.mimeType !== "text/plain" && p.mimeType !== "text/html") return { text: "" };
+  // Gmail keeps a very large part apart, under an attachment id and with no data.
+  if (!p.body?.data) return p.body?.attachmentId ? { text: "[Part of the message text was too large to return. Read it in Gmail.]", gap: true } : { text: "" };
+  const text = decodeUtf8(p.body.data);
+  return { text: p.mimeType === "text/plain" ? text : htmlToText(text) };
+}
+
+/** The text of a whole message. One that is only an attached email must not read as empty. */
+function messageText(m: Msg): Text {
+  const found = partText(m.payload ?? {});
+  let email = false;
+  if (!found.text.trim()) walk(m.payload, (p) => (email ||= p.mimeType === "message/rfc822"));
+  return email ? EMAIL_NOT_SHOWN : found;
+}
+
+/** The text of a Gmail message, with HTML turned into text where there is no plain form. */
 export function bodyText(m: Msg): string {
-  let plain = "";
-  let html = "";
-  walk(m.payload, (p) => {
-    if (p.filename || !p.body?.data) return;
-    if (p.mimeType === "text/plain" && !plain) plain = decodeUtf8(p.body.data);
-    else if (p.mimeType === "text/html" && !html) html = decodeUtf8(p.body.data);
-  });
-  return plain || htmlToText(html);
+  return messageText(m).text;
 }
 
 function attachments(m: Msg) {
@@ -172,17 +210,30 @@ function attachments(m: Msg) {
   return out;
 }
 
+// Whether rebuilding the message from text would lose a part. A large text part also has an attachment id, so that alone says nothing.
+function hasFile(part: Part | undefined): boolean {
+  let found = false;
+  walk(part, (p) => {
+    const type = p.mimeType ?? "";
+    const has = (name: string, value: RegExp) => p.headers?.some((h) => h.name.toLowerCase() === name && value.test(h.value));
+    if (p.filename || has("content-id", /^/) || has("content-disposition", /^\s*attachment\b/i) || (type && !/^(?:text\/(?:plain|html)$|multipart\/)/i.test(type))) found = true;
+  });
+  return found;
+}
+
 // Gmail's built in label ids. They are passed through as they are; any other name is looked up.
-const SYSTEM_LABELS = new Set(["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH", "SENT", "DRAFT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"]);
+const SYSTEM_LABELS = new Set(["INBOX", "UNREAD", "STARRED", "IMPORTANT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS", "CATEGORY_UPDATES", "CATEGORY_FORUMS"]);
 
 /** Turns label names or ids into ids, ignoring case. An unknown name throws ToolError; it does not create the label. */
 async function resolveLabelIds(gmail: GmailClient, names: string[]): Promise<string[]> {
+  for (const n of names) refuseState(n, n, "Google", "Gmail");
   if (names.every((n) => SYSTEM_LABELS.has(n))) return names;
   const { labels = [] } = await gmail.listLabels();
   return names.map((n) => {
     if (SYSTEM_LABELS.has(n)) return n;
     const hit = labels.find((l) => l.id === n || l.name.toLowerCase() === n.toLowerCase());
     if (!hit) throw new ToolError(`Unknown label: ${n}. Use create_label first.`);
+    refuseState(n, hit.id, "Google", "Gmail");
     return hit.id;
   });
 }
@@ -220,10 +271,10 @@ export const MAIL_TOOLS: ToolDef[] = [
     allowAll: true,
     budgeted: true,
     readOnly: true,
-    description: 'Search threads using Gmail syntax. `account: "all"` searches up to 10 enabled accounts. Microsoft applies is:, in:, label:, newer_than:, older_than:, after: and before: as filters; other terms use Outlook search.',
+    description: 'Search threads using Gmail syntax. `account: "all"` searches up to 10 enabled accounts. Microsoft applies is:, in:, label:, newer_than:, older_than:, after: and before: as filters; other terms use Outlook search. What Microsoft or Zoho cannot match is refused, such as OR with those filters, a label that does not exist, and on Zoho any OR or excluded words.',
     input: z.object({
       account,
-      query: z.string().describe("For example: from:alice is:unread newer_than:7d"),
+      query: z.string().max(2000, "The search text is longer than 2,000 characters. Shorten it and search again.").describe("For example: from:alice is:unread newer_than:7d"),
       max_results: z.number().int().min(1).max(25).default(10),
       include_spam_trash: z.boolean().default(false).describe("Include Spam and Trash"),
       detail: z.enum(["full", "compact"]).default("full").describe("Compact omits labels and shortens snippets"),
@@ -232,11 +283,14 @@ export const MAIL_TOOLS: ToolDef[] = [
       const { threads = [], nextPageToken } = await ctx.gmail.searchThreads(a.query, a.max_results, a.include_spam_trash);
       if (!Array.isArray(threads) || threads.length > a.max_results) throw new ToolError("Gmail returned an invalid search page.");
       const summaries = await ctx.gmail.getSearchThreads(threads.map((t) => t.id), ctx.callBudget);
-      const items = threads.map((t, i) => {
-        const full = summaries[i] as { messages?: Msg[] };
+      const items = threads.flatMap((t, i) => {
+        const full = summaries[i] as { messages?: Msg[] } | null;
+        // Deleted since it was listed.
+        if (!full) return [];
         const msgs = full.messages ?? [];
         const first = msgs[0];
-        const last = msgs[msgs.length - 1];
+        // An unsent draft must not read as the latest reply.
+        const last = msgs.findLast((m) => !m.labelIds?.includes("DRAFT")) ?? msgs[msgs.length - 1];
         return {
           thread_id: t.id,
           subject: first ? header(first, "Subject") : "",
@@ -245,6 +299,7 @@ export const MAIL_TOOLS: ToolDef[] = [
           messages: msgs.length,
           ...(a.detail === "full" ? { labels: last?.labelIds ?? [] } : {}),
           snippet: a.detail === "compact" ? (last?.snippet ?? "").slice(0, 100) : (last?.snippet ?? ""),
+          ...(msgs.some((m) => m.labelIds?.includes("DRAFT")) ? { has_draft: true } : {}),
         };
       });
       return { account: ctx.alias, threads: items, ...(nextPageToken ? { more: true } : {}) };
@@ -463,21 +518,26 @@ export const MAIL_TOOLS: ToolDef[] = [
     handler: async (ctx, a) => {
       const t = (await ctx.gmail.getThread(a.thread_id, "metadata")) as { messages?: Msg[] };
       const msgs = (t.messages ?? []).filter((m) => !m.labelIds?.includes("DRAFT"));
-      const last = msgs[msgs.length - 1];
-      if (!last) throw new ToolError("Thread has no messages to reply to.");
-      const self = ctx.email.toLowerCase();
-      const fromSelf = headerAddresses(header(last, "From"))[0]?.toLowerCase() === self;
-      // Reply to the sender (Reply-To if set). If the latest message is the owner's own, reply to its recipients instead.
-      // Reply-all adds the other To and Cc addresses, minus the owner and the primary recipients.
-      const replyTo = headerAddresses(header(last, "Reply-To"));
-      const primary = fromSelf ? headerAddresses(header(last, "To")) : replyTo.length ? replyTo : headerAddresses(header(last, "From"));
-      if (!fromSelf && !primary.length) throw new ToolError("The message has no address to reply to.");
-      const others = a.reply_all ? [...(fromSelf ? [] : headerAddresses(header(last, "To"))), ...headerAddresses(header(last, "Cc"))] : [];
-      const cc = [...new Set(others)].filter((x) => x.toLowerCase() !== self && !primary.includes(x));
+      const kept = msgs.filter((m) => !m.labelIds?.some((l) => l === "SPAM" || l === "TRASH"));
+      const pool = kept.length ? kept : msgs;
+      const target = await replyTarget(pool, ownerEntry(ctx.email), a.reply_all, {
+        ...headerEntries,
+        parties: (m) => ({ from: mailboxes(header(m, "From")), to: people(m, "To"), cc: people(m, "Cc"), sent: m.labelIds?.includes("SENT") }),
+        replyTo: (m) => people(m, "Reply-To"),
+      });
+      const last = target.message;
+      const to = target.to.map((x) => x.address);
+      const cc = target.cc.map((x) => x.address);
+      const skipped = !kept.length
+        ? "Every message in this thread is in Spam or Trash. Check the recipients before sending."
+        : pool[pool.length - 1] !== msgs[msgs.length - 1]
+          ? "A newer message in this thread is in Spam or Trash, so this replies to the newest one that is not. Check the recipients before sending."
+          : undefined;
+      const note = [skipped, target.note].filter(Boolean).join(" ");
       const messageId = header(last, "Message-ID");
-      const raw = toRaw(buildMessage({ to: primary, cc, subject: reSubject(receivedSubject(msgs[0])), inReplyTo: threadIds(messageId), references: threadIds(`${header(last, "References")} ${messageId}`), body: a.body, html: a.html_body }));
+      const raw = toRaw(buildMessage({ to, cc, subject: reSubject(receivedSubject(pool[0])), inReplyTo: threadIds(messageId), references: threadIds(`${header(last, "References")} ${messageId}`), body: a.body, html: a.html_body }));
       const d = (await ctx.gmail.createDraft(raw, a.thread_id)) as { id: string; message?: { threadId: string } };
-      return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId ?? a.thread_id, to: primary, cc };
+      return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId ?? a.thread_id, to, cc, ...(note ? { note } : {}) };
     },
   }),
   tool({
@@ -487,11 +547,12 @@ export const MAIL_TOOLS: ToolDef[] = [
     title: "Create forward draft",
     group: "draft",
     scope: SCOPES.compose,
-    description: "Draft an inline forward; attachments are not carried over.",
+    description: `Draft an inline forward. Gmail drafts leave the original's attachments off. Outlook and Zoho Mail drafts carry them (Zoho Mail leaves off any over ${MAX_ATTACHMENT_BYTES} bytes and names them), so check the draft before sending.`,
     input: z.object({ account, message_id: messageId, to: addresses(1), body: z.string().default("") }),
     handler: async (ctx, a) => {
       const m = (await ctx.gmail.getMessage(a.message_id)) as Msg;
-      // The original is quoted into a new message, so a forward starts a new thread and carries no attachments.
+      // The original is quoted into a new message, so a Gmail forward starts a new thread and carries no attachments.
+      const original = messageText(m);
       const quoted = [
         "---------- Forwarded message ---------",
         `From: ${header(m, "From")}`,
@@ -499,11 +560,13 @@ export const MAIL_TOOLS: ToolDef[] = [
         `Subject: ${header(m, "Subject")}`,
         `To: ${header(m, "To")}`,
         "",
-        bodyText(m),
+        original.text,
       ].join("\n");
       const text = a.body ? `${a.body}\n\n${quoted}` : quoted;
       const d = (await ctx.gmail.createDraft(toRaw(buildMessage({ to: a.to, subject: fwdSubject(receivedSubject(m)), body: text })))) as { id: string; message?: { threadId: string } };
-      return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId };
+      // The draft goes to someone else, so the owner must hear that the quote has a gap.
+      const note = original.gap ? "The quoted text is incomplete. A line in square brackets marks what was left out. Check and edit the draft before sending." : undefined;
+      return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId, ...(note ? { note } : {}) };
     },
   }),
   tool({
@@ -513,15 +576,16 @@ export const MAIL_TOOLS: ToolDef[] = [
     title: "Update draft",
     group: "draft",
     scope: SCOPES.compose,
-    description: "Replace draft body and optional recipients or subject. Omitted fields and reply headers are preserved.",
+    description: "Replace draft body and optional recipients or subject. Omitted fields and reply headers are preserved. A Gmail draft with an attached or inline file is refused.",
     input: z.object({ account, draft_id: draftId, body: z.string(), html_body: htmlBody, to: addresses().optional(), cc: addresses().optional(), bcc: addresses().optional(), subject: z.string().optional() }),
     handler: async (ctx, a) => {
       // Gmail has no partial draft update. The draft is rebuilt from its current headers plus the changes, then replaced.
-      const cur = (await ctx.gmail.getDraft(a.draft_id, "metadata")) as { message?: Msg };
+      const cur = (await ctx.gmail.getDraft(a.draft_id, "full")) as { message?: Msg };
       const m = cur.message;
       if (!m) throw new ToolError("Draft not found.");
+      if (hasFile(m.payload)) throw new ToolError("This draft has an attached or inline file, which these tools cannot carry over. Edit it in Gmail, or make a new draft.");
       // Unescaped, because buildMessage quotes display names again.
-      const list = (name: string) => splitAddresses(unfolded(m, name)).map((v) => v.replace(/\\(["\\])/g, "$1"));
+      const list = (name: string) => allRead(people(m, name), isAddrSpec, "Gmail").map((x) => (x.name ? `${unfold(x.name)} <${x.address}>` : x.address).replace(/\\(["\\])/g, "$1"));
       const raw = toRaw(buildMessage({
         from: list("From")[0],
         to: a.to ?? list("To"),

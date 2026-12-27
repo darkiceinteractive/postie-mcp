@@ -123,16 +123,17 @@ describe("Zoho Mail confirmation and draft recovery", () => {
 
   it("honours Reply-To and removes duplicate, primary and self addresses on reply all", async () => {
     const { ctx, requests } = fixture(data([{ messageId: "8", folderId: folders.inbox, fromAddress: "sender@example.test",
-      REPLYTO: to, toAddress: [email, copy].join(","), ccAddress: [to, copy].join(",") }]), data({ messageId: 54 }));
+      toAddress: [email, copy].join(","), ccAddress: [to, copy].join(",") }]), data({ headerContent: { "Reply-To": [to] } }), data({ messageId: 54 }));
     const result = await zoho.replyDraft(ctx, { thread_id: "91", body: "Yes", html_body: "<p>Yes</p>", reply_all: true });
     expect(result).toMatchObject({ to: [to], cc: [copy] });
-    expect(await requests[1].json()).toMatchObject({ action: "replyall", mode: "draft", mailFormat: "html", toAddress: to, ccAddress: copy });
+    expect(new URL(requests[1].url).pathname).toMatch(/\/messages\/8\/header$/);
+    expect(await requests[2].json()).toMatchObject({ action: "replyall", mode: "draft", mailFormat: "html", toAddress: to, ccAddress: copy });
   });
 
   it("refuses a reply to a sent message with no usable recipients", async () => {
     const { ctx, requests } = fixture(data([{ messageId: "8", folderId: folders.sent, fromAddress: email }]));
-    await expect(zoho.replyDraft(ctx, { thread_id: "91", body: "Yes", reply_all: true })).rejects.toThrow(/no address to reply to/);
-    expect(requests).toHaveLength(1);
+    await expect(zoho.replyDraft(ctx, { thread_id: "91", body: "Yes", reply_all: true })).rejects.toThrow(/went only to Bcc addresses/);
+    expect(requests.map((r) => r.method)).toEqual(["GET", "GET"]);
   });
 
   it("marks a full last scan page incomplete while skipping malformed entries", async () => {
@@ -184,11 +185,11 @@ describe("Outlook mail provider responses", () => {
   });
 
   it("keeps non-self copies and the new HTML when a reply comes back without a quoted body", async () => {
-    const { ctx, requests } = fixture(Response.json({ value: [{ id: "original" }] }),
+    const { ctx, requests } = fixture(Response.json({ value: [{ id: "original", from: address(to), toRecipients: [address(email)], ccRecipients: [address(email), address(copy)] }] }),
       Response.json({ id: "answer", toRecipients: [address(email)], ccRecipients: [address(email), address(copy)] }), Response.json({}));
     const result = await outlook.replyDraft(ctx, { thread_id: "thread", body: "Yes", html_body: "<p>Yes</p>", reply_all: true });
-    expect(result).toMatchObject({ to: [], cc: [copy], thread_id: "thread" });
-    expect(await requests[2].json()).toEqual({ body: { contentType: "html", content: "<p>Yes</p>" } });
+    expect(result).toMatchObject({ to: [to], cc: [copy], thread_id: "thread" });
+    expect(await requests[2].json()).toEqual({ body: { contentType: "html", content: "<p>Yes</p>" }, toRecipients: [address(to)], ccRecipients: [address(copy)] });
   });
 
   it("checks actual downloaded attachment bytes even when the file reports a small size", async () => {
@@ -271,7 +272,7 @@ describe("Gmail search, replies and provider errors", () => {
 
   it("reports a non-JSON send error without repeating the request", async () => {
     const { google, paths, requests } = fixture(new Response("Unavailable", { status: 503 }));
-    await expect(google("send_draft", { draft_id: "d1" })).rejects.toMatchObject({ status: 503, message: "Gmail API 503" });
+    await expect(google("send_draft", { draft_id: "d1" })).rejects.toMatchObject({ status: 503, message: "The mail may have been sent. Check Sent before trying again." });
     expect(paths()).toEqual(["POST /gmail/gmail/v1/users/me/drafts/send"]);
     expect(await requests[0].json()).toEqual({ id: "d1" });
   });
@@ -309,7 +310,7 @@ describe("Gmail search, replies and provider errors", () => {
 
   it("limits the first plain text body even if other MIME alternatives are available", async () => {
     const part = (text: string) => ({ mimeType: "text/plain", body: { data: btoa(text) } });
-    const { google } = fixture(Response.json({ messages: [{ id: "m1", payload: { parts: [part("a".repeat(203)), part("other")] } }] }));
+    const { google } = fixture(Response.json({ messages: [{ id: "m1", payload: { mimeType: "multipart/alternative", parts: [part("a".repeat(203)), part("other")] } }] }));
     expect(await google("get_thread", { thread_id: "t1", max_body_chars: 200 })).toMatchObject({
       messages: [{ body: expect.stringContaining("a".repeat(200) + "\n[truncated, 203 chars total]") }],
     });

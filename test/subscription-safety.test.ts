@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CALENDAR_SCOPES } from "../src/calendar-tools";
-import { decodeCursor, DROP_AFTER_FAILING_MS, MAX_ATTEMPTS } from "../src/events";
+import { decodeCursor, encodeCursor, DROP_AFTER_FAILING_MS, MAX_ATTEMPTS } from "../src/events";
 import type { RpcOut } from "../src/hub";
 import { fake, gmailMessage, installFake, OWNER, useHandlers } from "./fake-google";
 import { seed, stub } from "./helpers";
@@ -106,7 +106,8 @@ describe("delivery boundaries", () => {
 
   it("requires a fresh named subscription when an old row cannot prove its original account", async () => {
     await subscribe();
-    await runInDurableObject(stub(), (_, state) => { state.storage.sql.exec("UPDATE event_subs SET mail_binding = NULL"); });
+    const other = encodeCursor({ v: 1, n: "email.received", a: { "sub-removed": { w: Date.now(), s: [] } } });
+    await runInDurableObject(stub(), (_, state) => { state.storage.sql.exec("UPDATE event_subs SET mail_binding = NULL, cursor = ?", other); });
     addMail();
     await stub().runEvents();
     expect(delivered.map(d => d.data.type)).toEqual(["terminated"]);

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import { createDocument } from "../src/outlook-docs";
 import { createPresentation } from "../src/outlook-slides";
 import { DOCS_TOOLS } from "../src/docs-tools";
@@ -10,7 +11,7 @@ import { OfficeZip } from "../src/office-zip";
 const reply = (value: unknown, status = 200) => Response.json(value, { status });
 function fake(url = "https://upload.test/session") {
   const calls: { path: string; init: RequestInit }[] = [];
-  const graph = { demoMode: false, sheetsFetch: async (path: string, init: RequestInit) => { calls.push({ path, init }); return reply({ uploadUrl: url }); } };
+  const graph = { demoMode: false, env: {}, transfer: GraphClient.prototype.transfer, sheetsFetch: async (path: string, init: RequestInit) => { calls.push({ path, init }); return reply({ uploadUrl: url }); } };
   return { calls, ctx: { alias: "sample", graph, callBudget: 36 } as unknown as ToolCtx };
 }
 afterEach(() => vi.unstubAllGlobals());

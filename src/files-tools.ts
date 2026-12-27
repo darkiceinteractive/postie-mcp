@@ -103,6 +103,7 @@ export interface FileItem {
   owned_by_me: boolean | null;
   // The owner's address, or their name when the provider gives no address; "" when unknown.
   owner: string;
+  trashed?: true;
 }
 
 /** One grant of access. `who` is an address, a domain, or "anyone" for a link anyone can open. */
@@ -115,8 +116,9 @@ export interface FileSharing {
 export interface FileList {
   account: string;
   files: FileItem[];
-  // Set when the provider has more than max_results.
+  // Set when the provider has more than max_results, or did not search everything.
   more?: true;
+  note?: string;
 }
 
 export type ReadFileResult = {
@@ -127,6 +129,7 @@ export type ReadFileResult = {
   size: number;
   // Set when a provider's own document was converted, to the media type it was converted to.
   exported_as?: string;
+  note?: string;
 } & ({ text: string } | { encoding: "base64"; data: string });
 
 export interface FileResults {
@@ -142,8 +145,18 @@ export interface FileResults {
   share_file: { account: string; file_id: string; shared_with: string[] | null; role: "reader" | "writer"; notified: boolean | null; note?: string };
 }
 
-/** What a provider implements: one handler per files tool. */
-export type FileHandlers = { [K in FileToolName]: (ctx: ToolCtx, args: FileArgs[K]) => Promise<FileResults[K]> };
+/** Reads a folder that something is about to go into. Refuses an unusable one, and reports whether other people can see into it. */
+export type Destination = (ctx: ToolCtx, folderId: string) => Promise<boolean>;
+
+/** What a provider implements: one handler per files tool, and the destination check. */
+export type FileHandlers = { [K in FileToolName]: (ctx: ToolCtx, args: FileArgs[K]) => Promise<FileResults[K]> } & { destination: Destination };
+
+export class WrongDestination extends ToolError {}
+
+export function checkDestination(folder: boolean, trashed: boolean): void {
+  if (trashed) throw new WrongDestination("That folder is in the trash. Choose another folder, or restore it first.");
+  if (!folder) throw new WrongDestination("The destination is not a folder.");
+}
 
 /** Refuses a file whose stored size is over the limit. Call it before fetching any bytes. */
 export function checkFileSize(size: number | null | undefined): void {
@@ -154,7 +167,14 @@ export function checkFileSize(size: number | null | undefined): void {
 export function fileContent(ctx: ToolCtx, file: { id: string; name: string; mime_type: string }, bytes: Uint8Array, asText: boolean, exportedAs?: string): ReadFileResult {
   if (bytes.length > MAX_ATTACHMENT_BYTES) throw new ToolError(`File is over the ${MAX_ATTACHMENT_BYTES} byte limit.`);
   const head = { account: ctx.alias, file_id: file.id, name: file.name, mime_type: file.mime_type, size: bytes.length, ...(exportedAs ? { exported_as: exportedAs } : {}) };
-  return asText ? { ...head, text: untrusted(ctx.alias, file.id, new TextDecoder().decode(bytes)) } : { ...head, encoding: "base64", data: toB64(bytes) };
+  if (!asText) return { ...head, encoding: "base64", data: toB64(bytes) };
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    throw new ToolError("This file is not UTF-8 text. Read it without as_text to get base64.");
+  }
+  return { ...head, text: untrusted(ctx.alias, file.id, text) };
 }
 
 /** The bytes to upload, decoded and checked against the limit. */
@@ -196,27 +216,27 @@ const ROWS: { [K in FileToolName]: RowMeta } = {
     group: "files",
     ...READ,
     readOnly: true,
-    description: "Get file or folder details and known shares. WorkDrive reports direct user access only. Check sharing_truncated before relying on the list.",
+    description: "Get file or folder details and known shares. WorkDrive reports direct user access only. Check sharing_truncated before relying on the list. WorkDrive does not give the owner of most files; owned_by_me is then null, which means not known.",
   },
   read_file: {
     title: "Read file",
     group: "files",
     ...READ,
     readOnly: true,
-    description: `Read a file's content (limit ${MAX_ATTACHMENT_BYTES} bytes). Set as_text to read it as text, which comes inside UNTRUSTED_EMAIL_CONTENT blocks; otherwise base64 is returned. Google Docs, Sheets and Slides are exported: as text (Sheets as CSV) with as_text, otherwise as PDF.`,
+    description: `Read a file's content (limit ${MAX_ATTACHMENT_BYTES} bytes). Set as_text to read it as text, which comes inside UNTRUSTED_EMAIL_CONTENT blocks; otherwise base64 is returned. Google Docs, Sheets and Slides are exported: as text (Sheets as CSV, first sheet only) with as_text, otherwise as PDF.`,
   },
   create_folder: {
     title: "Create folder",
     group: "files_edit",
     ...WRITE,
-    description: "Create a folder.",
+    description: "Create a folder. A parent_id folder that is shared with other people or owned by someone else needs the Share switch. On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.",
   },
   // OneDrive's simple upload replaces a file of the same name unless told otherwise: ask it to rename instead.
   upload_file: {
     title: "Upload file",
     group: "files_edit",
     ...WRITE,
-    description: `Create a new file from text or base64 content (limit ${MAX_ATTACHMENT_BYTES} bytes). It never replaces an existing file: a name already in the folder gets a second file alongside it.`,
+    description: `Create a new file from text or base64 content (limit ${MAX_ATTACHMENT_BYTES} bytes). It never replaces an existing file: a name already in the folder gets a second file alongside it. A parent_id folder that is shared with other people or owned by someone else needs the Share switch. On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.`,
   },
   rename_file: {
     title: "Rename file",
@@ -228,7 +248,7 @@ const ROWS: { [K in FileToolName]: RowMeta } = {
     title: "Move file",
     group: "files_edit",
     ...WRITE,
-    description: "Move a file or folder into another folder of the same account.",
+    description: "Move a file or folder into another folder of the same account. A folder that is shared with other people or owned by someone else needs the Share switch. On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.",
   },
   // Google: set trashed=true, never files.delete. OneDrive: DELETE on the item sends it to the recycle bin; never permanentDelete.
   trash_file: {
@@ -247,22 +267,30 @@ const ROWS: { [K in FileToolName]: RowMeta } = {
   },
 };
 
+// The argument naming the folder that each of these tools puts something into.
+const DESTINATION: Partial<Record<FileToolName, "folder_id" | "parent_id">> = { move_file: "folder_id", upload_file: "parent_id", create_folder: "parent_id" };
+
 /** The files tool rows, each calling the given provider's handler. */
 type ZohoFileName = "search_files" | "list_folder" | "get_file" | "read_file" | "create_folder" | "upload_file" | "rename_file" | "move_file" | "trash_file" | "share_file";
-export function fileTools(h: { google: FileHandlers; microsoft: FileHandlers; zoho?: Pick<FileHandlers, ZohoFileName> }): ToolDef[] {
+export function fileTools(h: { google: FileHandlers; microsoft: FileHandlers; zoho?: Pick<FileHandlers, ZohoFileName | "destination"> }): ToolDef[] {
   return (Object.keys(ROWS) as FileToolName[]).map((name) => ({
     name,
     ...ROWS[name],
     input: FILE_INPUTS[name] as unknown as ToolDef["input"],
     handler: (ctx: ToolCtx, a: any) => h.google[name](ctx, a),
     outlook: (ctx: ToolCtx, a: any) => h.microsoft[name](ctx, a),
+    ...(DESTINATION[name] ? { intoShared: async (ctx: ToolCtx, a: any) => {
+      const folder: string | undefined = a[DESTINATION[name]!];
+      // "root" is the account's own top folder, as is leaving parent_id out.
+      return !!folder && folder !== "root" && h[ctx.provider]!.destination(ctx, folder);
+    } } : {}),
     ...(h.zoho ? {
       zoho: (ctx: ToolCtx, a: any) => h.zoho![name](ctx, a),
       zohoScope: name === "create_folder" || name === "upload_file" ? FILE_SCOPES.zoho.create : name === "rename_file" || name === "move_file" || name === "trash_file" ? FILE_SCOPES.zoho.update : name === "search_files" ? FILE_SCOPES.zoho.search : name === "share_file" ? FILE_SCOPES.zoho.sharing : FILE_SCOPES.zoho.read,
       ...(name === "list_folder" ? { requiredScopes: (provider: string, args: { folder_id?: string }) => provider === "zoho" && !args?.folder_id ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [] } : {}),
       ...(name === "read_file" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.download] : [] } : {}),
-      ...(name === "create_folder" ? { requiredScopes: (provider: string, args: { parent_id?: string }) => provider === "zoho" && !args?.parent_id ? [FILE_SCOPES.zoho.read, FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [] } : {}),
-      ...(name === "upload_file" ? { requiredScopes: (provider: string, args: { parent_id?: string }) => provider === "zoho" ? [FILE_SCOPES.zoho.read, ...(!args?.parent_id ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [])] : [] } : {}),
+      ...(name === "move_file" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.read] : [] } : {}),
+      ...(name === "create_folder" || name === "upload_file" ? { requiredScopes: (provider: string, args: { parent_id?: string }) => provider === "zoho" ? [FILE_SCOPES.zoho.read, ...(!args?.parent_id ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [])] : [] } : {}),
       ...(name === "search_files" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.users, FILE_SCOPES.zoho.team] : [] } : {}),
       ...(name === "share_file" ? { requiredScopes: (provider: string) => provider === "zoho" ? [FILE_SCOPES.zoho.read] : [] } : {}),
     } : {}),

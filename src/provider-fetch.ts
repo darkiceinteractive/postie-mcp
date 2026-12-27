@@ -14,25 +14,48 @@ const readBudget = Symbol("providerReadBudget");
 export type ProviderBudget = { remaining: number; calls?: number; allowed?: () => boolean };
 // Handlers reword provider errors, so what a refusal said is noted here, where every request passes.
 const refusalNote = Symbol("providerRefusal");
-/** `forbidden`: a request was answered 403. `scope`: the provider said the token lacks a permission. */
-export type Refusal = { forbidden: boolean; scope: boolean };
-type FetchEnv = Pick<Env, "DEMO_MODE"> & { [readBudget]?: ProviderBudget; [refusalNote]?: Refusal };
-export function budgetedEnv<T extends Pick<Env, "DEMO_MODE">>(env: T, budget?: ProviderBudget, refusal?: Refusal): T {
-  return budget || refusal ? { ...env, ...(budget ? { [readBudget]: budget } : {}), ...(refusal ? { [refusalNote]: refusal } : {}) } : env;
+/**
+ * `forbidden`: a request with a token was answered 403. `scope`: the provider said the token lacks a permission.
+ * `permitted` throws when the call may no longer go on. Every request asks it, as access can be withdrawn while a token is on its way.
+ * It is told whether the request is a change and its address, and may have to read something first. It is then asked again.
+ * `changes` counts the changes that went out and were not turned away.
+ * `grant` is the token cache the call began with, which tells its account's grant from a later link.
+ */
+export type Refusal = { forbidden: boolean; scope: boolean; permitted?: (change?: boolean, url?: URL) => Promise<void> | void; changes?: number; grant?: object };
+// Told the access token of a request answered 401. Only some callers repeat the request with a new token, so the refusal is reported here for all of them.
+const tokenRefused = Symbol("providerTokenRefused");
+type FetchEnv = Pick<Env, "DEMO_MODE"> & { [readBudget]?: ProviderBudget; [refusalNote]?: Refusal; [tokenRefused]?: (token: string) => void };
+export function budgetedEnv<T extends Pick<Env, "DEMO_MODE">>(env: T, budget?: ProviderBudget, refusal?: Refusal, onTokenRefused?: (token: string) => void): T {
+  return { ...env, ...(budget ? { [readBudget]: budget } : {}), ...(refusal ? { [refusalNote]: refusal } : {}), ...(onTokenRefused ? { [tokenRefused]: onTokenRefused } : {}) };
 }
 
 // Exact codes only: Google's insufficientFilePermissions, for one, is about a file and not about the token.
 const SCOPE_REFUSAL = /"insufficientPermissions"|\bACCESS_TOKEN_SCOPE_INSUFFICIENT\b|insufficient authentication scopes|\bOAUTH_SCOPE_MISMATCH\b|\bINVALID_OAUTHSCOPE\b/;
 
-async function noteRefusal(response: Response, note: Refusal): Promise<Response> {
+async function noteRefusal(response: Response, note?: Refusal, refused?: () => void): Promise<Response> {
   if (response.status !== 401 && response.status !== 403) return response;
-  if (response.status === 403) note.forbidden = true;
+  if (note && response.status === 403) note.forbidden = true;
+  let text = "";
   try {
-    if (SCOPE_REFUSAL.test(await response.clone().text())) note.scope = true;
+    text = await response.clone().text();
   } catch {
     // The caller reads the same body and reports the failure.
   }
+  if (note && SCOPE_REFUSAL.test(text)) note.scope = true;
+  // A new token would lack the same permission, and Zoho issues only 10 in 10 minutes.
+  if (response.status === 401 && !/scope/i.test(text)) refused?.();
   return response;
+}
+
+// POST requests that only ask, that open an upload, which holds nothing until the bytes are sent, or that hand Zoho an attachment,
+// which is in no message until a later request puts it there.
+const ASKS = /\/(?:\$batch|batch\/gmail\/v1|freeBusy|createUploadSession|messages\/attachments)$/;
+const isChange = (method = "GET", url: URL) => !/^(?:GET|HEAD)$/i.test(method) && !ASKS.test(url.pathname);
+
+/** For a change that a provider turned away with an HTTP status that does not say so. */
+export function turnedAway(env: FetchEnv, method: string, url: URL): void {
+  const note = env[refusalNote];
+  if (note?.changes && isChange(method, url)) note.changes--;
 }
 
 // Guard at the request boundary too. Providers may return redirects and pre-authorised URLs.
@@ -41,8 +64,18 @@ export function providerFetch(env: FetchEnv, input: string | URL, init: RequestI
   if (env.DEMO_MODE === "1" && (url.origin !== fakeOrigin || url.username || url.password)) throw new Error("Demo requests must use the local fake server");
 
   const note = env[refusalNote];
+  const change = !!note && isChange(init.method, url);
+  const wait = note?.permitted?.(change, url);
+  if (wait) return wait.then(() => providerFetch(env, input, init));
+  if (change) note.changes = (note.changes ?? 0) + 1;
+  const onRefused = env[tokenRefused];
+  // A pre-authorised address is called without a token, so its 401 or 403 says nothing about one or its permissions.
+  const token = (note || onRefused) && new Headers(init.headers).get("authorization")?.replace(/^\S+\s+/, "");
   const response = fetchWithDeadline(url, init, env[readBudget]);
-  return note ? response.then((res) => noteRefusal(res, note)) : response;
+  return token || change ? response.then((res) => {
+    if (change && res.status >= 400 && res.status < 500) note.changes!--;
+    return token ? noteRefusal(res, note, () => onRefused?.(token)) : res;
+  }) : response;
 }
 
 async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderBudget): Promise<Response> {

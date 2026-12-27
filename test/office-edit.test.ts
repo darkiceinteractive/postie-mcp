@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import { appendText, replaceText } from "../src/outlook-docs";
 import { TOOL_BY_NAME } from "../src/tools";
 import { officeTemplate } from "../src/office-templates";
@@ -11,6 +12,8 @@ const args = { document_id: file.id, text: "Before" };
 function setup(meta: object = file, content = officeTemplate("word")) {
   const graph = {
     graphFetch: vi.fn(async () => Response.json(meta)),
+    env: {},
+    transfer: GraphClient.prototype.transfer,
     sheetsFetch: vi.fn(async () => Response.json({ uploadUrl: "https://upload.test/session" })),
     download: vi.fn(async () => ({ base64: encoded(content), truncated: false })),
   };

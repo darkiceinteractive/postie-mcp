@@ -1,11 +1,11 @@
 import { bytes as readBytes } from "./docs-transport";
-import { providerFetch } from "./provider-fetch";
+import { providerFetch, turnedAway } from "./provider-fetch";
 // Thin Zoho client for the Zoho tools. request() handles the token, one refresh on a refused token, one wait on throttling,
 // the `{ status, data }` envelope and errors. It is the counterpart of GraphClient in graph.ts and shares gmail.ts's TokenCache.
 // Each service uses a fixed host for the account's data centre.
 
 import type { Env } from "./env";
-import { type AccessToken, TokenCache } from "./gmail";
+import type { AccessToken, Tokens } from "./gmail";
 import { type ZohoDc, type ZohoFolders, type ZohoMeta, zohoDc, zohoMailBase } from "./zoho";
 
 /** `status` is Zoho's HTTP status. The tools check it, for example for a 404. */
@@ -116,7 +116,7 @@ export class ZohoClient {
 
   constructor(
     private env: Env,
-    private tokens: TokenCache,
+    private tokens: Tokens,
     private meta: ZohoMeta,
     private retryOn401 = true,
     private subject?: string,
@@ -202,8 +202,13 @@ export class ZohoClient {
       } catch {
         json = null;
       }
-      const tokenRejected = res.status === 401 || json?.errorCode === "INVALID_OAUTHTOKEN" ||
-        (json?.data as { errorCode?: unknown } | undefined)?.errorCode === "INVALID_OAUTHTOKEN";
+      const invalidToken = json?.errorCode === "INVALID_OAUTHTOKEN" || (json?.data as { errorCode?: unknown } | undefined)?.errorCode === "INVALID_OAUTHTOKEN";
+      // providerFetch reports a 401 itself.
+      if (invalidToken && res.status !== 401) {
+        this.tokens.reject(access.token);
+        if (res.ok) turnedAway(this.env, method, url);
+      }
+      const tokenRejected = res.status === 401 || invalidToken;
       if (tokenRejected && !refreshed && mayRetry) {
         refreshed = true;
         continue;

@@ -1,10 +1,11 @@
 // The Hub: one Durable Object (see hubStub in env.ts) that holds Postie's own state in SQLite (MCP client sign-ins are in OAUTH_KV): linked accounts, sealed refresh tokens,
 // switches, the stored setup config and event subscriptions. mcp.ts and api.ts call it over RPC; tool handlers from tools.ts run inside it.
 // Rule: whether a tool may run is decided only here, in gate(), from the grant AND the switches. Never move that decision to a client or the page.
+import { clientsWithGrants } from "./grants";
 import { installedTool, hasArea, hasService, previewBlocked } from "./features";
 import { connectionReport, setupStep, statusInput } from "./discovery";
 import { findPerson, personInput } from "./person-search";
-import { extraSearchFolders } from "./outlook-tools";
+import { extraSearchFolders, sendFailure } from "./outlook-tools";
 import { budgetedEnv, providerFetch, PROVIDER_MAX_BYTES, type ProviderBudget, type Refusal } from "./provider-fetch";
 import { DurableObject } from "cloudflare:workers";
 import { decryptToken, encryptToken, fromB64, randomToken, toB64 } from "./crypto";
@@ -15,6 +16,7 @@ import {
   ERR,
   EventError,
   MAX_ATTEMPTS,
+  MAX_BODY_CURSOR,
   MAX_REPLAY_MS,
   REPLAY_GRACE_MS,
   MAX_SUBSCRIPTIONS,
@@ -42,8 +44,8 @@ import {
   type EventName,
   type MailEvent,
 } from "./events";
-import { GmailClient, GmailError, gmailSearchBatchSize, ReauthRequired, TokenCache } from "./gmail";
-import { revokeToken, type TokenResponse } from "./google";
+import { GmailClient, GmailError, gmailSearchBatchSize, ReauthRequired, TokenCache, UNREADABLE_TEXT, UnreadableToken, type Tokens } from "./gmail";
+import { GoogleAuthError, revokeToken, tokenErrorText, type TokenResponse } from "./google";
 import { GoogleApiClient, GoogleApiError } from "./google-api";
 import { type Folders, GraphClient, GraphError } from "./graph";
 import {
@@ -104,12 +106,17 @@ import { WORKDRIVE_ROOT_READS } from "./zoho-workdrive";
 import { recentMail } from "./zoho-tools";
 import { CONTACT_SCOPES } from "./contacts-tools";
 import { AREAS } from "./areas";
+import { WrongDestination } from "./files-tools";
 import { CalendarWatches } from "./calendar-watches";
 import type { CalendarHint } from "./calendar-push";
 import { calendarBinding, calendarPollArgs, calendarSnapshot, decodeCalendarCursor, digest, encodeCalendarCursor } from "./calendar-events";
 
-/** Account health: usable, missing a required permission (needs_scopes), or its grant is dead and it must be linked again (reauth_needed). */
-export type Status = "ok" | "needs_scopes" | "reauth_needed";
+/**
+ * Account health: usable, missing a required permission (needs_scopes), its grant is dead and it must be linked again (reauth_needed),
+ * or its saved sign-in does not open with the current TOKEN_KEY (unreadable). The last is worked out and never stored, so restoring the key is enough.
+ */
+export type Status = StoredStatus | "unreadable";
+type StoredStatus = "ok" | "needs_scopes" | "reauth_needed";
 
 /** An account as the page and tools see it: no tokens, with its group and tool switches filled in. */
 export interface AccountView {
@@ -149,7 +156,7 @@ type Row = {
   iv: string;
   key_version: number;
   scopes: string;
-  status: Status;
+  status: StoredStatus;
   group_switches: string;
   tool_switches: string;
   created_at: number;
@@ -194,6 +201,20 @@ const ZOHO_SECRET_AAD = "provider-config:zoho";
 // A stored Zoho access token is bound to its account, as the refresh token is.
 const accessTokenAad = (sub: string) => `access-token:${sub}`;
 
+// Sign-ins that ended without a request here are looked for this often, and one that seems gone is looked at again after the shorter time.
+const GRANT_CHECK_MS = 86_400_000;
+const GRANT_RECHECK_MS = 10 * 60_000;
+// How long KV may go on showing a grant that is gone, or not yet show a new one, with room to spare.
+const KV_LAG_MS = 10 * 60_000;
+const CLIENT_ENDED = "This client no longer has access. Sign in and subscribe again.";
+const CALL_ENDED = "This client no longer has access. Sign in again.";
+const NO_LINK = "The link was not added because reading mail is off for this account.";
+// Starts the last error of a subscription that waits for something and carries on by itself.
+const PAUSED = "Paused: ";
+// Starts the last error of a mail subscription whose last look failed for the accounts named after it.
+const UNCHECKED = "Could not check mail for: ";
+const REJECTED = "The receiver rejected a message (410 or 413), which was dropped.";
+
 const defaultGroups = (): Record<Group, boolean> =>
   Object.fromEntries(Object.entries(GROUPS).map(([g, v]) => [g, v.defaultOn])) as Record<Group, boolean>;
 
@@ -214,7 +235,13 @@ export class Hub extends DurableObject<Env> {
   private tokens = new Map<string, TokenCache>();
   private folders = new Map<string, { value?: Folders }>();
   private checks = new Map<string, Promise<CheckResult>>();
+  // Drafts being sent right now, by account and draft id.
+  private sending = new Set<string>();
   private config: ConfigCache | null = null;
+  // Accounts whose refresh token does not open with the current TOKEN_KEY.
+  private unreadable = new Set<string>();
+  // How often each client's access has ended, so that a subscribe that waits for its receiver sees it. Such a call ends with this object, so memory is enough.
+  private endings = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -253,7 +280,36 @@ export class Hub extends DurableObject<Env> {
     );
     const subCols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(event_subs)").toArray();
     if (!subCols.some(c => c.name === "mail_binding")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN mail_binding TEXT");
+    // The MCP client that set the subscription up, null on rows from before it was kept, and whether that client's access has ended.
+    if (!subCols.some(c => c.name === "client_id")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN client_id TEXT");
+    if (!subCols.some(c => c.name === "revoked")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0");
+    // Since when there has been nothing to deliver, for DROP_AFTER_FAILING_MS, and the accounts whose mail could not be looked at.
+    if (!subCols.some(c => c.name === "stopped_at")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN stopped_at INTEGER");
+    if (!subCols.some(c => c.name === "unchecked")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN unchecked TEXT");
+    if (!subCols.some(c => c.name === "paused")) ctx.storage.sql.exec("ALTER TABLE event_subs ADD COLUMN paused TEXT");
+    // Grants that were given up. A request that was under way, or KV that has not caught up, may still carry one of their tokens.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS ended_grants (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS event_verified (principal TEXT NOT NULL, url TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (principal, url))");
+    // Drafts that were sent but could not be deleted, so they are not sent again.
+    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS sent_drafts (sub TEXT NOT NULL, draft_id TEXT NOT NULL, PRIMARY KEY (sub, draft_id))");
+    // A new TOKEN_KEY always comes with a restart, so one look at start is enough, and every status is right from the first call.
+    void ctx.blockConcurrencyWhile(async () => {
+      const { TOKEN_KEY } = await this.live();
+      await Promise.all(this.rows().map((r) => this.refreshTokenOf(r, TOKEN_KEY).catch(() => {})));
+    });
+  }
+
+  // Opens an account's stored refresh token, and notes whether it could be opened.
+  private async refreshTokenOf(r: Row, tokenKey: string | undefined): Promise<string> {
+    try {
+      const token = await decryptToken(tokenKey, { ciphertext: r.refresh_token, iv: r.iv, keyVersion: r.key_version }, r.sub);
+      this.unreadable.delete(r.sub);
+      return token;
+    } catch {
+      // A link that landed meanwhile stored a token that can be opened.
+      if (this.row(r.sub)?.iv === r.iv) this.unreadable.add(r.sub);
+      throw new UnreadableToken();
+    }
   }
 
   /** The sealed setup config row, or null. The Worker reads it too (setup.ts resolveEnv). */
@@ -278,8 +334,8 @@ export class Hub extends DurableObject<Env> {
     return this.ctx.storage.sql.exec("SELECT 1 FROM setup_meta WHERE k = 'claimed'").toArray().length > 0;
   }
 
-  // `signedIn` is the Worker's verdict on the request's owner session.
-  async saveSetup(input: SetupInput, signedIn: boolean, ip = ""): Promise<SetupResult> {
+  // `signedIn` is the Worker's verdict on the request's owner session, and `sessionEmail` the address in it.
+  async saveSetup(input: SetupInput, signedIn: boolean, ip = "", sessionEmail?: string): Promise<SetupResult> {
     const code = this.env.SETUP_CODE;
     if (!code || !setupCodeUsable(this.env) || !missingSecrets(this.env).length) return { error: "setup_unavailable", status: 404 };
     const now = Date.now();
@@ -294,9 +350,12 @@ export class Hub extends DurableObject<Env> {
     sql.exec("DELETE FROM setup_attempts WHERE rowid = ?", attempt);
     // Once an owner has signed in, the code alone may not change a working setup. A setup nobody
     // can sign in to (for example after SETUP_CODE changed) is open to the code holder again.
-    if (this.claimed() && !missingSecrets(await this.live()).length && !signedIn) return { error: "sign_in_required", status: 401 };
+    const working = this.claimed() && !missingSecrets(await this.live()).length;
+    if (working && !signedIn) return { error: "sign_in_required", status: 401 };
     const checked = validateSetup(input);
     if ("error" in checked) return { error: checked.error, status: 400 };
+    // A mistyped list would end this session, and the setup code alone could not put it right.
+    if (working && sessionEmail && !this.env.OWNER_EMAILS && !checked.cfg.ownerEmails.split(",").includes(sessionEmail)) return { error: "owner_not_listed", status: 400 };
     const row = this.setupRow();
     const stored = row ? await decryptConfig(code, row) : null;
     // With no TOKEN_KEY in env, one is generated once and kept inside the sealed config. If the stored row cannot be
@@ -342,7 +401,7 @@ export class Hub extends DurableObject<Env> {
       alias: r.alias,
       chatEligible: r.chat_eligible === 1,
       isDefault: r.is_default === 1,
-      status: r.status,
+      status: r.status !== "reauth_needed" && this.unreadable.has(r.sub) ? "unreadable" : r.status,
       scopes,
       services: servicesGranted(r.provider, scopes),
       groups: { ...defaultGroups(), ...JSON.parse(r.group_switches) },
@@ -358,6 +417,7 @@ export class Hub extends DurableObject<Env> {
     if (!installedTool(this.env, def)) return "This feature is not installed.";
     if (previewBlocked(this.env, def)) return "Delivery, sharing and calendar changes are disabled in the local preview.";
     if (a.status === "reauth_needed") return "the account must be linked again (reauth_needed)";
+    if (a.status === "unreadable") return UNREADABLE_TEXT;
     const p = PROVIDERS[a.provider];
     const area = AREA_BY_TOOL_NAME.get(def.name);
     if (!area?.scopes[a.provider]?.length || !p.handlerFor(def)) return `${def.name} is not available for ${p.label} accounts`;
@@ -424,14 +484,15 @@ export class Hub extends DurableObject<Env> {
       const tokens = await exchangeMicrosoftCode(env, client, code, redirectUri, scopes);
       const identity = await microsoftIdentity(env, tokens.access_token);
       if (expectSub && identity.sub !== expectSub) return { error: "wrong_account" };
-      const account = await this.upsertAccount({
+      const account = await this.storeAccount({
         sub: identity.sub,
         email: identity.email,
         refreshToken: tokens.refresh_token,
         scopes: normaliseScopes(tokens.scope),
         provider: "microsoft",
         chatEligible: microsoftWorkAccount(tokens.id_token),
-      });
+      }, !!expectSub);
+      if (!account) return { error: "account_not_found" };
       this.folders.delete(identity.sub);
       return { account };
     } catch (e) {
@@ -488,7 +549,7 @@ export class Hub extends DurableObject<Env> {
       const identity = await zohoIdentity(env, dc, tokens.access_token);
       if (expectSub && identity.sub !== expectSub) return { error: "wrong_account" };
       const folders = await zohoFolders(env, dc, tokens.access_token, identity.accountId);
-      const account = await this.upsertAccount({
+      const account = await this.storeAccount({
         sub: identity.sub,
         email: identity.email,
         refreshToken: tokens.refresh_token,
@@ -496,9 +557,10 @@ export class Hub extends DurableObject<Env> {
         provider: "zoho",
         chatEligible: zohoServiceAvailable(dc, "cliq"),
         meta: { dc, accountId: identity.accountId, folders },
-      });
+      }, !!expectSub);
+      if (!account) return { error: "account_not_found" };
       // The token from the exchange is kept, so the first tool call does not spend one of Zoho's token mints.
-      await this.saveAccessToken(env, identity.sub, tokens);
+      await this.saveAccessToken(env, identity.sub, tokens, () => !!this.row(identity.sub));
       return { account };
     } catch (e) {
       if (e instanceof ZohoAuthError) return { error: e.code };
@@ -521,11 +583,11 @@ export class Hub extends DurableObject<Env> {
     return { dc, accountId: meta.accountId, folders: f };
   }
 
-  // Seals and stores a Zoho access token until it expires. A failed save only costs a token mint later, so it never throws.
-  private async saveAccessToken(env: Env, sub: string, t: TokenResponse): Promise<void> {
+  // Seals and stores a Zoho access token until it expires, if it is still wanted by then. A failed save only costs a token mint later, so it never throws.
+  private async saveAccessToken(env: Env, sub: string, t: TokenResponse, wanted: () => boolean): Promise<void> {
     try {
-      if (!this.row(sub)) return;
       const sealed = await encryptToken(env.TOKEN_KEY, t.access_token, accessTokenAad(sub));
+      if (!wanted()) return;
       this.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO access_tokens (sub, token, iv, key_version, expires) VALUES (?,?,?,?,?)",
         sub, sealed.ciphertext, sealed.iv, sealed.keyVersion, Date.now() + t.expires_in * 1000,
@@ -566,26 +628,37 @@ export class Hub extends DurableObject<Env> {
   }
 
   /** Creates or updates an account by its provider `sub`. A new account needs a refresh token (throws without one); an existing one keeps its stored token if none is given. */
-  async upsertAccount(input: { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string; meta?: ZohoMeta; chatEligible?: boolean }): Promise<AccountView> {
-    const existing = this.row(input.sub);
+  async upsertAccount(input: AccountInput): Promise<AccountView> {
+    return (await this.storeAccount(input))!;
+  }
+
+  /** As upsertAccount, but for a link that adds permissions to an existing account: null, with nothing stored, when that account is gone. */
+  async updateAccount(input: AccountInput): Promise<AccountView | null> {
+    return this.storeAccount(input, true);
+  }
+
+  private async storeAccount(input: AccountInput, mustExist = false): Promise<AccountView | null> {
     const provider: Provider = input.provider ?? "google";
+    const { TOKEN_KEY } = await this.live();
+    const sealed = input.refreshToken ? await encryptToken(TOKEN_KEY, input.refreshToken, input.sub) : null;
+    // Nothing below awaits, so no removal, other link or tool call can land between these reads and writes.
+    const existing = this.row(input.sub);
+    if (!existing && mustExist) return null;
     const scopesOk = !hasArea(this.env, "mail") || baseScopesOk(provider, input.scopes);
     // Without a new refresh token the stored one is unchanged, so a dead one stays dead.
-    const status: Status = existing?.status === "reauth_needed" && !input.refreshToken ? "reauth_needed" : scopesOk ? "ok" : "needs_scopes";
+    const status: StoredStatus = existing?.status === "reauth_needed" && !input.refreshToken ? "reauth_needed" : scopesOk ? "ok" : "needs_scopes";
     const scopes = input.scopes.join(" ");
-    const { TOKEN_KEY } = await this.live();
+    if (!existing && !sealed) throw new Error(`${PROVIDERS[provider].label} returned no refresh token`);
     this.tokens.delete(input.sub);
+    if (sealed) this.unreadable.delete(input.sub);
     this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", input.sub);
     this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", input.sub);
     if (existing) {
-      const sealed = input.refreshToken ? await encryptToken(TOKEN_KEY, input.refreshToken, input.sub) : null;
       this.ctx.storage.sql.exec(
         `UPDATE accounts SET email = ?, scopes = ?, status = ?${sealed ? ", refresh_token = ?, iv = ?, key_version = ?" : ""} WHERE sub = ?`,
         ...[input.email, scopes, status, ...(sealed ? [sealed.ciphertext, sealed.iv, sealed.keyVersion] : []), input.sub],
       );
-    } else {
-      if (!input.refreshToken) throw new Error(`${PROVIDERS[provider].label} returned no refresh token`);
-      const sealed = await encryptToken(TOKEN_KEY, input.refreshToken, input.sub);
+    } else if (sealed) {
       const first = this.rows().length === 0;
       this.ctx.storage.sql.exec(
         "INSERT INTO accounts (sub,email,alias,is_default,refresh_token,iv,key_version,scopes,status,group_switches,tool_switches,created_at,provider) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -628,7 +701,7 @@ export class Hub extends DurableObject<Env> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
     if ("group" in target) {
-      if (!(target.group in GROUPS)) throw new Error("Unknown group");
+      if (!Object.hasOwn(GROUPS, target.group)) throw new Error("Unknown group");
       const groups = { ...JSON.parse(r.group_switches), [target.group]: on };
       this.ctx.storage.sql.exec("UPDATE accounts SET group_switches = ? WHERE sub = ?", JSON.stringify(groups), sub);
     } else {
@@ -639,10 +712,22 @@ export class Hub extends DurableObject<Env> {
     return this.view(this.row(sub)!);
   }
 
-  /** Deletes an account and its cached photo. `revoked` is whether Google or Zoho accepted the token revocation; it is always false for Microsoft. If the default was removed, the first alias takes over. */
+  /**
+   * Deletes an account and its cached photo, then revokes its token. `revoked` is whether Google or Zoho accepted the revocation; it is always
+   * false for Microsoft. If no default is left, the first alias takes over. The provider can take 30 seconds to answer, so everything here is
+   * done before asking it: tools stop at once, and a default chosen or an account linked meanwhile stands.
+   */
   async removeAccount(sub: string): Promise<{ revoked: boolean }> {
     const r = this.row(sub);
     if (!r) throw new Error("No such account");
+    this.tokens.delete(sub);
+    this.folders.delete(sub);
+    this.unreadable.delete(sub);
+    this.ctx.storage.sql.exec("DELETE FROM accounts WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("DELETE FROM sent_drafts WHERE sub = ?", sub);
+    this.ctx.storage.sql.exec("UPDATE accounts SET is_default = 1 WHERE sub = (SELECT sub FROM accounts ORDER BY alias LIMIT 1) AND NOT EXISTS (SELECT 1 FROM accounts WHERE is_default = 1)");
     let revoked = false;
     switch (r.provider) {
       case "google":
@@ -667,12 +752,6 @@ export class Hub extends DurableObject<Env> {
       default:
         unknownProvider(r.provider);
     }
-    this.tokens.delete(sub);
-    this.folders.delete(sub);
-    this.ctx.storage.sql.exec("DELETE FROM accounts WHERE sub = ?", sub);
-    this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", sub);
-    this.ctx.storage.sql.exec("DELETE FROM photos WHERE sub = ?", sub);
-    if (r.is_default) this.ctx.storage.sql.exec("UPDATE accounts SET is_default = 1 WHERE sub = (SELECT sub FROM accounts ORDER BY alias LIMIT 1)");
     return { revoked };
   }
 
@@ -704,18 +783,22 @@ export class Hub extends DurableObject<Env> {
   // Throws ReauthRequired when the grant turns out to be dead.
   private async dropRefusedScopes(r: Row, refusal: Refusal, needs: (string | null | undefined)[]): Promise<boolean> {
     if (!refusal.scope && !(refusal.forbidden && r.provider === "microsoft")) return false;
+    // A link that landed meanwhile has a token cache of its own, and this refusal says nothing about its permissions.
+    const relinked = () => this.tokens.get(r.sub) !== refusal.grant;
+    if (relinked()) return false;
     const p = PROVIDERS[r.provider];
     const wanted = needs.filter((n): n is string => !!n);
     let carried: string[] = [];
     try {
+      await refusal.permitted?.();
       carried = normaliseScopes((await this.tokenCache(r, await this.live()).get()).scope);
     } catch (e) {
       if (e instanceof ReauthRequired) throw e;
       // No token, so no list.
     }
     const cur = this.row(r.sub);
-    // A link that landed meanwhile may have brought the permission.
-    if (!cur || cur.scopes !== r.scopes) return false;
+    // Another refused call may have changed the list already.
+    if (!cur || relinked() || cur.scopes !== r.scopes) return false;
     const held = cur.scopes.split(" ").filter(Boolean);
     let refused: string[] = [];
     if (carried.length) refused = wanted.filter((n) => !p.hasScope(carried, n));
@@ -726,19 +809,18 @@ export class Hub extends DurableObject<Env> {
     }
     const kept = held.filter((s) => !refused.some((n) => p.hasScope([s], n)));
     if (kept.length === held.length) return false;
-    const status: Status = cur.status === "ok" && hasArea(this.env, "mail") && !baseScopesOk(r.provider, kept) ? "needs_scopes" : cur.status;
+    const status: StoredStatus = cur.status === "ok" && hasArea(this.env, "mail") && !baseScopesOk(r.provider, kept) ? "needs_scopes" : cur.status;
     this.ctx.storage.sql.exec("UPDATE accounts SET scopes = ?, status = ? WHERE sub = ?", kept.join(" "), status, r.sub);
     return true;
   }
 
-  // What a failed call says about the account: the error when the grant is dead, now marked so, else whether a permission was taken off.
+  // What a failed call says about the account: the error when the grant is dead, which its token cache has already marked, else whether a permission was taken off.
   private async afterRefusal(r: Row, error: unknown, refusal: Refusal, needs: (string | null | undefined)[]): Promise<ReauthRequired | boolean> {
     try {
       if (error instanceof ReauthRequired) throw error;
       return await this.dropRefusedScopes(r, refusal, needs);
     } catch (e) {
       if (!(e instanceof ReauthRequired)) throw e;
-      this.markReauth(r.sub);
       return e;
     }
   }
@@ -746,29 +828,36 @@ export class Hub extends DurableObject<Env> {
   private tokenCache(r: Row, env: Env): TokenCache {
     let cache = this.tokens.get(r.sub);
     if (!cache) {
-      const stored = () => {
+      const stored = async () => {
         const cur = this.row(r.sub);
         if (!cur) throw new ToolError("Account was removed");
-        return decryptToken(env.TOKEN_KEY, { ciphertext: cur.refresh_token, iv: cur.iv, keyVersion: cur.key_version }, cur.sub);
+        return this.refreshTokenOf(cur, env.TOKEN_KEY);
       };
+      // Linking again or removing the account drops its cache, so an answer for the old grant that arrives later must not be stored.
+      const current = () => this.tokens.get(r.sub) === cache;
       // A failed save must not throw away the access token just issued; the old refresh token stays usable for a while.
       const onRotate = async (refreshToken: string) => {
         try {
-          if (!this.row(r.sub)) return;
           const sealed = await encryptToken(env.TOKEN_KEY, refreshToken, r.sub);
+          if (!current()) return;
           this.ctx.storage.sql.exec("UPDATE accounts SET refresh_token = ?, iv = ?, key_version = ? WHERE sub = ?", sealed.ciphertext, sealed.iv, sealed.keyVersion, r.sub);
         } catch (e) {
           console.error("could not store a rotated refresh token", e instanceof Error ? e.message : e);
         }
       };
-      cache = new TokenCache(env, stored, { issue: this.issuer(r, env), onRotate });
+      cache = new TokenCache(env, stored, {
+        issue: this.issuer(r, env, current),
+        onRotate,
+        onReject: () => { if (current()) this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", r.sub); },
+        onDead: () => { if (current()) this.markReauth(r.sub); },
+      });
       this.tokens.set(r.sub, cache);
     }
     return cache;
   }
 
   // How an access token is issued from the stored refresh token. Undefined means Google's token endpoint, TokenCache's default.
-  private issuer(r: Row, env: Env): ((refreshToken: string) => Promise<TokenResponse>) | undefined {
+  private issuer(r: Row, env: Env, current: () => boolean): ((refreshToken: string) => Promise<TokenResponse>) | undefined {
     switch (r.provider) {
       case "google":
         return undefined;
@@ -796,7 +885,7 @@ export class Hub extends DurableObject<Env> {
           const client = await this.zohoClient(env);
           if (!client) throw new ToolError("The Zoho app is not set up on this server");
           const issued = await refreshZohoToken(env, client, meta.dc, refreshToken);
-          await this.saveAccessToken(env, r.sub, issued);
+          await this.saveAccessToken(env, r.sub, issued, current);
           return issued;
         };
       }
@@ -805,25 +894,40 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
+  // The environment and token cache for one account's requests. A token refused with 401 is dropped even when the caller does not retry.
+  // The cache makes its own requests and is shared by all calls, so whether this call may still ask for a token is checked here.
+  private access(r: Row, env: Env, bytes?: ProviderBudget, refusal?: Refusal): [Env, Tokens] {
+    const cache = this.tokenCache(r, env);
+    if (refusal) refusal.grant ??= cache;
+    const tokens: Tokens = {
+      get: async (rejected) => {
+        await refusal?.permitted?.();
+        return cache.get(rejected);
+      },
+      reject: (token) => cache.reject(token),
+    };
+    return [budgetedEnv(env, bytes, refusal, tokens.reject), tokens];
+  }
+
   private clientFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): GmailClient {
-    return new GmailClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), retryOn401);
+    return new GmailClient(...this.access(r, env, bytes, refusal), retryOn401);
   }
 
   private graphFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): GraphClient {
     let folders = this.folders.get(r.sub);
     if (!folders) this.folders.set(r.sub, (folders = {}));
-    return new GraphClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), folders, retryOn401);
+    return new GraphClient(...this.access(r, env, bytes, refusal), folders, retryOn401);
   }
 
   private zohoFor(r: Row, env: Env, retryOn401 = true, bytes?: ProviderBudget, refusal?: Refusal): ZohoClient {
-    return new ZohoClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), this.zohoMeta(r), retryOn401, r.sub);
+    return new ZohoClient(...this.access(r, env, bytes, refusal), this.zohoMeta(r), retryOn401, r.sub);
   }
 
   // The API clients a handler gets for one account.
   private apiClients(r: Row, env: Env, retryOn401: boolean, bytes?: ProviderBudget, refusal?: Refusal): Pick<ToolCtx, "gmail" | "google" | "graph" | "zoho" | "slides"> {
     switch (r.provider) {
       case "google":
-        return { gmail: this.clientFor(r, env, retryOn401, bytes, refusal), google: new GoogleApiClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env), retryOn401), graph: undefined, slides: new GoogleSlidesClient(budgetedEnv(env, bytes, refusal), this.tokenCache(r, env)) };
+        return { gmail: this.clientFor(r, env, retryOn401, bytes, refusal), google: new GoogleApiClient(...this.access(r, env, bytes, refusal), retryOn401), graph: undefined, slides: new GoogleSlidesClient(...this.access(r, env, bytes, refusal)) };
       case "microsoft": {
         // A Microsoft account gets a Gmail client that throws if a handler touches it.
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool needs a Google account"); } }) as GmailClient;
@@ -849,8 +953,19 @@ export class Hub extends DurableObject<Env> {
     return matches.length === 1 ? matches[0] : undefined;
   }
 
+  // Why a call that began with this account may no longer use it, or null. An account that was removed and linked again is a new one,
+  // though its address is the same. Its created_at tells, as a new refresh token, a new permission and a rename all leave that alone.
+  private withdrawn(r: Row, def: ToolDef, args?: unknown, baseUrl?: string, signedIn = () => true): string | null {
+    if (!signedIn()) return CALL_ENDED;
+    const cur = this.row(r.sub);
+    if (cur?.created_at !== r.created_at) return "Account was removed";
+    const now = this.view(cur);
+    const closed = this.gate(now, def, args, baseUrl);
+    return closed && `Refused for ${now.alias}: ${closed}`;
+  }
+
   // `share` is the subrequests this account may use: the whole budget for one account, an equal part of it in a fan-out.
-  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env), bytes?: ProviderBudget): Promise<unknown> {
+  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env), bytes?: ProviderBudget, signedIn = () => true): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
     const view = this.view(r);
     const reason = this.gate(view, def, args, baseUrl);
@@ -859,8 +974,30 @@ export class Hub extends DurableObject<Env> {
       bytes ??= { remaining: PROVIDER_MAX_BYTES };
     }
     const env = await this.live();
-    const refusal: Refusal = { forbidden: false, scope: false };
     const asked = args;
+    let withdrawn: ToolError | undefined;
+    // Whether the change reaches other people, and whether it goes into a folder they can see. Undefined until it has been looked up.
+    let people: boolean | undefined;
+    let shared: boolean | undefined;
+    const needsInvite = `${def.name} needs the ${GROUPS.invite.label} switch, which is off for this account`;
+    const needsShare = `that folder is shared with other people or owned by someone else, so ${def.name} needs the ${GROUPS.share.label} switch, which is off for this account`;
+    const mailOff = (a: AccountView) => this.gate(a, TOOL_BY_NAME.get("get_thread")!) !== null;
+    const refusal: Refusal = {
+      forbidden: false,
+      scope: false,
+      permitted: (change, url) => {
+        const stop = (why: string) => { throw (withdrawn ??= new ToolError(why)); };
+        const why = this.withdrawn(r, def, asked, baseUrl, signedIn);
+        if (why) return stop(why);
+        const now = this.view(this.row(r.sub)!);
+        const closed = (change && people && !now.groups.invite ? needsInvite : null)
+          ?? (change && shared && !now.groups.share ? needsShare : null);
+        if (closed) return stop(`Refused for ${now.alias}: ${closed}`);
+        // Only this read is refused: the task is made without the link, and the handler passes the reason on.
+        if (def.name === "create_task" && url && /\/me\/messages\//.test(url.pathname) && mailOff(now)) throw new ToolError(NO_LINK);
+        if (change && def.withAttendees && people === undefined && !now.groups.invite) return def.withAttendees(ctx, asked).then((yes) => { people = yes; });
+      },
+    };
     const ctx: ToolCtx = {
       ...this.apiClients(r, env, retryOn401, bytes, refusal),
       provider: r.provider,
@@ -870,20 +1007,27 @@ export class Hub extends DurableObject<Env> {
       baseUrl,
       callBudget: callBudget(share, retryOn401),
       capabilities: Object.fromEntries((def.optionalMsScopes ?? []).map((scope) => [scope, PROVIDERS[r.provider].hasScope(view.scopes, scope)])),
-      chatRequest: r.provider === "google" && def.chat ? googleChatRequest(budgetedEnv(env, undefined, refusal), this.tokenCache(r, env)) : undefined,
+      chatRequest: r.provider === "google" && def.chat ? googleChatRequest(...this.access(r, env, undefined, refusal)) : undefined,
     };
     try {
       // A change that would notify other people also needs the Invites group. The row only reports whether people are involved
       // (it may read the stored event to find out); the decision is made here. The read is skipped when Invites is on.
-      if (def.withAttendees && !view.groups.invite && (await def.withAttendees(ctx, args)))
-        throw new ToolError(`Refused for ${r.alias}: ${def.name} needs the ${GROUPS.invite.label} switch, which is off for this account`);
+      if (def.withAttendees && !view.groups.invite && (people = await def.withAttendees(ctx, args))) throw new ToolError(`Refused for ${r.alias}: ${needsInvite}`);
+      // Filing into a folder other people can see gives them the file, so it also needs the Share group. The folder is read
+      // even when Share is on, because the same read refuses a trashed one. Then a folder that cannot be read is left to the provider to judge.
+      if (def.intoShared) {
+        shared = await def.intoShared(ctx, args).catch((e) => {
+          if (!view.groups.share || e instanceof WrongDestination || withdrawn) throw e;
+          return true;
+        });
+        if (shared && !view.groups.share) throw new ToolError(`Refused for ${r.alias}: ${needsShare}`);
+      }
       // Optional reads can be refused independently of the main operation. Never change shared fan-out input.
       let note: string | undefined;
       const input = args as Record<string, unknown>;
-      if (def.name === "create_task" && (r.provider === "microsoft" || r.provider === "zoho") && input.link_message_id &&
-          this.gate(view, TOOL_BY_NAME.get("get_thread")!) !== null) {
+      if (def.name === "create_task" && (r.provider === "microsoft" || r.provider === "zoho") && input.link_message_id && mailOff(view)) {
         args = { ...input, link_message_id: undefined };
-        note = "The link was not added because reading mail is off for this account.";
+        note = NO_LINK;
       }
       if (def.name === "search_contacts" && input.include_suggested) {
         let scope: string | undefined;
@@ -898,20 +1042,70 @@ export class Hub extends DurableObject<Env> {
           note = `Suggested contacts were skipped: this account has not granted ${scope}. Add the account again with Contacts ticked`;
         }
       }
-      const result = await PROVIDERS[r.provider].handlerFor(def)!(ctx, args);
+      const run = () => PROVIDERS[r.provider].handlerFor(def)!(ctx, args);
+      let result: unknown;
+      if (def.name === "send_draft") {
+        switch (r.provider) {
+          case "google":
+            // Google's send is one call, so with the token in hand a failure below is about the send itself.
+            await this.access(r, env, undefined, refusal)[1].get();
+            result = await run().catch((e) => {
+              throw sendFailure(e);
+            });
+            break;
+          // These read the draft first, so their handlers mark a failure of the send call themselves.
+          case "microsoft":
+          case "zoho":
+            result = await run();
+            break;
+          default:
+            unknownProvider(r.provider);
+        }
+      } else result = await run();
+      // A read that carried on with what it had is not answered either. A change that was made is still reported.
+      if (withdrawn && def.readOnly) throw withdrawn;
       if (!note || !result || typeof result !== "object") return result;
       return { ...result, note: ["note" in result && result.note, note].filter(Boolean).join(" ") };
     } catch (e) {
+      if (withdrawn) throw refusal.changes ? this.stoppedPartWay(withdrawn, e) : withdrawn;
       const needs = [PROVIDERS[r.provider].scopeFor(def), def.additionalScope, ...(def.requiredScopes?.(r.provider, asked) ?? [])];
       const outcome = await this.afterRefusal(r, e, refusal, needs);
-      if (outcome instanceof ReauthRequired) throw new ToolError(`${r.alias}: ${outcome.message} (status reauth_needed)`);
+      if (outcome instanceof ReauthRequired) {
+        if (this.row(r.sub)?.status !== "reauth_needed") throw new ToolError(`${r.alias}: the account's sign-in changed during this call. Try again.`);
+        throw new ToolError(`${r.alias}: ${outcome.message} (status reauth_needed)`);
+      }
       if (outcome) throw new ToolError(`${this.describe(e)} (needs_scopes). Allow this permission on the Postie accounts page.`);
       throw e;
     }
   }
 
+  // For a call that was stopped after a change had gone out. The handler's own error may say how far it got, and often ends with the refusal.
+  private stoppedPartWay(withdrawn: ToolError, e: unknown): ToolError {
+    const known = e === withdrawn ? "" : this.describe(e).replace(withdrawn.message, "").replace(/[\s:.]*$/, ". ");
+    return new ToolError(`${known}The change may have been made in part.${known ? "" : " Check it before trying again."} The rest was stopped: ${withdrawn.message}`);
+  }
+
+  /**
+   * One send of a draft at a time, for every provider: a repeated call must not send a second mail. The draft is marked
+   * before the first await. Zoho has no send for a draft, so one that was sent and left in Drafts is remembered as well.
+   */
+  private async sendOnce(sub: string, draftId: string, send: () => Promise<unknown>): Promise<unknown> {
+    const key = `${sub}\n${draftId}`;
+    if (this.sending.has(key)) throw new ToolError("This draft is already being sent. Wait, then check Sent before trying again.");
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM sent_drafts WHERE sub = ? AND draft_id = ?", sub, draftId).toArray().length)
+      throw new ToolError("This draft was already sent but could not be deleted. Check Sent, then delete the draft.");
+    this.sending.add(key);
+    try {
+      const result = (await send()) as { draft_deleted?: boolean };
+      if (result.draft_deleted === false) this.ctx.storage.sql.exec("INSERT OR IGNORE INTO sent_drafts (sub, draft_id) VALUES (?, ?)", sub, draftId);
+      return result;
+    } finally {
+      this.sending.delete(key);
+    }
+  }
+
   /** Entry point for every tool call from mcp.ts. Failures come back as { ok: false } with a message, not as exceptions. */
-  private async discover(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
+  private async discover(name: string, args: unknown, baseUrl: string, signedIn: () => boolean): Promise<CallResult> {
     const listing = TOOL_BY_NAME.get("list_accounts")!;
     const visible = this.listAccounts().filter(a => this.toolOn(a, listing));
     if (name === "postie_status") {
@@ -938,9 +1132,15 @@ export class Hub extends DurableObject<Env> {
       if (this.toolOn(current, listing) && !this.gate(current, def)) return { row, def };
     };
     const used = new Map<string, () => boolean>();
-    const current = () => [...used.values()].every(valid => valid());
+    const current = () => signedIn() && [...used.values()].every(valid => valid());
     // All stages share one request and decoded-byte budget. Reserve a token refresh per account.
     const budget: ProviderBudget = { remaining: PROVIDER_MAX_BYTES, calls: Math.max(0, subrequestBudget(this.env) - 7), allowed: current };
+    // Contact search reads further folders while it has calls, so all accounts together get about a third when other areas follow.
+    // Under 3 calls an account could list its folders but read none, so only the main folder is read.
+    const searched = parsed.data.account === "all" ? Math.max(1, Math.min(visible.length, 5)) : 1;
+    const contactCalls = Math.floor(budget.calls! / (searched * (parsed.data.area === "contacts" ? 1 : 3)));
+    const contactShare = Math.min(10, Math.max(3, contactCalls + 1));
+    const contactLimits = { budgeted: true, mainFolderOnly: contactCalls < 3 };
     try {
       const result = await findPerson(parsed.data, async (tool, input) => {
         const alias = String(input.account);
@@ -949,8 +1149,17 @@ export class Hub extends DurableObject<Env> {
         const checked = target.def.input.safeParse(input);
         if (!checked.success) return fail("Invalid search");
         used.set(tool + ":" + alias, () => !!lookup(tool, alias));
-        const value = await this.runOn(target.row, target.def, checked.data, baseUrl, false, Math.min(10, budget.calls ?? 0), budget);
-        return { ok: true, text: JSON.stringify(value) };
+        const contacts = tool === "search_contacts";
+        const full = contacts ? contactShare : 10;
+        const share = Math.min(full, budget.calls ?? 0);
+        try {
+          const value = await this.runOn(target.row, target.def, contacts ? { ...(checked.data as object), ...contactLimits } : checked.data, baseUrl, false, share, budget, signedIn);
+          return { ok: true, text: JSON.stringify(value) };
+        } catch (e) {
+          // A search given less than its share stops itself, and one that runs dry on the way is stopped by the shared budget.
+          if (e instanceof ToolError && (share < full || budget.calls! <= 0 || budget.remaining <= 0)) return { ...fail(e.message), unsearched: true };
+          throw e;
+        }
       }, (tool, alias) => !!lookup(tool, alias), visible.map(a => a.alias), (tool, alias) => {
         const saved = visible.find(a => a.alias === alias);
         const row = saved && this.row(saved.sub);
@@ -965,30 +1174,43 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  async callTool(name: string, args: unknown, baseUrl: string): Promise<CallResult> {
-    if (name === "postie_status" || name === "find_person") return this.discover(name, args, baseUrl);
+  // Whether the client of a call that starts now still has access, to ask at any later moment of that call.
+  private signedInFromHere(principal?: string, clientId?: string | null): () => boolean {
+    const client = principal && clientId && canonical([principal.toLowerCase(), clientId]);
+    const endings = client && this.endings.get(client);
+    return () => !client || this.endings.get(client) === endings;
+  }
+
+  async callTool(name: string, args: unknown, baseUrl: string, principal?: string, clientId?: string): Promise<CallResult> {
+    const signedIn = this.signedInFromHere(principal, clientId);
+    if (name === "postie_status" || name === "find_person") return this.discover(name, args, baseUrl, signedIn);
     const def = TOOL_BY_NAME.get(name);
     if (!def || !installedTool(this.env, def)) return fail(`Unknown tool: ${name}`);
     const parsed = def.input.safeParse(args ?? {});
     if (!parsed.success) return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
     const input = parsed.data as { account?: string };
     try {
-      if (def.name === "check_new_mail") return await this.checkNewMail(def, parsed.data as unknown as NewMailInput, baseUrl);
+      if (def.name === "check_new_mail") {
+        const found = await this.checkNewMail(def, parsed.data as unknown as NewMailInput, baseUrl, signedIn);
+        return signedIn() ? found : fail(CALL_ENDED);
+      }
       if (def.noAccount) {
         const accounts = this.listAccounts();
         const enabled = accounts.filter((a) => this.toolOn(a, def));
         if (accounts.length > 0 && !enabled.length) return fail(`${name} is switched off for every account. Check the Postie accounts page at ${baseUrl}/. Changes apply on the next call without reconnecting.`);
-        const summaries: AccountSummary[] = name === "list_accounts" ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status })) : [];
+        const summaries: AccountSummary[] = name === "list_accounts" ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status, ...(status === "unreadable" ? { problem: UNREADABLE_TEXT } : {}) })) : [];
         const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
         return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: summaries, baseUrl }, input)) };
       }
       if (input.account?.toLowerCase() === "all") {
         if (!def.allowAll) return fail(`${name} does not accept account "all"`);
-        return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl)) };
+        return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl, signedIn)) };
       }
       const r = this.resolve(input.account ?? "");
       if (!r) return fail(`No account matches "${input.account}" uniquely. Call list_accounts and use an alias.`);
-      return { ok: true, text: JSON.stringify(await this.runOn(r, def, input, baseUrl, !def.chat)) };
+      const run = () => this.runOn(r, def, input, baseUrl, !def.chat, undefined, undefined, signedIn);
+      const result = def.name === "send_draft" ? this.sendOnce(r.sub, (input as { draft_id: string }).draft_id, run) : run();
+      return { ok: true, text: JSON.stringify(await result) };
     } catch (e) {
       return fail(this.describe(e));
     }
@@ -1000,6 +1222,7 @@ export class Hub extends DurableObject<Env> {
     if (e instanceof GmailError) return `Gmail API error ${e.status}: ${e.message}`;
     if (e instanceof GoogleApiError) return `Google API error ${e.status}: ${e.message}`;
     if (e instanceof GraphError) return `Microsoft Graph error ${e.status}: ${e.message}`;
+    if (e instanceof GoogleAuthError) return tokenErrorText(e);
     if (e instanceof MicrosoftAuthError) return e.message;
     // ZohoError text already reads "Zoho Mail <status>: ...".
     if (e instanceof ZohoError || e instanceof ZohoAuthError) return e.message;
@@ -1043,6 +1266,8 @@ export class Hub extends DurableObject<Env> {
       if (e instanceof ReauthRequired) return null;
       photo = null;
     }
+    // The account may have been removed during the fetch, and nothing of it is kept.
+    if (!this.row(sub)) return null;
     // Only small raster images are kept; anything else is stored as "no photo".
     if (photo && (!/^image\/(jpeg|png|gif|webp)$/.test(photo.type) || photo.bytes.byteLength > 256_000)) photo = null;
     this.ctx.storage.sql.exec(
@@ -1065,6 +1290,7 @@ export class Hub extends DurableObject<Env> {
   private async runCheck(sub: string): Promise<CheckResult> {
     const r = this.row(sub)!;
     const refusal: Refusal = { forbidden: false, scope: false };
+    const status = () => this.view(this.row(sub) ?? r).status;
     try {
       const env = await this.live();
       switch (r.provider) {
@@ -1083,30 +1309,30 @@ export class Hub extends DurableObject<Env> {
     } catch (e) {
       const need = r.provider === "zoho" ? ZOHO_SCOPES.accounts : PROVIDERS[r.provider].scopeFor(TOOL_BY_NAME.get("search")!);
       const outcome = await this.afterRefusal(r, e, refusal, [need]);
-      if (outcome instanceof ReauthRequired) return { status: "reauth_needed" };
-      if (outcome) return { status: this.row(sub)?.status ?? r.status };
+      if (outcome) return { status: status() };
       const error =
         e instanceof GmailError ? `Gmail answered ${e.status}`
         : e instanceof GraphError && e.status === 404 ? "This Microsoft account has no mailbox"
         : e instanceof GraphError ? `Microsoft Graph answered ${e.status}`
         : e instanceof ZohoError ? `Zoho Mail answered ${e.status}`
-        : e instanceof ZohoAuthError ? e.message
+        : e instanceof GoogleAuthError ? tokenErrorText(e)
+        : e instanceof MicrosoftAuthError || e instanceof ZohoAuthError ? e.message
         : e instanceof ToolError ? e.message
         : `Could not reach ${PROVIDERS[r.provider].label}`;
-      return { status: this.row(sub)?.status ?? r.status, error };
+      return { status: status(), error };
     }
     // The request worked, so a reauth_needed account is usable again; its status is recomputed from the granted scopes.
     const cur = this.row(sub) ?? r;
     if (cur.status === "reauth_needed") {
-      const status: Status = !hasArea(this.env, "mail") || baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
-      this.ctx.storage.sql.exec("UPDATE accounts SET status = ? WHERE sub = ?", status, sub);
-      return { status };
+      const usable: StoredStatus = !hasArea(this.env, "mail") || baseScopesOk(cur.provider, cur.scopes.split(" ")) ? "ok" : "needs_scopes";
+      this.ctx.storage.sql.exec("UPDATE accounts SET status = ? WHERE sub = ?", usable, sub);
+      return { status: usable };
     }
     return { status: cur.status };
   }
 
   // Runs a tool on every allowed account for account "all". Accounts that fail gate() or exceed MAX_FAN_OUT are listed in `errors`, not hidden.
-  private async fanOut(def: ToolDef, input: unknown, baseUrl: string) {
+  private async fanOut(def: ToolDef, input: unknown, baseUrl: string, signedIn: () => boolean) {
     const results: unknown[] = [];
     const errors: { account: string; error: string }[] = [];
     const eligible: Row[] = [];
@@ -1175,7 +1401,7 @@ export class Hub extends DurableObject<Env> {
       fitNote = fit.note;
     }
     const bytes = { remaining: PROVIDER_MAX_BYTES };
-    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, shares.get(r.sub) ?? share, bytes)));
+    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, shares.get(r.sub) ?? share, bytes, signedIn)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });
@@ -1218,6 +1444,19 @@ export class Hub extends DurableObject<Env> {
     return canonical([row.provider, row.sub]);
   }
 
+  // 0.2.2 kept no binding. Its cursor gives every linked account a position two seconds after its start and moves only the account it reads,
+  // so the subscription is tied to the account the selector means now, unless the cursor lacks it or shows that another one was being read.
+  private adoptBinding(s: SubRow): void {
+    const args = JSON.parse(s.args) as EventArgs;
+    if (s.mail_binding !== null || args.account.toLowerCase() === "all") return;
+    const row = this.resolve(args.account);
+    const known = decodeCursor(s.next_cursor ?? s.cursor, s.name as EventName)?.a ?? {};
+    const wasRead = (p: AccountPos) => p.s.length > 0 || p.f === undefined || p.w !== p.f + 2000;
+    if (!row || !known[row.sub] || (!wasRead(known[row.sub]) && Object.values(known).some(wasRead))) return;
+    s.mail_binding = this.mailBinding(args);
+    this.ctx.storage.sql.exec("UPDATE event_subs SET mail_binding = ? WHERE id = ? AND mail_binding IS NULL", s.mail_binding, s.id);
+  }
+
   // Brings a cursor up to date with the account list and the replay limits. Costs no provider calls.
   // Accounts that still exist but are left out for now keep their position, so their mail is
   // caught up when they come back.
@@ -1229,6 +1468,7 @@ export class Hub extends DurableObject<Env> {
     const eligible = new Set(rows.map((r) => r.sub));
     for (const r of account.toLowerCase() === "all" ? this.rows() : rows) {
       const p = cursor?.a[r.sub];
+      const looked = p ? Math.max(p.w, p.l ?? 0) : now;
       const turn = { ...(p?.c !== undefined ? { c: p.c } : {}), ...(p?.m ? { m: p.m } : {}) };
       if (!eligible.has(r.sub)) {
         out.a[r.sub] = p ?? { w: now, s: [], f: now - 2000 };
@@ -1236,11 +1476,11 @@ export class Hub extends DurableObject<Env> {
       }
       // The floor sits a little before now, as the provider's clock and this one can differ by a second or two.
       if (!p) out.a[r.sub] = { w: now, s: [], f: now - 2000 };
-      else if (p.w < now - MAX_REPLAY_MS - REPLAY_GRACE_MS || p.w < floor) {
+      else if (looked < now - MAX_REPLAY_MS - REPLAY_GRACE_MS || looked < floor) {
         const w = Math.max(floor, now - MAX_REPLAY_MS, Math.min(p.w, now));
         out.a[r.sub] = { w, s: [], f: w, ...turn };
         truncated = true;
-      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}), ...turn };
+      } else out.a[r.sub] = { w: Math.min(p.w, now), s: p.s.slice(-MAX_SEEN), ...(typeof p.f === "number" ? { f: p.f } : {}), ...(p.l !== undefined ? { l: p.l } : {}), ...turn };
     }
     return { cursor: out, truncated };
   }
@@ -1382,10 +1622,12 @@ export class Hub extends DurableObject<Env> {
   // `hasMore` means more mail is waiting than maxEvents or the per-account cap allowed; `gap` means too much mail sat in the window to list it all.
   // When the budget cannot cover every account, each look takes the next ones in turn. A pass is one turn for each of them, and
   // its number is kept per account in the cursor. `hasMore` then also covers the rest of the pass, and is false at its end, so a client waits as usual.
-  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def?: ToolDef) {
+  // `withdrawn` is asked before every request and once all have been answered. An account that is gone is reported as failed, so its position stays.
+  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def = TOOL_BY_NAME.get("search")!, withdrawn = (r: Row) => this.withdrawn(r, def)) {
+    const lookedAt = Date.now();
     const covered = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
     const next: Cursor = { v: 1, n: name, a: { ...start.a } };
-    const failed: { account: string; reason: unknown }[] = [];
+    const failed: { account: string; sub: string; reason: unknown }[] = [];
     const rotating = covered.length > 0 && !eventShare(budget.left, covered.length);
     let pass = 0;
     let rows = covered;
@@ -1400,17 +1642,27 @@ export class Hub extends DurableObject<Env> {
       rows = [...due].sort((a, b) => turn(a) - turn(b)).slice(0, Math.max(0, Math.floor(budget.left / MIN_EVENT_SHARE)));
     }
     const fit = eventShare(budget.left, rows.length);
-    if (covered.length && !(rows.length && fit)) return { events: [] as MailEvent[], eventOwners: [] as string[], cursor: next, hasMore: true, gap: false, failed };
+    const notReached = covered.filter((r) => !rows.includes(r)).map((r) => r.sub);
+    if (covered.length && !(rows.length && fit)) return { events: [] as MailEvent[], eventOwners: [] as string[], cursor: next, hasMore: true, gap: false, failed, notReached };
     const { cap, pages } = fit ?? { cap: 0, pages: 0 };
     const bytes = { remaining: PROVIDER_MAX_BYTES };
-    const settled = await Promise.allSettled(rows.map(async (r) => {
-      const refusal: Refusal = { forbidden: false, scope: false };
+    const stopIfGone = (r: Row) => {
+      const why = withdrawn(r);
+      if (why) throw new ToolError(why);
+    };
+    const looks = await Promise.allSettled(rows.map(async (r) => {
+      const refusal: Refusal = { forbidden: false, scope: false, permitted: () => stopIfGone(r) };
       try {
         return await this.newMailFor(r, name, start.a[r.sub], cap, pages, budget, bytes, refusal);
       } catch (e) {
-        if (!(e instanceof ReauthRequired)) await this.dropRefusedScopes(r, refusal, [PROVIDERS[r.provider].scopeFor(def ?? TOOL_BY_NAME.get("search")!)]);
+        if (!(e instanceof ReauthRequired)) await this.dropRefusedScopes(r, refusal, [PROVIDERS[r.provider].scopeFor(def)]);
         throw e;
       }
+    }));
+    const settled = await Promise.allSettled(looks.map(async (s, i) => {
+      if (s.status === "rejected") throw s.reason;
+      stopIfGone(rows[i]);
+      return s.value;
     }));
     const fresh: { r: Row; item: Item }[] = [];
     let hasMore = false;
@@ -1420,8 +1672,7 @@ export class Hub extends DurableObject<Env> {
     settled.forEach((s, i) => {
       const r = rows[i];
       if (s.status === "rejected") {
-        if (s.reason instanceof ReauthRequired) this.markReauth(r.sub);
-        failed.push({ account: r.alias, reason: s.reason });
+        failed.push({ account: r.alias, sub: r.sub, reason: s.reason });
         return;
       }
       const seen = new Set(start.a[r.sub].s);
@@ -1444,6 +1695,7 @@ export class Hub extends DurableObject<Env> {
     settled.forEach((s, i) => {
       const { c: _c, m: _m, ...pos } = next.a[rows[i].sub];
       const more = (s.status === "fulfilled" && s.value.more) || waiting.has(rows[i].sub);
+      if (s.status === "fulfilled" && !more && !s.value.gap) pos.l = lookedAt;
       next.a[rows[i].sub] = rotating ? { ...pos, c: pass, ...(more ? { m: 1 as const } : {}) } : pos;
     });
     if (rotating) hasMore = covered.some((r) => next.a[r.sub].c !== pass || next.a[r.sub].m);
@@ -1463,16 +1715,25 @@ export class Hub extends DurableObject<Env> {
     // Keep only ids still inside the overlap window of the new position.
     for (const r of rows) {
       if (failed.some((f) => f.account === r.alias)) continue;
-      const p = next.a[r.sub];
-      p.s = [...new Set(p.s)].filter((id) => (times.get(r.sub)?.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
+      const p = next.a[r.sub], before = start.a[r.sub];
+      // While the window stands still, mail that left the folder can come back inside it, so its id is kept. These go first, to be cut first.
+      const held = new Set(p.s);
+      const away = p.w === before.w && p.f === before.f ? before.s.filter((id) => !held.has(id)) : [];
+      p.s = [...new Set([...away, ...p.s])].filter((id) => (times.get(r.sub)?.get(id) ?? p.w) >= p.w - OVERLAP_MS).slice(-MAX_SEEN);
     }
-    return { events, eventOwners, cursor: next, hasMore, gap, failed };
+    return { events, eventOwners, cursor: next, hasMore, gap, failed, notReached };
   }
 
   /** Handles events/poll. With no cursor it returns only a starting cursor and no events; later calls return what arrived since. */
-  async pollEvents(params: Record<string, unknown>): Promise<RpcOut> {
+  async pollEvents(params: Record<string, unknown>, principal?: string, clientId?: string): Promise<RpcOut> {
+    const signedIn = this.signedInFromHere(principal, clientId);
+    const out = await this.pollOnce(params, signedIn);
+    return signedIn() ? out : rpcError(new EventError(ERR.Forbidden, CLIENT_ENDED));
+  }
+
+  private async pollOnce(params: Record<string, unknown>, signedIn: () => boolean): Promise<RpcOut> {
     try {
-      if (params.name === "calendar.changed") return await this.pollCalendarEvents(params);
+      if (params.name === "calendar.changed") return await this.pollCalendarEvents(params, undefined, signedIn);
       const name = parseName(params.name);
       const args = parseArgs(params.arguments);
       const rows = this.eventAccounts(args);
@@ -1480,7 +1741,8 @@ export class Hub extends DurableObject<Env> {
       const base = { resultType: "complete", nextPollMs: POLL_MS };
       if (params.cursor === null || params.cursor === undefined) return { result: { ...base, truncated, events: [], cursor: encodeCursor(cursor), hasMore: false } };
       const maxEvents = Math.max(1, Math.min(50, typeof params.maxEvents === "number" ? Math.floor(params.maxEvents) : 25));
-      const got = await this.collectEvents(name, args, cursor, maxEvents, { left: subrequestBudget(this.env) - 2 });
+      const search = TOOL_BY_NAME.get("search")!;
+      const got = await this.collectEvents(name, args, cursor, maxEvents, { left: subrequestBudget(this.env) - 2 }, search, (r) => this.withdrawn(r, search, undefined, undefined, signedIn));
       const errors = got.failed.map((f) => ({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) }));
       return { result: { ...base, truncated: truncated || got.gap, events: got.events, cursor: encodeCursor(got.cursor), hasMore: got.hasMore, ...(errors.length ? { errors } : {}) } };
     } catch (e) {
@@ -1488,7 +1750,7 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  private async pollCalendarEvents(params: Record<string, unknown>, bytes?: ProviderBudget): Promise<RpcOut> {
+  private async pollCalendarEvents(params: Record<string, unknown>, bytes?: ProviderBudget, signedIn = () => true): Promise<RpcOut> {
     if (Object.keys(params).some(key => !["name", "arguments", "cursor", "maxEvents"].includes(key)) ||
         (params.maxEvents !== undefined && (!Number.isSafeInteger(params.maxEvents) || Number(params.maxEvents) < 1))) throw new EventError(ERR.InvalidParams, "Invalid calendar poll parameters");
     const args = calendarPollArgs(params.arguments);
@@ -1502,7 +1764,7 @@ export class Hub extends DurableObject<Env> {
     const binding = await calendarBinding(row.provider, row.sub, args);
     const prior = await decodeCalendarCursor(params.cursor, binding);
     let result: unknown;
-    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), bytes ?? { remaining: PROVIDER_MAX_BYTES, allowed: () => !!allowed(this.row(row.sub)) }); }
+    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), bytes ?? { remaining: PROVIDER_MAX_BYTES, allowed: () => signedIn() && !!allowed(this.row(row.sub)) }); }
     catch (error) {
       if (error instanceof ReauthRequired || !allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
       throw new EventError(ERR.ResourceExhausted, "Calendar snapshot could not be completed. Keep the previous cursor and retry, or start with a smaller window.");
@@ -1521,7 +1783,7 @@ export class Hub extends DurableObject<Env> {
   // It runs here and not in a handler per account because one cursor and one request budget cover
   // every account, and the Gmail, Graph and Zoho code is the poll's (newMailFor). The row's handlers
   // are never called; the `outlook` and `zoho` ones are there so the gate lets those accounts through.
-  private async checkNewMail(def: ToolDef, a: NewMailInput, baseUrl: string): Promise<CallResult> {
+  private async checkNewMail(def: ToolDef, a: NewMailInput, baseUrl: string, signedIn: () => boolean): Promise<CallResult> {
     const name: EventName = a.kind === "sent" ? "email.sent" : "email.received";
     const args: EventArgs = { account: a.account };
     const errors: { account: string; error: string }[] = [];
@@ -1554,7 +1816,7 @@ export class Hub extends DurableObject<Env> {
       const from = Date.now() - a.since_minutes * 60_000;
       for (const r of rows) norm.cursor.a[r.sub] = { w: from, s: [], f: from };
     }
-    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, { left: subrequestBudget(this.env) - 2 }, def);
+    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, { left: subrequestBudget(this.env) - 2 }, def, (r) => this.withdrawn(r, def, a, baseUrl, signedIn));
     for (const f of got.failed) errors.push({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) });
     // One line per field, so text in a subject cannot pass for another field.
     const flat = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
@@ -1577,14 +1839,22 @@ export class Hub extends DurableObject<Env> {
   }
 
   private status(s: SubRow) {
-    return { active: s.active === 1, lastDeliveryAt: s.last_delivery_at ? new Date(s.last_delivery_at).toISOString() : null, lastError: s.last_error, ...(s.failed_since ? { failedSince: new Date(s.failed_since).toISOString() } : {}) };
+    const unchecked = (JSON.parse(s.unchecked ?? "[]") as string[]).flatMap((sub) => this.row(sub)?.alias ?? []);
+    const lastError = s.paused ? PAUSED + s.paused : [s.last_error?.replace(/\.$/, unchecked.length ? "" : "."), unchecked.length ? UNCHECKED + unchecked.join(", ") : null].filter(Boolean).join(". ") || null;
+    return { active: s.active === 1, lastDeliveryAt: s.last_delivery_at ? new Date(s.last_delivery_at).toISOString() : null, lastError, ...(s.failed_since ? { failedSince: new Date(s.failed_since).toISOString() } : {}) };
   }
 
   /** Handles events/subscribe for webhook delivery. The same principal, URL, event and arguments always map to one subscription, so repeating the call refreshes it. */
-  async subscribeEvents(principal: string, params: Record<string, unknown>): Promise<RpcOut> {
+  async subscribeEvents(principal: string, params: Record<string, unknown>, clientId: string | null = null, grantId?: string): Promise<RpcOut> {
     if (this.env.DEMO_MODE === "1") return { error: { code: ERR.Forbidden, message: "Events are unavailable in demo" } };
     try {
       if (!principal) throw new EventError(ERR.Forbidden, "Webhook delivery needs a signed-in user");
+      const signedIn = this.signedInFromHere(principal, clientId);
+      const stillSignedIn = () => {
+        const ended = grantId && this.ctx.storage.sql.exec("SELECT 1 FROM ended_grants WHERE id = ?", grantId).toArray().length > 0;
+        if (ended || !signedIn()) throw new EventError(ERR.Forbidden, CLIENT_ENDED);
+      };
+      stillSignedIn();
       const name = params.name === "calendar.changed" ? "calendar.changed" : parseName(params.name);
       const calendar = name === "calendar.changed" ? calendarPollArgs(params.arguments) : undefined;
       const args = calendar ?? parseArgs(params.arguments);
@@ -1613,32 +1883,40 @@ export class Hub extends DurableObject<Env> {
           if (!valid.allowed() || valid.row.sub !== source?.row.sub) throw new EventError(ERR.Forbidden, "Calendar access changed");
         }
         // A new secret rotates: the old one keeps signing for a short grace window.
-        const old = await decryptToken(TOKEN_KEY, { ciphertext: existing.secret, iv: existing.iv, keyVersion: existing.key_version }, aad);
+        // One sealed with a key that has since changed cannot sign, so it is dropped with the error it left.
+        const old = await decryptToken(TOKEN_KEY, { ciphertext: existing.secret, iv: existing.iv, keyVersion: existing.key_version }, aad).catch(() => null);
+        if (!calendar) this.adoptBinding(existing);
         if (!calendar && (existing.mail_binding !== binding || this.mailBinding(args) !== binding)) {
           throw new EventError(ERR.Forbidden, "Mail account changed. Remove the subscription and subscribe again.");
         }
+        stillSignedIn();
         if (!this.sameSubscription(existing)) throw new EventError(ERR.NotFound, "Subscription changed. Retry.");
         if (calendar || !existing.active) {
           if (calendar && !source?.allowed()) throw new EventError(ERR.Forbidden, "Calendar access changed");
           const latest = this.subRows().find(s => s.id === id)!;
           const pending = JSON.parse(latest.pending) as Pending[];
-          if (pending[0] && pending[0].attempts >= MAX_ATTEMPTS) {
-            pending[0].attempts = 0;
+          if (pending.some((p) => p.attempts >= MAX_ATTEMPTS)) {
+            for (const p of pending) p.attempts = 0;
             this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ? WHERE id = ?", JSON.stringify(pending), id);
           }
         }
-        if (old !== secret) {
+        if (old === null) {
+          this.ctx.storage.sql.exec("UPDATE event_subs SET prev_secret = NULL, prev_iv = NULL, prev_key_version = NULL, prev_until = NULL, last_error = NULL, paused = NULL WHERE id = ?", id);
+          existing.last_error = existing.paused = null;
+        } else if (old !== secret) {
           this.ctx.storage.sql.exec(
             "UPDATE event_subs SET prev_secret = secret, prev_iv = iv, prev_key_version = key_version, prev_until = ? WHERE id = ?",
             now + ROTATION_GRACE_MS, id,
           );
         }
         this.ctx.storage.sql.exec(
-          "UPDATE event_subs SET secret = ?, iv = ?, key_version = ?, refresh_before = ?, active = 1, failed_since = NULL WHERE id = ?",
-          sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, id,
+          "UPDATE event_subs SET secret = ?, iv = ?, key_version = ?, refresh_before = ?, active = 1, failed_since = NULL, stopped_at = NULL, client_id = COALESCE(?, client_id), revoked = 0 WHERE id = ?",
+          sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, clientId, id,
         );
-        await this.scheduleEvents();
-        return { result: { resultType: "complete", id, refreshBefore, cursor: existing.cursor, truncated: false, deliveryStatus: this.status({ ...existing, active: 1, failed_since: null }) } };
+        await this.scheduleEvents(id);
+        // Like a message, the answer tells nothing of an account that cannot be read now.
+        const cursor = calendar ? existing.cursor : this.readableCursor(existing.cursor, name as EventName, args);
+        return { result: { resultType: "complete", id, refreshBefore, cursor, truncated: false, deliveryStatus: this.status({ ...existing, active: 1, failed_since: null }) } };
       };
       const existing = this.subRows().find((s) => s.id === id);
       if (existing) return await refresh(existing);
@@ -1676,18 +1954,25 @@ export class Hub extends DurableObject<Env> {
       // Nothing awaits between this check and the insert, so it cannot land in between.
       const raced = this.subRows().find((s) => s.id === id);
       if (raced) return await refresh(raced);
+      stillSignedIn();
       if (this.subRows().length >= MAX_SUBSCRIPTIONS) throw new EventError(ERR.ResourceExhausted, "Too many event subscriptions", { limit: "subscriptions", max: MAX_SUBSCRIPTIONS });
       this.ctx.storage.sql.exec(
-        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at, mail_binding)
-         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?,?)`,
-        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now, binding,
+        `INSERT INTO event_subs (id, principal, url, name, args, secret, iv, key_version, refresh_before, cursor, pending, active, last_delivery_at, last_error, failed_since, created_at, mail_binding, client_id)
+         VALUES (?,?,?,?,?,?,?,?,?,?,'[]',1,NULL,NULL,NULL,?,?,?)`,
+        id, principal.toLowerCase(), url, name, canonical(args), sealed.ciphertext, sealed.iv, sealed.keyVersion, refreshAt, encoded, now, binding, clientId,
       );
-      await this.scheduleEvents();
+      await this.scheduleEvents(id);
       const row = this.subRows().find((s) => s.id === id)!;
-      return { result: { resultType: "complete", id, refreshBefore, cursor: row.cursor, truncated } };
+      return { result: { resultType: "complete", id, refreshBefore, cursor: calendar ? row.cursor : this.readableCursor(row.cursor, name as EventName, args), truncated } };
     } catch (e) {
       return rpcError(e);
     }
+  }
+
+  private readableCursor(encoded: string, name: EventName, args: EventArgs): string {
+    const position = decodeCursor(encoded, name)!;
+    const readable = new Set(this.eventAccounts(args, false).map((r) => r.sub));
+    return encodeCursor({ ...position, a: Object.fromEntries(Object.entries(position.a).filter(([sub]) => readable.has(sub))) });
   }
 
   /** Handles events/unsubscribe. Deleting the row also drops any deliveries still pending for it. */
@@ -1708,13 +1993,95 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  // Webhook subscriptions as the accounts page lists them. Never includes the secret.
+  // Webhook subscriptions as the accounts page lists them (api.ts leaves out all but the host of the address). Never includes the secret.
   listEventSubscriptions() {
-    return this.subRows().map((s) => ({ id: s.id, name: s.name, arguments: JSON.parse(s.args), url: s.url, refreshBefore: s.refresh_before ? new Date(s.refresh_before).toISOString() : null, pending: (JSON.parse(s.pending) as unknown[]).length, ...this.status(s) }));
+    return this.subRows().map((s) => ({ id: s.id, name: s.name, arguments: JSON.parse(s.args) as { account: string } & Record<string, string>, accountEmail: this.resolve(JSON.parse(s.args).account)?.email ?? null, url: s.url, createdAt: new Date(s.created_at).toISOString(), refreshBefore: s.refresh_before ? new Date(s.refresh_before).toISOString() : null, pending: (JSON.parse(s.pending) as unknown[]).length, ...this.status(s) }));
   }
 
-  private async scheduleEvents() {
-    if (!this.subRows().length) return;
+  private deleteSubscription(s: SubRow): void {
+    if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
+    this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
+  }
+
+  /** The owner's Remove on the accounts page. False when there is no such subscription. */
+  removeEventSubscription(id: string): boolean {
+    const s = this.subRows().find((row) => row.id === id);
+    if (s) this.deleteSubscription(s);
+    return !!s;
+  }
+
+  /** Called when a client has no grant left from this owner. Nothing more is delivered, and the next round sends the notice and deletes the rows. */
+  endClientSubscriptions(principal: string, clientId: string, grantId?: string): void {
+    const client = canonical([principal.toLowerCase(), clientId]);
+    this.endings.set(client, (this.endings.get(client) ?? 0) + 1);
+    if (grantId) {
+      // No access token lives for a day.
+      this.ctx.storage.sql.exec("DELETE FROM ended_grants WHERE at < ?", Date.now() - 86_400_000);
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO ended_grants (id, at) VALUES (?,?)", grantId, Date.now());
+    }
+    this.ctx.storage.sql.exec("UPDATE event_subs SET revoked = 1 WHERE principal = ? AND client_id = ?", principal.toLowerCase(), clientId);
+  }
+
+  // A grant can also end with no request to this server, by expiring. One list call per owner a day finds those.
+  // KV may show a new grant late, so a client has to be missing twice before its subscriptions end.
+  private async endLostClients(now: number, budget: Budget): Promise<void> {
+    const bound = this.subRows().filter((s) => s.client_id && !s.revoked);
+    if (!bound.length) return;
+    const storage = this.ctx.storage;
+    const noted = () => storage.get<GrantCheck>("grantCheck");
+    const last = await noted();
+    if (last && last.at > now) return;
+    // Stored before looking, so a look that fails is not tried again every round.
+    await storage.put("grantCheck", { ...last, at: now + GRANT_RECHECK_MS, missing: last?.missing ?? [] });
+    for (const owner of last ? new Set(bound.map((s) => s.principal)) : []) {
+      budget.left -= 1;
+      const signedIn = await clientsWithGrants(this.env.OAUTH_KV, owner);
+      // Read again, as a client may have signed in or subscribed meanwhile.
+      const before = (await noted())!;
+      const own = bound.filter((s) => s.principal === owner), gone = own.filter((s) => !signedIn.has(s.client_id!));
+      for (const s of gone) if (before.missing.includes(s.id)) this.endClientSubscriptions(owner, s.client_id!);
+      const others = before.missing.filter((id) => !own.some((s) => s.id === id));
+      await storage.put("grantCheck", { ...before, missing: [...others, ...gone.filter((s) => !before.missing.includes(s.id)).map((s) => s.id)] });
+    }
+    const after = (await noted())!, ids = new Set(this.subRows().map((s) => s.id));
+    // A webhook that was removed or expired since is no reason to look again soon.
+    after.missing = after.missing.filter((id) => ids.has(id));
+    await storage.put("grantCheck", { ...after, at: now + (after.missing.length || now < (after.unsure ?? 0) ? GRANT_RECHECK_MS : GRANT_CHECK_MS) });
+  }
+
+  /** A client gave up a grant while KV still listed another, which a later sign-in may have replaced. A look at the sign-ins within the next minutes settles it. */
+  async checkGrantsSoon(): Promise<void> {
+    const check = await this.ctx.storage.get<GrantCheck>("grantCheck");
+    const soon = Date.now() + GRANT_RECHECK_MS;
+    await this.ctx.storage.put("grantCheck", { at: Math.min(check?.at ?? soon, soon), missing: check?.missing ?? [], unsure: Date.now() + KV_LAG_MS });
+  }
+
+  /** A client gave up a grant and KV lists no other. It may only be slow to list the one a sign-in just gave, so then the looks at the sign-ins settle it. */
+  async clientLeft(principal: string, clientId: string, grantId: string): Promise<void> {
+    const last = (await this.ctx.storage.get<SignIns>("signIns"))?.[canonical([principal.toLowerCase(), clientId])];
+    if (last && last.grant !== grantId && Date.now() - last.at < KV_LAG_MS) return this.checkGrantsSoon();
+    this.endClientSubscriptions(principal, clientId, grantId);
+  }
+
+  /** A client has signed in, with a grant id, or subscribed, so its subscriptions have to be missing twice from here before they end. */
+  async clientIsBack(principal: string, clientId: string, grantId?: string): Promise<void> {
+    if (grantId) {
+      const at = Date.now(), recent = Object.entries((await this.ctx.storage.get<SignIns>("signIns")) ?? {}).filter(([, s]) => at - s.at < KV_LAG_MS);
+      await this.ctx.storage.put("signIns", { ...Object.fromEntries(recent), [canonical([principal.toLowerCase(), clientId])]: { grant: grantId, at } });
+    }
+    const check = await this.ctx.storage.get<GrantCheck>("grantCheck");
+    const own = new Set(this.subRows().filter((s) => s.principal === principal.toLowerCase() && s.client_id === clientId).map((s) => s.id));
+    if (check?.missing.some((id) => own.has(id))) await this.ctx.storage.put("grantCheck", { ...check, missing: check.missing.filter((id) => !own.has(id)) });
+  }
+
+  private async scheduleEvents(id: string) {
+    const own = this.subRows().find((s) => s.id === id);
+    if (!own) return;
+    if (own.client_id) await this.clientIsBack(own.principal, own.client_id);
+    // A client revoked just before its subscribe arrived had no row to end, so the sign-ins are looked at soon and not tomorrow.
+    const check = await this.ctx.storage.get<GrantCheck>("grantCheck");
+    const soon = Date.now() + GRANT_RECHECK_MS;
+    if (!check || check.at > soon) await this.ctx.storage.put("grantCheck", { ...check, at: soon, missing: check?.missing ?? [] });
     const at = await this.ctx.storage.getAlarm();
     if (at === null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
   }
@@ -1750,6 +2117,9 @@ export class Hub extends DurableObject<Env> {
     const owners = ownerEmails(env);
     const budget: Budget = { left: subrequestBudget(env) - 2 };
     const { TOKEN_KEY } = env;
+    if (!only) {
+      await this.endLostClients(now, budget).catch((e) => console.error("sign-ins of webhook clients not checked", e instanceof Error ? e.message : e));
+    }
     const rows = this.subRows().filter(s => !only || only.includes(s.id));
     const start = (await this.ctx.storage.get<number>("subscriptionOffset") ?? 0) % (rows.length || 1);
     if (!only && rows.length > 1) await this.ctx.storage.put("subscriptionOffset", start + 1);
@@ -1778,8 +2148,8 @@ export class Hub extends DurableObject<Env> {
   }
 
   private sameSubscription(s: SubRow) {
-    return this.ctx.storage.sql.exec("SELECT 1 FROM event_subs WHERE id = ? AND secret = ? AND cursor = ? AND created_at = ? AND refresh_before IS ? AND active = ?",
-      s.id, s.secret, s.cursor, s.created_at, s.refresh_before, s.active).toArray().length === 1;
+    return this.ctx.storage.sql.exec("SELECT 1 FROM event_subs WHERE id = ? AND secret = ? AND cursor = ? AND created_at = ? AND refresh_before IS ? AND active = ? AND revoked = ?",
+      s.id, s.secret, s.cursor, s.created_at, s.refresh_before, s.active, s.revoked).toArray().length === 1;
   }
 
   private currentSubscription(s: SubRow) {
@@ -1813,7 +2183,30 @@ export class Hub extends DurableObject<Env> {
     return true;
   }
 
-  private async runCalendarSubscription(s: SubRow, secrets: Uint8Array[], budget: Budget, setupCurrent: () => boolean) {
+  // The row stays active, so the next round tries again. The accounts page and the client see the reason as the last error.
+  private pauseSubscription(s: SubRow, reason: string): void {
+    if (s.paused !== reason) this.ctx.storage.sql.exec("UPDATE event_subs SET paused = ?, unchecked = NULL WHERE id = ? AND secret = ?", reason, s.id, s.secret);
+    this.stopFailing(s);
+  }
+
+  private resumeSubscription(s: SubRow): void {
+    if (!s.paused) return;
+    this.ctx.storage.sql.exec("UPDATE event_subs SET paused = NULL WHERE id = ?", s.id);
+    s.paused = null;
+  }
+
+  // DROP_AFTER_FAILING_MS counts only the time in which there was something to deliver. `failed_since` is moved on by the rest.
+  private stopFailing(s: SubRow): void {
+    this.ctx.storage.sql.exec("UPDATE event_subs SET stopped_at = ? WHERE id = ? AND failed_since IS NOT NULL AND stopped_at IS NULL", Date.now(), s.id);
+  }
+
+  private goOnFailing(s: SubRow): void {
+    if (s.stopped_at === null) return;
+    this.ctx.storage.sql.exec("UPDATE event_subs SET failed_since = failed_since + ? - stopped_at, stopped_at = NULL WHERE id = ? AND stopped_at IS NOT NULL", Date.now(), s.id);
+    s.stopped_at = null;
+  }
+
+  private async runCalendarSubscription(s: SubRow, secrets: Uint8Array[], budget: Budget, setupCurrent: () => boolean, terminate: (code: number, message: string) => Promise<void>) {
     const sql = this.ctx.storage.sql;
     const watches = new CalendarWatches(this.ctx.storage);
     const args = calendarPollArgs(JSON.parse(s.args));
@@ -1821,10 +2214,15 @@ export class Hub extends DurableObject<Env> {
     let access;
     try { access = await this.calendarAccess(args, s.cursor); }
     catch {
+      const found = this.resolve(args.account);
+      const same = found && await decodeCalendarCursor(s.cursor, await calendarBinding(found.provider, found.sub, args)).catch(() => null);
+      if (!same) return terminate(ERR.NotFound, "Calendar account changed or removed. Subscribe again.");
+      if (!this.sameSubscription(s)) return;
       watches.remove(s.id);
-      sql.exec("UPDATE event_subs SET active = 0, last_error = 'Calendar unavailable', pending = '[]', next_cursor = NULL WHERE id = ? AND secret = ?", s.id, s.secret);
-      return;
+      return this.pauseSubscription(s, !hasArea(this.env, "calendar") ? "Calendar is not enabled on this server."
+        : found.status === "reauth_needed" ? "the account needs signing in again." : "calendar reading is off or not allowed for this account.");
     }
+    this.resumeSubscription(s);
     const { row, allowed } = access;
     const active = () => setupCurrent() && this.currentSubscription(s) && allowed() && ownerEmails(env).includes(s.principal);
     if (!active()) return;
@@ -1844,6 +2242,7 @@ export class Hub extends DurableObject<Env> {
         result = out.result;
       } catch {
         sql.exec("UPDATE event_subs SET last_error = 'Calendar snapshot incomplete. Retaining the last cursor.' WHERE id = ? AND secret = ?", s.id, s.secret);
+        this.stopFailing(s);
         return;
       } finally { budget.left -= before - Math.max(0, bytes.calls!) + 2; }
       if (!active()) return;
@@ -1854,6 +2253,7 @@ export class Hub extends DurableObject<Env> {
         sql.exec("UPDATE event_subs SET pending = ?, next_cursor = ? WHERE id = ?", JSON.stringify([pending]), next, s.id);
       } else {
         sql.exec("UPDATE event_subs SET active = 1, last_error = NULL WHERE id = ?", s.id);
+        this.stopFailing(s);
       }
       if (env.CALENDAR_PUSH === "1" && env.PUBLIC_URL && row.provider !== "zoho" && budget.left >= 3) {
         const clients = this.apiClients(row, env, false, { remaining: PROVIDER_MAX_BYTES, calls: 1, allowed: active });
@@ -1864,12 +2264,13 @@ export class Hub extends DurableObject<Env> {
     }
     if (!pending || !next || budget.left < 1 || !active()) return;
     budget.left--;
+    this.goOnFailing(s);
     const response = await deliver(s.url, secrets, s.id, pending.wid, pending.body, false, active);
-    if (!active()) return;
     const now = Date.now();
     if (response.ok) {
-      sql.exec("UPDATE event_subs SET cursor = ?, pending = '[]', next_cursor = NULL, last_delivery_at = ?, failed_since = NULL, last_error = NULL, active = 1 WHERE id = ?", next, now, s.id);
-    } else {
+      // Kept whatever changed meanwhile, or the receiver would get it again.
+      sql.exec("UPDATE event_subs SET cursor = ?, pending = '[]', next_cursor = NULL, last_delivery_at = ?, failed_since = NULL, stopped_at = NULL, last_error = NULL, active = 1 WHERE id = ? AND created_at = ?", next, now, s.id, s.created_at);
+    } else if (active()) {
       pending.attempts++;
       const pause = pending.attempts >= MAX_ATTEMPTS;
       sql.exec("UPDATE event_subs SET pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = ? WHERE id = ?",
@@ -1877,65 +2278,81 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget, setupCurrent: () => boolean): Promise<void> {
+  // Null when a secret cannot be opened, as after a change of TOKEN_KEY.
+  private async signingSecrets(s: SubRow, now: number, tokenKey: string | undefined): Promise<Uint8Array[] | null> {
     const aad = `event-sub:${s.id}`;
-    // The stored secret keeps its whsec_ prefix, which slice(6) drops before decoding. The previous secret signs too while its grace window is open.
-    const secrets = [fromB64((await decryptToken(tokenKey, { ciphertext: s.secret, iv: s.iv, keyVersion: s.key_version }, aad)).slice(6))];
-    if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
-      secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
+    try {
+      // The stored secret keeps its whsec_ prefix, which slice(6) drops before decoding. The previous secret signs too while its grace window is open.
+      const secrets = [fromB64((await decryptToken(tokenKey, { ciphertext: s.secret, iv: s.iv, keyVersion: s.key_version }, aad)).slice(6))];
+      if (s.prev_secret && s.prev_iv && s.prev_until && s.prev_until > now) {
+        secrets.push(fromB64((await decryptToken(tokenKey, { ciphertext: s.prev_secret, iv: s.prev_iv, keyVersion: s.prev_key_version ?? 1 }, aad)).slice(6)));
+      }
+      return secrets;
+    } catch {
+      return null;
     }
+  }
+
+  private async runSubscription(s: SubRow, now: number, owners: string[], tokenKey: string | undefined, budget: Budget, setupCurrent: () => boolean): Promise<void> {
+    if (!setupCurrent() || !this.sameSubscription(s)) return;
+    if (s.refresh_before !== null && s.refresh_before < now) return this.deleteSubscription(s);
+    const secrets = await this.signingSecrets(s, now, tokenKey);
     if (!setupCurrent() || !this.sameSubscription(s)) return;
     const terminate = async (code: number, message: string) => {
       budget.left -= 1;
-      await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }), false, () => this.sameSubscription(s));
-      if (!this.sameSubscription(s)) return;
-      if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
-      this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
+      // With no secret the notice cannot be signed, so the row goes without one.
+      if (secrets) await deliver(s.url, secrets, s.id, webhookId("terminated"), JSON.stringify({ type: "terminated", error: { code, message } }), false, () => this.sameSubscription(s));
+      if (this.sameSubscription(s)) this.deleteSubscription(s);
     };
-    if (s.refresh_before !== null && s.refresh_before < now) {
-      if (s.name === "calendar.changed") new CalendarWatches(this.ctx.storage).remove(s.id);
-      this.ctx.storage.sql.exec("DELETE FROM event_subs WHERE id = ?", s.id);
-      return;
-    }
+    if (s.revoked) return terminate(ERR.Forbidden, CLIENT_ENDED);
     // The owner list is checked every round, so removing an address from OWNER_EMAILS ends its subscriptions.
     if (!owners.includes(s.principal)) return terminate(ERR.Forbidden, "Forbidden");
-    if (s.refresh_before === null && s.failed_since && now - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
+    if (secrets && s.refresh_before === null && s.failed_since && (s.stopped_at ?? now) - s.failed_since > DROP_AFTER_FAILING_MS) return terminate(ERR.Forbidden, "Delivery failed for too long");
     if (!s.active) return;
-    if (s.name === "calendar.changed") return this.runCalendarSubscription(s, secrets, budget, setupCurrent);
+    if (!secrets) return this.pauseSubscription(s, "the signing secret cannot be read. Restore the earlier TOKEN_KEY, or have the client subscribe again.");
+    if (s.name === "calendar.changed") return this.runCalendarSubscription(s, secrets, budget, setupCurrent, terminate);
     const pending = JSON.parse(s.pending) as Pending[];
     const args = JSON.parse(s.args) as EventArgs;
     try {
+      this.adoptBinding(s);
       if (s.mail_binding !== this.mailBinding(args)) return terminate(ERR.Forbidden, "Mail account changed. Subscribe again.");
     } catch (e) {
       if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
       throw e;
     }
+    if (!hasArea(this.env, "mail")) return this.pauseSubscription(s, "Mail is not enabled on this server.");
+    const rows = this.eventAccounts(args, false);
+    const signInNeeded = this.rows().filter((r) => r.status === "reauth_needed" && (s.mail_binding === null || r.sub === this.resolve(args.account)?.sub) && this.toolOn(this.view(r), TOOL_BY_NAME.get("search")!));
+    if (!rows.length) {
+      const all = s.mail_binding === null;
+      return this.pauseSubscription(s, signInNeeded.length ? all ? "no account can be read. One or more need signing in again." : "the account needs signing in again."
+        : `reading mail is off or not allowed for ${all ? "every" : "this"} account.`);
+    }
+    this.resumeSubscription(s);
     let next = s.next_cursor ?? s.cursor;
-    let scanError: string | null = null;
-    if (pending.length === 0) {
+    const looking = !pending.some((p) => this.queued(p, s, args) !== "hold");
+    if (looking) {
       const name = s.name as EventName;
-      let rows: Row[];
-      try {
-        rows = this.eventAccounts(args, false);
-      } catch (e) {
-        // The named account was removed: this subscription can never deliver again.
-        if (e instanceof EventError) return terminate(ERR.NotFound, e.message);
-        throw e;
-      }
-      if (!rows.length && s.mail_binding !== null) return;
       const norm = this.normaliseCursor(name, args.account, rows, decodeCursor(next, name));
-      const got = await this.collectEvents(name, args, norm.cursor, 10, budget);
+      const search = TOOL_BY_NAME.get("search")!;
+      const got = await this.collectEvents(name, args, norm.cursor, 10, budget, search, (r) => this.currentSubscription(s) ? this.withdrawn(r, search) : CLIENT_ENDED);
       if (!this.currentSubscription(s)) return;
-      if (got.failed.length) scanError = `Could not check mail for: ${got.failed.map((f) => f.account).join(", ")}`;
+      // An account that failed stays named until it is looked at again. With many accounts a round reaches only some.
+      const named = JSON.parse(s.unchecked ?? "[]") as string[];
+      const unchecked = [...got.failed.map((f) => f.sub), ...signInNeeded.map((r) => r.sub), ...got.notReached.filter((sub) => named.includes(sub))];
+      this.ctx.storage.sql.exec("UPDATE event_subs SET unchecked = ? WHERE id = ?", unchecked.length ? JSON.stringify([...new Set(unchecked)]) : null, s.id);
       const after = encodeCursor(got.cursor);
-      const cursorAccounts = this.rows().map((r) => ({ sub: r.sub, alias: r.alias, email: r.email }));
-      if (norm.truncated || got.gap) pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts });
+      const cursorAccounts = this.rows().map((r) => ({ sub: r.sub, email: r.email }));
+      const before = shortCursor(s.cursor, name);
+      if (norm.truncated || got.gap) pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: before }), attempts: 0, cursorAccounts });
       // The cursor in each body is safe to persist: the position before this batch, and after it on the last event.
-      got.events.forEach((e, i) => pending.push({ wid: webhookId(), body: JSON.stringify({ ...e, cursor: i === got.events.length - 1 ? after : s.cursor }), attempts: 0, accountSub: got.eventOwners[i], cursorAccounts }));
+      got.events.forEach((e, i) => pending.push({ wid: webhookId(), body: JSON.stringify({ ...e, cursor: i === got.events.length - 1 ? shortCursor(after, name) : before }), attempts: 0, accountSub: got.eventOwners[i], cursorAccounts }));
       next = after;
     }
     let outcome: "none" | "ok" | "fail" = "none";
     let error: string | null = null;
+    let rejected = false;
+    let exhausted = false;
     const upgradeGap = "Some queued events were skipped during upgrade because their account could not be verified.";
     const isLegacy = (p: Pending) => {
       if (!p.cursorAccounts) return true;
@@ -1949,73 +2366,75 @@ export class Hub extends DurableObject<Env> {
       // cursor to still-authorized accounts so the receiver can poll for any missed messages.
       const kept = pending.filter((p) => !isLegacy(p));
       pending.splice(0, pending.length, ...kept);
-      const cursorAccounts = this.rows().map(({ sub, alias, email }) => ({ sub, alias, email }));
+      const cursorAccounts = this.rows().map(({ sub, email }) => ({ sub, email }));
       pending.push({ wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts });
     }
     // Preserve retry IDs even if a renewal interrupts the first delivery.
-    if (pending.length && (hasLegacy || s.pending === "[]")) {
+    if (pending.length && (hasLegacy || looking)) {
       this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ?, next_cursor = ? WHERE id = ?", JSON.stringify(pending), next, s.id);
     }
-    // Deliver in order and stop at the first failure. A 410 or 413 drops an ordinary message.
-    while (pending.length && budget.left > 0) {
-      const p = pending[0];
-      let event: MailEvent | undefined;
-      let gap = false;
-      let body: MailEvent & { type?: string; cursor?: string };
-      try { body = JSON.parse(p.body) as MailEvent & { type?: string; cursor?: string }; if (body.eventId) event = body; else gap = body.type === "gap"; } catch { pending.shift(); continue; }
-      if ((!event && !gap) || !p.cursorAccounts || typeof body.cursor !== "string") {
-        pending.shift();
+    // These two stay beside a failure, and until a later message is delivered.
+    let lasting = [s.last_error?.includes(REJECTED) ? REJECTED : null, skippedLegacy ? upgradeGap : null].filter(Boolean).join(" ") || null;
+    // Deliver in order, past the messages on hold, and stop at the first failure. A 410 or 413 drops an ordinary message.
+    let i = 0;
+    while (i < pending.length && budget.left > 0) {
+      const p = pending[i];
+      const ready = this.queued(p, s, args);
+      if (ready === "hold") {
+        i++;
         continue;
       }
-      let allowed: Row[] = [];
-      try { allowed = this.eventAccounts(args, false); } catch (e) { if (!(e instanceof EventError)) throw e; }
-      if (!allowed.length) { pending.shift(); continue; }
-      if (event) {
-        const account = p.accountSub ? this.row(p.accountSub) : undefined;
-        if (!account || !event.data || account.email !== event.data.accountEmail || account.alias !== event.data.account || !allowed.some((r) => r.sub === account.sub)) {
-          pending.shift();
-          continue;
-        }
+      if (ready === "drop") {
+        pending.splice(i, 1);
+        continue;
       }
-      let stillAllowed: () => boolean;
-      try {
-        const cursor = decodeCursor(body.cursor, s.name as EventName);
-        if (!cursor) { pending.shift(); continue; }
-        const safe = new Set(p.cursorAccounts.filter((saved) => allowed.some((r) => r.sub === saved.sub && r.alias === saved.alias && r.email === saved.email)).map((saved) => saved.sub));
-        const visible = Object.fromEntries(Object.entries(cursor.a).filter(([sub]) => safe.has(sub)));
-        // Signing yields control. Recheck the event and cursor accounts just before dispatch.
-        stillAllowed = () => {
-          if (!setupCurrent() || !this.currentSubscription(s)) return false;
-          try {
-            if (s.mail_binding !== this.mailBinding(args)) return false;
-            const current = this.eventAccounts(args, false);
-            return allowed.filter(r => r.sub === p.accountSub || r.sub in visible).every(saved =>
-              current.some(r => r.sub === saved.sub && r.provider === saved.provider && r.email === saved.email && r.alias === saved.alias));
-          } catch { return false; }
-        };
-        if (Object.keys(visible).length !== Object.keys(cursor.a).length) p.body = JSON.stringify({ ...body, cursor: encodeCursor({ ...cursor, a: visible }) });
-      } catch { pending.shift(); continue; }
+      const { gap, body, cursor, allowed, renamed } = ready;
+      const safe = new Set(p.cursorAccounts!.filter((saved) => allowed.some((r) => r.sub === saved.sub && r.email === saved.email)).map((saved) => saved.sub));
+      const visible = Object.fromEntries(Object.entries(cursor.a).filter(([sub]) => safe.has(sub)));
+      // Signing yields control. Recheck the event and cursor accounts just before dispatch.
+      const stillAllowed = () => {
+        if (!setupCurrent() || !this.currentSubscription(s)) return false;
+        try {
+          if (s.mail_binding !== this.mailBinding(args)) return false;
+          const current = this.eventAccounts(args, false);
+          return allowed.filter(r => r.sub === p.accountSub || r.sub in visible).every(saved =>
+            current.some(r => r.sub === saved.sub && r.provider === saved.provider && r.email === saved.email));
+        } catch { return false; }
+      };
+      const long = body.cursor!.length > MAX_BODY_CURSOR;
+      if (renamed || long || Object.keys(visible).length !== Object.keys(cursor.a).length) p.body = JSON.stringify({ ...body, cursor: shortCursor(encodeCursor({ ...cursor, a: visible }), s.name as EventName) });
       budget.left -= 1;
+      this.goOnFailing(s);
       // A client can unsubscribe or rotate the secret while the request is being signed or sent.
       const res = await deliver(s.url, secrets, s.id, p.wid, p.body, false, stillAllowed);
-      if (!stillAllowed()) return;
       const permanent = res.status === 410 || res.status === 413;
       if (res.ok || (permanent && !gap)) {
-        pending.shift();
-        if (res.ok) outcome = "ok";
+        pending.splice(i, 1);
+        rejected = !res.ok;
+        if (rejected && !lasting?.includes(REJECTED)) lasting = [REJECTED, lasting].filter(Boolean).join(" ");
+        if (res.ok && !gap) lasting = hasLegacy ? upgradeGap : null;
+        // Stored at once and whatever changed meanwhile, or the receiver would get it again.
+        const queue = JSON.stringify(pending);
+        if (res.ok) {
+          outcome = "ok";
+          this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ?, last_delivery_at = ?, last_error = ?, failed_since = NULL, stopped_at = NULL WHERE id = ? AND created_at = ?", queue, Date.now(), lasting, s.id, s.created_at);
+        } else {
+          this.ctx.storage.sql.exec("UPDATE event_subs SET pending = ?, last_error = ? WHERE id = ? AND created_at = ?", queue, lasting, s.id, s.created_at);
+        }
+        if (!stillAllowed()) return;
         continue;
       }
+      if (!stillAllowed()) return;
       outcome = "fail";
       error = res.error ?? "http_5xx";
       p.attempts = permanent ? MAX_ATTEMPTS : p.attempts + 1;
-      if (p.attempts >= MAX_ATTEMPTS) {
-        if (gap) {
-          error = "Gap delivery paused. Refresh the subscription to retry.";
-        } else {
-          // Leave the last confirmed cursor in place until the receiver can recover by polling.
-          pending[0] = { wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: s.cursor }), attempts: 0, cursorAccounts: p.cursorAccounts };
-          error = "Mail delivery exhausted. Gap notification pending.";
-        }
+      exhausted = p.attempts >= MAX_ATTEMPTS && gap;
+      if (exhausted) {
+        error = "Gap delivery paused. Refresh the subscription to retry.";
+      } else if (p.attempts >= MAX_ATTEMPTS) {
+        // Leave the last confirmed cursor in place until the receiver can recover by polling.
+        pending[i] = { wid: webhookId("gap"), body: JSON.stringify({ type: "gap", cursor: shortCursor(s.cursor, s.name as EventName) }), attempts: 0, accountSub: p.accountSub, cursorAccounts: p.cursorAccounts };
+        error = "Mail delivery exhausted. Gap notification pending.";
       }
       break;
     }
@@ -2023,27 +2442,56 @@ export class Hub extends DurableObject<Env> {
     const cursor = pending.length ? s.cursor : next;
     // Delivery status is written with SQL expressions, so a refresh that ran meanwhile is not overwritten.
     const t = Date.now();
-    const statusError = [outcome === "fail" ? error : scanError, skippedLegacy ? upgradeGap : null].filter(Boolean).join(" ") || null;
+    const statusError = outcome === "none" && !rejected && !hasLegacy ? null : [outcome === "fail" ? error : null, lasting].filter(Boolean).join(" ") || null;
     if (outcome === "ok") {
-      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_delivery_at = ?, last_error = ?, failed_since = NULL, active = 1 WHERE id = ?", cursor, next, JSON.stringify(pending), t, statusError, s.id);
+      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_delivery_at = ?, last_error = ?, failed_since = NULL, stopped_at = NULL, active = 1 WHERE id = ?", cursor, next, JSON.stringify(pending), t, statusError, s.id);
     } else if (outcome === "fail") {
       this.ctx.storage.sql.exec(
         "UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ?, failed_since = COALESCE(failed_since, ?), active = CASE WHEN ? OR COALESCE(failed_since, ?) < ? THEN 0 ELSE active END WHERE id = ?",
-        cursor, next, JSON.stringify(pending), statusError, t, pending[0].attempts >= MAX_ATTEMPTS ? 1 : 0, t, t - 3_600_000, s.id,
+        cursor, next, JSON.stringify(pending), statusError, t, exhausted ? 1 : 0, t, t - 3_600_000, s.id,
       );
     } else if (statusError) {
       this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = ? WHERE id = ?", cursor, next, JSON.stringify(pending), statusError, s.id);
     } else {
-      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ? WHERE id = ?", cursor, next, JSON.stringify(pending), s.id);
+      // Quiet, so an error about a delivery stays until one succeeds. Older versions put one about the look for mail here too.
+      this.ctx.storage.sql.exec("UPDATE event_subs SET cursor = ?, next_cursor = ?, pending = ?, last_error = CASE WHEN ? AND last_error LIKE ? THEN NULL ELSE last_error END WHERE id = ?", cursor, next, JSON.stringify(pending), looking ? 1 : 0, `${UNCHECKED}%`, s.id);
     }
+    if (outcome !== "fail" && pending.every((p) => this.queued(p, s, args) === "hold")) this.stopFailing(s);
+  }
+
+  // What to do with a queued message now: send it, hold it while its account cannot be read, or drop it for good.
+  private queued(p: Pending, s: SubRow, args: EventArgs): "hold" | "drop" | { gap: boolean; body: MailEvent & { type?: string; cursor?: string }; cursor: Cursor; allowed: Row[]; renamed: boolean } {
+    let body: MailEvent & { type?: string; cursor?: string };
+    let cursor: Cursor | null;
+    try {
+      body = JSON.parse(p.body);
+      cursor = typeof body.cursor === "string" ? decodeCursor(body.cursor, s.name as EventName) : null;
+    } catch {
+      return "drop";
+    }
+    const gap = !body.eventId && body.type === "gap";
+    if (!cursor || !p.cursorAccounts || (!body.eventId && !gap)) return "drop";
+    let allowed: Row[] = [];
+    try { allowed = this.eventAccounts(args, false); } catch (e) { if (!(e instanceof EventError)) throw e; }
+    const account = p.accountSub ? this.row(p.accountSub) : undefined;
+    // A notice that stands for one account's message would leave out that account's position while it cannot be read.
+    if (gap) return p.accountSub && !account ? "drop" : !allowed.length || (account && !allowed.some((r) => r.sub === account.sub)) ? "hold" : { gap, body, cursor, allowed, renamed: false };
+    if (!account || !body.data || account.email !== body.data.accountEmail) return "drop";
+    if (!allowed.some((r) => r.sub === account.sub)) return "hold";
+    const renamed = account.alias !== body.data.account;
+    body.data.account = account.alias;
+    return { gap, body, cursor, allowed, renamed };
   }
 }
 
+type AccountInput = { sub: string; email: string; refreshToken?: string; scopes: string[]; provider?: Provider; photoUrl?: string; meta?: ZohoMeta; chatEligible?: boolean };
 type Address = { emailAddress?: { name?: string; address?: string } };
-type Pending = { wid: string; body: string; attempts: number; accountSub?: string; cursorAccounts?: { sub: string; alias: string; email: string }[] };
+type Pending = { wid: string; body: string; attempts: number; accountSub?: string; cursorAccounts?: { sub: string; email: string }[] };
 type SubRow = {
   id: string;
   mail_binding: string | null;
+  client_id: string | null;
+  revoked: number;
   principal: string;
   url: string;
   name: string;
@@ -2060,6 +2508,11 @@ type SubRow = {
   last_delivery_at: number | null;
   last_error: string | null;
   failed_since: number | null;
+  stopped_at: number | null;
+  // Why the subscription waits, null when it does not.
+  paused: string | null;
+  // Ids of the accounts whose mail could not be looked at, as JSON.
+  unchecked: string | null;
   created_at: number;
   prev_secret: string | null;
   prev_iv: string | null;
@@ -2068,10 +2521,20 @@ type SubRow = {
 };
 // Subrequests still available in this round (see subrequestBudget in env.ts). Each step subtracts what it spends.
 type Budget = { left: number };
+// When to look next at the sign-ins of webhook clients, the subscriptions whose client was missing at the last look, and until when a look may still see old grants.
+type GrantCheck = { at: number; missing: string[]; unsure?: number };
+// The newest grant of each client that signed in during the last minutes.
+type SignIns = Record<string, { grant: string; at: number }>;
 type NewMailInput = { account: string; cursor?: string; kind: "received" | "sent"; since_minutes?: number; max_results: number };
 type Item = MailEvent["data"] & { t: number; id: string };
 /** JSON-RPC result or error returned to mcp.ts for events/* calls. */
 export type RpcOut = { result: Record<string, unknown> } | { error: { code: number; message: string; data?: Record<string, unknown> } };
+
+// The cursor for a message body. Seen ids only spare the receiver a few repeats, which it can tell by eventId, so a long list is left out.
+function shortCursor(encoded: string, name: EventName): string {
+  const cursor = encoded.length > MAX_BODY_CURSOR ? decodeCursor(encoded, name) : null;
+  return cursor ? encodeCursor({ ...cursor, a: Object.fromEntries(Object.entries(cursor.a).map(([sub, p]) => [sub, { ...p, s: [] }])) }) : encoded;
+}
 
 // EventError keeps its own code; anything else is logged and sent as a generic internal error.
 function rpcError(e: unknown): RpcOut {

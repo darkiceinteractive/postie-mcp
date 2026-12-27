@@ -46,7 +46,7 @@ export async function writeRange(ctx: ToolCtx, a: any) {
 
 export async function exportWorkbook(ctx: ToolCtx, a: any) {
   const b = new SheetBudget(), id = encodeURIComponent(a.workbook_id);
-  const meta = await json(await request(ctx, b, "drive", `/drive/v3/files/${id}?fields=id,mimeType,size`), "Google");
+  const meta = await json(await request(ctx, b, "drive", `/drive/v3/files/${id}?fields=id,mimeType,size&supportsAllDrives=true`), "Google");
   if (meta.mimeType !== "application/vnd.google-apps.spreadsheet") throw new ToolError("File is not a Google spreadsheet.");
   const mime = a.format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   const response = await checked(await request(ctx, b, "drive", `/drive/v3/files/${id}/export?mimeType=${encodeURIComponent(mime)}`), "Google");

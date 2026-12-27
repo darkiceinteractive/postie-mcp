@@ -78,7 +78,7 @@ describe("Zoho Mail", () => {
     ]);
     const result = await zoho.search(ctx, query('in:inbox subject:"weekly plan" has:attachment after:2026/3/1 before:2026/3/2 is:unread is:starred'));
     expect(request).toHaveBeenCalledWith("mail", "GET", "messages/search", { query: {
-      searchKey: 'in:Inbox::subject:"weekly plan"::has:attachment::fromDate:01-Mar-2026::toDate:02-Mar-2026', limit: 50,
+      searchKey: 'in:Inbox::subject:"weekly plan"::has:attachment::fromDate:28-Feb-2026::toDate:02-Mar-2026', limit: 200,
     } });
     expect(result.threads).toMatchObject([{ thread_id: "44", messages: 2, subject: "Newest", labels: ["INBOX", "UNREAD", "STARRED"] }]);
   });
@@ -93,7 +93,7 @@ describe("Zoho Mail", () => {
   });
 
   it.each([
-    ["red OR blue", /OR and AND/], ["-red", /Excluding words/], ["label:Work word", /cannot be combined/],
+    ["red OR blue", /OR searches/], ["-red", /Excluding words/], ["label:Work word", /cannot be combined/],
     ["subject:one::two", /Not a search term/],
   ] as const)("refuses unsupported search %s before fetching", async (q, message) => {
     const { ctx, request } = zohoMail();
@@ -170,17 +170,18 @@ describe("Zoho Mail", () => {
     const large = zohoMail({ hasAttachment: true }, {}, { attachments: [{ attachmentName: "report", attachmentSize: MAX_ATTACHMENT_BYTES + 1 }] });
     await expect(zoho.updateDraft(large.ctx, args)).rejects.toThrow(/cannot carry over/);
     expect(large.request.mock.calls.every(c => c[1] === "GET")).toBe(true);
-    const missing = zohoMail({ toAddress: to }, {}, {});
+    const missing = zohoMail({ toAddress: to }, {}, {}, {});
     await expect(zoho.updateDraft(missing.ctx, args)).rejects.toThrow(/did not return an id/);
-    expect(missing.request.mock.calls.map(c => c[1])).toEqual(["GET", "GET", "POST"]);
+    // The third read asks for inline images, which hasAttachment does not count.
+    expect(missing.request.mock.calls.map(c => c[1])).toEqual(["GET", "GET", "GET", "POST"]);
   });
 
   it("preserves reply headers and Bcc, reporting both copies if old draft removal fails", async () => {
     const { ctx, request } = zohoMail({ threadId: 55, toAddress: to }, { headerContent: {
       "in-reply-to": ["<msg@example.test>"], References: "<ref@example.test>", Bcc: ["copy@example.test"],
-    } }, { messageId: 6 }, new ZohoError(403, "Cannot remove draft"));
+    } }, {}, { messageId: 6 }, new ZohoError(403, "Cannot remove draft"));
     const result = await zoho.updateDraft(ctx, { draft_id: "1002_5", body: "New" });
-    expect(request.mock.calls[2][3]).toMatchObject({ body: { toAddress: to, bccAddress: "copy@example.test", inReplyTo: "<msg@example.test>",
+    expect(request.mock.calls[3][3]).toMatchObject({ body: { toAddress: to, bccAddress: "copy@example.test", inReplyTo: "<msg@example.test>",
       refHeader: "<ref@example.test>", mode: "draft" } });
     expect(result).toMatchObject({ draft_id: "1002_6", thread_id: "55", note: expect.stringContaining("still in Drafts") });
   });
@@ -201,7 +202,7 @@ describe("Outlook mail", () => {
     const { ctx, request } = outlookMail({ value: [hit, { ...hit, id: "2", isRead: false }, { ...hit, id: "3", flag: {} },
       { ...hit, id: "4", receivedDateTime: "2024-03-01T00:00:00Z" }, { ...hit, id: "5", receivedDateTime: undefined }, { ...hit, id: "6", categories: undefined }] });
     const result = await outlook.search(ctx, query("has:attachment is:read is:starred after:2024-02-29 before:2024-03-01 label:trip"));
-    expect(request.mock.calls[0][2]).toMatchObject({ query: { $search: '"hasAttachments:true"', $top: 50 } });
+    expect(request.mock.calls[0][2]).toMatchObject({ query: { $search: '"hasAttachments:true AND received>=2024-02-28 AND received<2024-03-02"', $top: 50 } });
     expect(result.threads).toMatchObject([{ thread_id: "m", labels: ["SENT", "STARRED", "Trip"], subject: "", snippet: "" }]);
   });
 
@@ -240,12 +241,12 @@ describe("Outlook mail", () => {
 
   it("retains note-to-self recipients and escapes plain quoted text when adding HTML", async () => {
     const self = { emailAddress: { address: email } };
-    const { ctx, request } = outlookMail({ value: [{ id: "1", from: self }] },
+    const { ctx, request } = outlookMail({ value: [{ id: "1", from: self, toRecipients: [self] }] },
       { id: "reply", body: { contentType: "text", content: "A & B < C" }, toRecipients: [self, {}] }, {});
     const result = await outlook.replyDraft(ctx, { thread_id: "7", reply_all: false, body: "Hello", html_body: "<p>Hello</p>" });
     expect(request.mock.calls[2]).toEqual(["PATCH", "messages/reply", { body: { body: {
       contentType: "html", content: "<p>Hello</p><pre>A &amp; B &lt; C</pre>",
-    } } }]);
+    }, toRecipients: [self], ccRecipients: [] } }]);
     expect(result).toMatchObject({ to: [email], cc: [], thread_id: "7" });
   });
 

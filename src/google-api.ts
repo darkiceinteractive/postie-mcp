@@ -4,7 +4,7 @@ import { providerFetch } from "./provider-fetch";
 // whichever API a tool calls. What to ask for is decided by the caller. Whether a tool may run is decided in hub.ts.
 
 import type { Env } from "./env";
-import { type AccessToken, type TokenCache } from "./gmail";
+import type { AccessToken, Tokens } from "./gmail";
 
 export const DEFAULT_GOOGLE_API_BASE = "https://www.googleapis.com";
 
@@ -43,7 +43,7 @@ export class GoogleApiClient {
 
   constructor(
     private env: Env,
-    private tokens: TokenCache,
+    private tokens: Tokens,
     // As in GmailClient: budgeted fan-out turns this off, because a retry would add an uncounted token call.
     private retryOn401 = true,
   ) {}

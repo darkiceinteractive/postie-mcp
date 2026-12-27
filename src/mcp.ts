@@ -51,6 +51,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     if (typeof email !== "string" || !ownerEmails(env).includes(email.toLowerCase())) {
       return new Response("Forbidden", { status: 403 });
     }
+    const clientId = (ctx as unknown as { auth?: { clientId?: string } }).auth?.clientId;
     const hub = hubStub(env);
     const baseUrl = publicOrigin(env, request);
     const path = new URL(request.url).pathname;
@@ -68,7 +69,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     if (prepared instanceof Response) return prepared;
     const { message } = prepared;
     if (typeof message.method === "string" && message.method.startsWith("events/")) {
-      const events = await handleEvents(request, { ...message, method: message.method }, hub, email.toLowerCase(), eventsEnabled, includes);
+      const events = await handleEvents(request, { ...message, method: message.method }, hub, email.toLowerCase(), clientId, eventsEnabled, includes);
       return mcpResponse(request, events, false);
     }
     const requested = message.method === "tools/call" && typeof message.params?.name === "string" ? message.params.name : undefined;
@@ -101,7 +102,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
                 // A progress frame is optional and must never cause a second invocation.
                 await context.mcpReq.notify({ method: "notifications/progress", params: { progressToken, progress: 0, total: 1, message: "Checking access" } }).catch(() => {});
               }
-              const result = await hub.callTool(def.name, args, baseUrl);
+              const result = await hub.callTool(def.name, args, baseUrl, email, clientId);
               return { content: [{ type: "text" as const, text: result.text }], isError: !result.ok };
             },
           );
@@ -117,7 +118,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
 };
 
 // events/* requests are answered here: the SDK does not know them. Anything else goes on to the SDK.
-async function handleEvents(request: Request, msg: { jsonrpc?: string; id?: string | number; method: string; params?: Record<string, unknown> }, hub: ReturnType<typeof hubStub>, principal: string, enabled: boolean, includes: (area: string) => boolean): Promise<Response> {
+async function handleEvents(request: Request, msg: { jsonrpc?: string; id?: string | number; method: string; params?: Record<string, unknown> }, hub: ReturnType<typeof hubStub>, principal: string, clientId: string | undefined, enabled: boolean, includes: (area: string) => boolean): Promise<Response> {
   if (msg.jsonrpc !== "2.0" || !(typeof msg.id === "string" || Number.isSafeInteger(msg.id)) ||
     (msg.params !== undefined && (!msg.params || typeof msg.params !== "object" || Array.isArray(msg.params)))) {
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid event request" } }, { status: 400 });
@@ -139,10 +140,11 @@ async function handleEvents(request: Request, msg: { jsonrpc?: string; id?: stri
       out = { result: { resultType: "complete", events: available } };
       break;
     case "events/poll":
-      out = await hub.pollEvents(params);
+      out = await hub.pollEvents(params, principal, clientId);
       break;
     case "events/subscribe":
-      out = await hub.subscribeEvents(principal, params);
+      // An access token reads `<owner>:<grant id>:<secret>`.
+      out = await hub.subscribeEvents(principal, params, clientId, request.headers.get("authorization")?.split(":")[1]);
       break;
     case "events/unsubscribe":
       out = await hub.unsubscribeEvents(principal, params);

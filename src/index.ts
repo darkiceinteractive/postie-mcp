@@ -16,6 +16,7 @@ import { handleGoogleCallback, handleGoogleStart } from "./google-link";
 import { handleMicrosoftCallback, handleMicrosoftStart } from "./microsoft-link";
 import { calendarPush } from "./calendar-push";
 import { hasArea } from "./features";
+import { clientOfGrant, clientsWithGrants } from "./grants";
 import { mcpApiHandler } from "./mcp";
 import { handleZohoCallback, handleZohoStart } from "./zoho-link";
 import { originAllowed, withSecurityHeaders } from "./session";
@@ -89,6 +90,9 @@ function canonicalResource(value: string, origin: string): string {
   return value === `${canonical}/smart` || value === `${canonical}/all` || AREAS.some((area) => value === `${canonical}/${area.id}`) ? canonical : value;
 }
 
+const isTokenForm = (request: Request) => new URL(request.url).pathname === "/oauth/token" && request.method === "POST" &&
+  request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded";
+
 async function connectorResource(request: Request, origin: string): Promise<Request | Response> {
   const url = new URL(request.url);
   if (url.pathname === "/authorize" && request.method === "GET") {
@@ -99,7 +103,7 @@ async function connectorResource(request: Request, origin: string): Promise<Requ
     url.searchParams.set("resource", resource);
     return new Request(url, request);
   }
-  if (url.pathname === "/oauth/token" && request.method === "POST" && request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/x-www-form-urlencoded") {
+  if (isTokenForm(request)) {
     const body = await readCapped(request.body, 65_536);
     if (body.over) return new Response("Token request too large", { status: 413 });
     const form = new URLSearchParams(body.text);
@@ -110,6 +114,32 @@ async function connectorResource(request: Request, origin: string): Promise<Requ
     return new Request(request, { headers, body: form.toString() });
   }
   return request;
+}
+
+// A client gives up its access only at the token endpoint, so its webhooks are looked at then. Asking KV on every webhook round would pass the free plan's daily limit on list calls.
+// A code is checked too: the library ends the grant of a code that is used twice. Both are written `<owner>:<grant id>:<secret>`.
+async function tokenRequest(request: Request, env: Env, handle: (request: Request) => Promise<Response>): Promise<Response> {
+  const form = new URLSearchParams(await request.clone().text());
+  const [owner, id, secret] = (form.get("token") ?? form.get("code") ?? "").split(":");
+  // A failure here must not cost the client its answer. The daily look in hub.ts finds what was missed.
+  const missed = (e: unknown) => { console.error("webhooks of a client not checked", e instanceof Error ? e.message : e); return undefined; };
+  const client = owner && id && secret ? await clientOfGrant(env.OAUTH_KV, owner, id).catch(missed) : undefined;
+  const response = await handle(request);
+  if (!client) return response;
+  try {
+    if (await clientOfGrant(env.OAUTH_KV, owner, id)) {
+      if (response.ok && form.has("code")) await hubStub(env).clientIsBack(owner, client, id);
+      // Only an access token may have ended, or KV may still show a grant that has just gone, so the sign-ins are looked at again soon.
+      else await hubStub(env).checkGrantsSoon();
+      return response;
+    }
+    // KV may still list a grant that a later sign-in replaced, so that answer is checked again.
+    if ((await clientsWithGrants(env.OAUTH_KV, owner, id)).has(client)) await hubStub(env).checkGrantsSoon();
+    else await hubStub(env).clientLeft(owner, client, id);
+  } catch (e) {
+    missed(e);
+  }
+  return response;
 }
 
 /** Worker entry. Resolves env, upgrades plain http to https where the public origin is not loopback, then hands over to the OAuth provider. */
@@ -177,6 +207,8 @@ export default {
       return calendarPush(request, hint => hint.provider === provider ? hubStub(live).calendarHint(hint) : Promise.resolve(false));
     }
     const normalized = await connectorResource(request, origin);
-    return normalized instanceof Response ? normalized : providerFor(origin).fetch(normalized, live, ctx);
+    if (normalized instanceof Response) return normalized;
+    const handle = (r: Request) => providerFor(origin).fetch(r, live, ctx);
+    return isTokenForm(normalized) ? tokenRequest(normalized, live, handle) : handle(normalized);
   },
 };

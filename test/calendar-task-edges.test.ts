@@ -90,7 +90,7 @@ describe("Microsoft To Do", () => {
     const denied = new GraphError(403, "Denied");
     const { ctx } = client("microsoft", inbox, timed, denied, inbox, timed, denied);
     const args = { ...openTasks, list: "inbox" };
-    expect(await tasks.listTasks(ctx, args)).toMatchObject({ note: expect.stringContaining("time zone"), tasks: [{ due_time: "22:30" }] });
+    expect(await tasks.listTasks(ctx, args)).toMatchObject({ note: expect.stringContaining("time zone"), tasks: [{ due: null, due_time: null }] });
     await expect(tasks.listTasks(ctx, { ...args, due_after: "2026-12-01" })).rejects.toThrow(/Cannot filter by due date/);
   });
 
@@ -221,14 +221,14 @@ describe("Google Calendar", () => {
   it("clears timed fields when switching to all day and deduplicates attendees case-insensitively", async () => {
     const day = { start: "2026-12-01", end: "2026-12-02" };
     const reply = { id: "meeting", start: { date: day.start }, end: { date: day.end } };
-    const { ctx, request } = client("google", reply, reply);
+    const { ctx, request } = client("google", reply, reply, reply);
     await googleCalendar.updateEvent(ctx, { ...event, ...day, location: "", description: "", attendees: [email, email.toUpperCase()] });
-    expect(request.mock.calls[0][2]).toMatchObject({ body: {
+    expect(request.mock.calls[1][2]).toMatchObject({ body: {
       start: { date: day.start, dateTime: null }, end: { date: day.end, dateTime: null },
       attendees: [{ email }], location: null, description: null,
     } });
     await expect(googleCalendar.updateEvent(ctx, { ...event, timezone: "UTC" })).rejects.toThrow(/all-day event/);
-    expect(request.mock.calls.map(call => call[0])).toEqual(["PATCH", "GET"]);
+    expect(request.mock.calls.map(call => call[0])).toEqual(["GET", "PATCH", "GET"]);
   });
 
   it("responds only for the matching account when no self flag is present and refuses a non-attendee", async () => {
@@ -272,13 +272,13 @@ describe("Zoho Calendar", () => {
   });
 
   it("does not retry an ambiguous create, mismatched update or unconfirmed deletion", async () => {
-    const { ctx, request } = client("zoho", main, { events: [] }, main, { events: [{ ...zEvent, uid: "other" }] },
+    const { ctx, request } = client("zoho", main, { events: [] }, main, { events: [zEvent] }, { events: [{ ...zEvent, uid: "other" }] },
       main, { events: [{ ...zEvent, etag: "17" }] }, { events: [{ ...zEvent, estatus: "active" }] });
     await expect(zohoCalendar.createEvent(ctx, { account, title: "New", start: "2026-12-01", end: "2026-12-02" })).rejects.toThrow(/did not confirm one event/);
     await expect(zohoCalendar.updateEvent(ctx, { ...event, ...period, timezone: "UTC", location: "", description: "" })).rejects.toThrow(/did not confirm the change/);
     await expect(zohoCalendar.deleteEvent(ctx, event)).rejects.toThrow(/did not confirm deletion/);
-    expect(request.mock.calls.map(call => call[1])).toEqual(["GET", "POST", "GET", "PATCH", "GET", "GET", "DELETE"]);
-    expect(request.mock.calls[6][3]).toEqual({ once: true, query: { eventdata: JSON.stringify({ uid: "meeting", etag: "17" }) } });
+    expect(request.mock.calls.map(call => call[1])).toEqual(["GET", "POST", "GET", "GET", "PATCH", "GET", "GET", "DELETE"]);
+    expect(request.mock.calls[7][3]).toEqual({ once: true, query: { eventdata: JSON.stringify({ uid: "meeting", etag: "17" }) } });
   });
 
   it("withholds deletion when the current event version is missing", async () => {

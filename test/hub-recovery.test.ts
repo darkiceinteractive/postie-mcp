@@ -321,7 +321,7 @@ describe("account editing and permission boundaries", () => {
   it("allows local removal when the Google refresh token is unreadable", async () => {
     const a = await seed(address);
     await sql("UPDATE accounts SET refresh_token = ? WHERE sub = ?", crypto.randomUUID(), a.sub);
-    expect(await stub().checkAccount(a.sub)).toMatchObject({ status: "ok", error: expect.stringContaining("Could not reach") });
+    expect(await stub().checkAccount(a.sub)).toEqual({ status: "unreadable", error: expect.stringContaining("cannot be read with the current TOKEN_KEY") });
     expect(await stub().removeAccount(a.sub)).toEqual({ revoked: false });
     expect(await stub().listAccounts()).toEqual([]);
     expect(fake.calls).toHaveLength(0);

@@ -1,4 +1,4 @@
-import { providerFetch, validTransferUrl } from "./provider-fetch";
+import { validTransferUrl } from "./provider-fetch";
 import type { ToolCtx } from "./tools";
 import { ToolError } from "./tool-common";
 import { Budget, bytes, checked, CONTENT_LIMIT, encoded, json } from "./docs-transport";
@@ -66,7 +66,7 @@ export async function exportDocument(ctx: ToolCtx, a: any, budget = new Budget(c
     try { url = new URL(location ?? ""); } catch { throw new ToolError("Microsoft returned an invalid download link."); }
     if (!validTransferUrl(client(ctx).demoMode, url, "download")) throw new ToolError("Microsoft returned an invalid download link.");
     budget.take();
-    response = await providerFetch({ DEMO_MODE: client(ctx).demoMode ? "1" : undefined }, url, { redirect: "manual" });
+    response = await client(ctx).transfer(url);
   }
   const data = await bytes(await checked(response, "Microsoft"), CONTENT_LIMIT);
   return { account: ctx.alias, document_id: a.document_id, format: "pdf", bytes: data.data.length, base64: encoded(data.data), ...(data.truncated ? { truncated: "Export exceeds the byte limit." } : {}) };

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import { TOOL_BY_NAME } from "../src/tools";
 import type { ToolCtx } from "../src/tools";
 
@@ -25,7 +26,7 @@ function fakeProviders() {
       return Response.json({ documentId: match[1], tabs: [{ tabProperties: { tabId: "tab" }, documentTab: { body: { content: [{ paragraph: { elements: [{ textRun: { content: google.get(match[1]) } }] } }] } } }] });
     } } },
     microsoft: { alias: "microsoft", provider: "microsoft", callBudget: 36, graph: {
-      demoMode: false,
+      demoMode: false, env: {}, transfer: GraphClient.prototype.transfer,
       sheetsFetch: async (path: string, init: RequestInit) => { calls.push(`${init.method} ${path}`); expect(JSON.parse(String(init.body)).item["@microsoft.graph.conflictBehavior"]).toBe("fail"); return Response.json({ uploadUrl: "https://upload.test/session" }); },
       graphFetch: async (path: string) => { calls.push(`GET ${path}`); const id = /drive\/items\/(m\d+)/.exec(path)?.[1]; if (!id || !microsoft.has(id)) throw new Error("Unexpected Graph request"); return Response.json({ id, name: `${id}.docx`, eTag: "rev", file: { mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" } }); },
       download: async (path: string) => { calls.push(`GET ${path}`); const id = /drive\/items\/(m\d+)/.exec(path)?.[1], data = microsoft.get(id ?? ""); if (!data) throw new Error("Missing file"); return { base64: btoa(Array.from(data, n => String.fromCharCode(n)).join("")), truncated: false }; },

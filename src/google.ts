@@ -53,7 +53,8 @@ async function tokenRequest(env: Env, form: Record<string, string>): Promise<Tok
     if (error instanceof SyntaxError) return null;
     throw error;
   })) as (TokenResponse & { error?: string; error_description?: string }) | null;
-  if (!res.ok) throw new GoogleAuthError(data?.error_description || data?.error || `token endpoint ${res.status}`, data?.error || "token_error");
+  // A 5xx is an outage at Google whatever code it carries, so it never counts as an answer about the grant or the app.
+  if (!res.ok) throw new GoogleAuthError(data?.error_description || data?.error || `token endpoint ${res.status}`, (res.status < 500 && data?.error) || "token_error");
   if (!data || typeof data.access_token !== "string" || !data.access_token.trim() || !Number.isFinite(data.expires_in) || data.expires_in <= 0) {
     throw new GoogleAuthError("Invalid Google token response", "token_error");
   }
@@ -66,6 +67,12 @@ export const exchangeCode = (env: Env, code: string, redirectUri: string) =>
 /** A refused grant throws GoogleAuthError with code invalid_grant, which TokenCache turns into ReauthRequired. */
 export const refreshAccessToken = (env: Env, refreshToken: string) =>
   tokenRequest(env, { grant_type: "refresh_token", refresh_token: refreshToken });
+
+/** What tools and the page say about a failed refresh. It gives Google's code, never its description. */
+export function tokenErrorText(e: GoogleAuthError): string {
+  if (e.code === "token_error") return "Google's token endpoint did not give a usable answer (token_error). Try again in a few minutes.";
+  return `Google token endpoint refused the request (${e.code})${e.code === "invalid_client" ? ". Check the Google client ID and secret." : ""}`;
+}
 
 /** Best effort: returns false on any failure instead of throwing. */
 export async function revokeToken(env: Env, token: string): Promise<boolean> {

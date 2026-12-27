@@ -34,6 +34,9 @@ export const AREAS: Area[] = [mail, calendar, files, contacts, tasks, docs, shee
 
 export function deriveAreas(areas: Area[]) {
   const tools = areas.flatMap((area) => area.tools);
+  // An unknown argument is refused, not dropped: dropping it reports success for something that was not done.
+  // Set on the row itself, so tools/list, a call and the Hub's own parsing agree.
+  for (const tool of tools) tool.input = tool.input.strict();
   return {
     tools,
     toolByName: new Map(tools.map((tool) => [tool.name, tool])),

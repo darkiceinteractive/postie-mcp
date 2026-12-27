@@ -40,13 +40,14 @@ export async function uiLogin(email: string, code = "code-ui") {
 
 export const b64u = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
-export async function mcpSignIn(email: string, clientName = "Test client", resourcePath = "/mcp") {
-  const reg = await send("/oauth/register", {
+/** Pass the client of an earlier sign-in to sign the same client in again. */
+export async function mcpSignIn(email: string, clientName = "Test client", resourcePath = "/mcp", known?: string) {
+  const reg = known ? null : await send("/oauth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_name: clientName, redirect_uris: ["https://client.test/cb"], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
   });
-  const client = (await reg.json()) as { client_id: string };
+  const client = reg ? (await reg.json()) as { client_id: string } : { client_id: known! };
   const verifier = "v".repeat(60);
   const challenge = b64u(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
   const q = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: "https://client.test/cb", scope: "mcp", state: "st1", code_challenge: challenge, code_challenge_method: "S256", resource: `${ORIGIN}${resourcePath}` });
@@ -61,8 +62,8 @@ export async function mcpSignIn(email: string, clientName = "Test client", resou
   return { consent, html, approve, google, cb, jar, client, verifier };
 }
 
-export async function authorize(email = OWNER, resourcePath = "/mcp") {
-  const s = await mcpSignIn(email, "Test client", resourcePath);
+export async function authorize(email = OWNER, resourcePath = "/mcp", known?: string) {
+  const s = await mcpSignIn(email, "Test client", resourcePath, known);
   const back = new URL(s.cb.headers.get("location")!);
   const tok = await send("/oauth/token", {
     method: "POST",

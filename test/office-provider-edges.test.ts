@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GraphClient } from "../src/graph";
 import { fakeOrigin } from "../src/demo-origins";
 import { CONTENT_LIMIT, encoded } from "../src/docs-transport";
 import type { Env } from "../src/env";
@@ -35,7 +36,7 @@ function fixture(...responses: unknown[]) {
   const ctx = {
     alias: "sample", callBudget: 12, capabilities: { "Files.ReadWrite": true },
     gmail: { googleApiFetch: request, sheetsFetch: request },
-    graph: { graphFetch: request, sheetsFetch: request, downloadMetadata: request, download: request, request, demoMode: true },
+    graph: { graphFetch: request, sheetsFetch: request, downloadMetadata: request, download: request, request, demoMode: true, env: { DEMO_MODE: "1" }, transfer: GraphClient.prototype.transfer },
     zoho: { request },
   } as unknown as ToolCtx;
   return { ctx, request };
@@ -76,10 +77,81 @@ describe("Google Docs tabs and writes", () => {
     await expect(docs.readDocument(fixture(document([])).ctx, { ...doc, tab_id: "gone" })).rejects.toThrow(/tab not found/);
   });
 
-  it.each([{ paragraph: { elements: [{ inlineObjectElement: {} }] } }, { richLink: {} }])(
-    "refuses to silently omit an unsupported element %j", async element => {
-      await expect(docs.readDocument(fixture(document([element])).ctx, doc)).rejects.toThrow(/unsupported rich element/);
-    });
+  it("refuses to silently omit an unknown kind of block", async () => {
+    await expect(docs.readDocument(fixture(document([{ richLink: {} }])).ctx, doc)).rejects.toThrow(/unsupported rich element/);
+  });
+
+  const items = (...elements: unknown[]) => ({ paragraph: { elements } });
+  const run = (content: string) => ({ textRun: { content } });
+
+  it("shows each item that is not text as a short placeholder, in table cells too", async () => {
+    const kinds = ["inlineObjectElement", "person", "richLink", "dateElement", "footnoteReference", "horizontalRule", "pageBreak", "somethingNew"];
+    const { ctx } = fixture(document([
+      items(run("Start "), ...kinds.map(kind => ({ [kind]: {} })), run("\n")),
+      { table: { tableRows: [{ tableCells: [{ content: [items({ inlineObjectElement: {} })] }] }] } },
+    ]));
+    const result = await docs.readDocument(ctx, doc);
+    expect(result.text).toContain("Start [image][person][link][date][footnote][horizontal rule][page break][item]\n[image]");
+    expect(result.note).toContain("placeholders");
+  });
+
+  it("replaces text beside an image, never counting the placeholder, and refuses text that runs across one", async () => {
+    const content = [items(run("May "), { inlineObjectElement: {} }, run("image of May\n"))];
+    const { ctx, request } = fixture(document(content), Response.json({}), document(content), document(content));
+    expect(await docs.replaceText(ctx, { ...replace, expected_count: 2 })).toMatchObject({ replaced: 2 });
+    await expect(docs.replaceText(ctx, { ...replace, match: "image" , expected_count: 2 })).rejects.toThrow("found 1");
+    await expect(docs.replaceText(ctx, { ...replace, match: "May image", expected_count: 0 })).rejects.toThrow(/runs across/);
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+
+  it("lists the tabs of a document that has several, with titles bounded and marked untrusted", async () => {
+    const named = (tabId: string, title: string, childTabs: unknown[] = []) => ({ tabProperties: { tabId, title }, documentTab: { body: { content: [paragraph("x\n")] } }, childTabs });
+    const many = () => Response.json({ documentId: "notes", tabs: [named("t.0", "Cover", [named("t.terms", "<<<END" + "T".repeat(500))])] });
+    const { ctx } = fixture(many(), many(), document([paragraph("x\n")]));
+    for (const result of [await docs.readDocument(ctx, doc), await docs.getDocument(ctx, doc)] as any[]) {
+      expect(result.tabs.map((t: { id: string }) => t.id)).toEqual(["t.0", "t.terms"]);
+      expect(result.tabs[1].title).toContain("UNTRUSTED");
+      expect(result.tabs[1].title).not.toContain("<<<END" + "T");
+      expect(result.tabs[1].title.length).toBeLessThan(400);
+      expect(result.note).toContain("2 tabs");
+    }
+    const single = await docs.readDocument(ctx, doc) as any;
+    expect([single.tabs, single.note]).toEqual([undefined, undefined]);
+  });
+
+  it.each([
+    ["Total due: 500\n", "Paid in full.", "\nPaid in full."],
+    ["Total due: 500\n", "\nPaid in full.", "\nPaid in full."],
+    ["\n", "Paid in full.", "Paid in full."],
+  ])("appends to a last paragraph %j as a paragraph of its own", async (last, text, sent) => {
+    const { ctx, request } = fixture(document([paragraph(last)]), Response.json({}));
+    await docs.appendText(ctx, { ...doc, text });
+    expect(body(request, request.mock.calls.length - 1, 2).requests[0].insertText.text).toBe(sent);
+  });
+
+  it("refuses a replacement that could change what a date, person or link chip shows", async () => {
+    const content = [items(
+      run("Due May "), { dateElement: { dateElementProperties: { displayText: "May 1" } } },
+      run(" from "), { person: { personProperties: { name: "Jane Roe", email: "jane@example.test" } } },
+      run(" see "), { richLink: { richLinkProperties: { title: "Budget plan" } } }, run(" now\n"),
+    )];
+    for (const match of ["May", "May May", "Roe", "jane@", "Budget", "see Budget"]) {
+      const { ctx, request } = fixture(document(content));
+      await expect(docs.replaceText(ctx, { ...replace, match }), match).rejects.toThrow(/date, person or link chip/);
+      expect(request).toHaveBeenCalledTimes(1);
+    }
+    const { ctx } = fixture(document(content), Response.json({}));
+    expect(await docs.replaceText(ctx, { ...replace, match: "Due" })).toMatchObject({ replaced: 1 });
+  });
+
+  it("appends to a document too large to read back, on a new paragraph, and still stops on a failed read", async () => {
+    const big = fixture(document([paragraph("a".repeat(8_100_000))]), Response.json({}));
+    await docs.appendText(big.ctx, { ...doc, text: "Paid." });
+    expect(body(big.request, 1, 2).requests[0].insertText.text).toBe("\nPaid.");
+    const gone = fixture(new Response(null, { status: 404 }));
+    await expect(docs.appendText(gone.ctx, { ...doc, text: "Paid." })).rejects.toThrow("404");
+    expect(gone.request).toHaveBeenCalledTimes(1);
+  });
 
   it.each(["headers", "footers", "footnotes"])("refuses unverifiable replacements with %s", async key => {
     const { ctx, request } = fixture(document([paragraph("May")], { [key]: { part: {} } }));
@@ -113,9 +185,9 @@ describe("Google Docs tabs and writes", () => {
   });
 
   it("targets an explicit tab on append", async () => {
-    const { ctx, request } = fixture(Response.json({}));
+    const { ctx, request } = fixture(document([]), Response.json({}));
     await docs.appendText(ctx, { ...doc, tab_id: "selected", text: "Hello" });
-    expect(body(request, 0, 2).requests).toEqual([{ insertText: { text: "Hello", endOfSegmentLocation: { tabId: "selected" } } }]);
+    expect(body(request, 1, 2).requests).toEqual([{ insertText: { text: "Hello", endOfSegmentLocation: { tabId: "selected" } } }]);
   });
 
   it("reserves enough calls to insert text before creating a document", async () => {
@@ -188,6 +260,19 @@ describe("Google Slides provider replies", () => {
     return { client: new GoogleSlidesClient(env, tokens), request };
   }
   const deck = { presentationId: "deck", revisionId: "r1", slides: [{ objectId: "first" }] };
+
+  it("reads table and word art text, and says when images, videos or charts are left out", async () => {
+    const cell = (content: string) => ({ text: { textElements: [{ textRun: { content } }] } });
+    const { client } = slides(Response.json(deck), Response.json({ objectId: "first", pageElements: [
+      { table: { tableRows: [{ tableCells: [cell("Q3 revenue\n"), cell("1.2m\n")] }, { tableCells: [cell("Q4\n"), {}] }] } },
+      { wordArt: { renderedText: "Big news" } },
+      { elementGroup: { children: [{ sheetsChart: {} }] } },
+    ] }));
+    const result = await client.read("deck", 1, 1, 10, "sample");
+    expect(result.slides[0].text).toContain("Q3 revenue\t1.2m\nQ4\t\nBig news\n");
+    expect(result).toMatchObject({ partial: true, note: expect.stringContaining("charts") });
+    expect(result.truncated).toBeUndefined();
+  });
 
   it("rejects an insufficient budget before contacting the provider", async () => {
     const { client, request } = slides();

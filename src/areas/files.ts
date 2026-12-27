@@ -18,7 +18,7 @@ export const files: Area = {
   groups: [
     { id: "files", label: "Files", description: "Search, list and read files", defaultOn: true },
     { id: "files_edit", label: "File changes", description: "Create folders, upload, rename, move, trash", defaultOn: true },
-    { id: "share", label: "Share", description: "Share files and folders with other people", defaultOn: false },
+    { id: "share", label: "Share", description: "Share files and folders with other people, or file into folders other people can see", defaultOn: false },
   ],
   tools: fileTools({ google: googleDrive, microsoft: oneDrive, zoho: zohoWorkdrive }),
 };

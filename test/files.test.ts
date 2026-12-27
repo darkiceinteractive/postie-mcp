@@ -5,6 +5,9 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { fake, installFake } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msDriveItem, msFake } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
+import { files } from "../src/areas/files";
+import { ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_FOLDER_IDS, zohoFake, zohoResource } from "./fake-zoho";
+import { universe } from "./gate-fixture";
 import { FILE_SCOPES } from "../src/files-tools";
 import { MS_BASE_SCOPES } from "../src/microsoft";
 import { MS_LINK_SCOPES } from "../src/microsoft-link";
@@ -52,6 +55,7 @@ beforeAll(installFake);
 beforeEach(async () => {
   fake.reset();
   msFake.reset();
+  zohoFake.reset();
   await reset();
   await abortAllDurableObjects();
 });
@@ -372,5 +376,245 @@ describe("files tools across accounts", () => {
     expect((await stub().linkScopes(g.sub, "google", ["files"]))!.scopes).toEqual(["openid", "email", ...GMAIL, G.write]);
     const m = await seedMs(MS, MS_BASE_SCOPES);
     expect((await stub().linkScopes(m.sub, "microsoft", ["files"]))!.scopes).toEqual([...MS_BASE_SCOPES, M.write]);
+  });
+});
+
+const FOLDER = "application/vnd.google-apps.folder";
+// The three tools that take a destination folder.
+const filing = (file_id: string, folder_id: string) => [
+  ["move_file", { file_id, folder_id }],
+  ["upload_file", { name: "a.txt", content: "x", parent_id: folder_id }],
+  ["create_folder", { name: "New", parent_id: folder_id }],
+] as const;
+
+describe("filing into a folder other people can see", () => {
+  const googleFolders = () => {
+    fake.drive[GOOGLE] = [
+      { id: "payroll", name: "Payroll.xlsx", mimeType: "application/pdf", parents: ["root"], content: "x" },
+      { id: "mine", name: "Mine", mimeType: FOLDER, parents: ["root"] },
+      { id: "link", name: "Public drop", mimeType: FOLDER, parents: ["root"], shared: true, permissions: [{ id: "p", type: "anyone", role: "reader" }] },
+      { id: "theirs", name: "Theirs", mimeType: FOLDER, ownedByMe: false, owners: [{ emailAddress: "other@example.test" }] },
+      { id: "team", name: "Team", mimeType: FOLDER, driveId: "shared-drive" },
+    ];
+  };
+  const writes = () => driveCalls().filter((c) => c.method !== "GET");
+
+  it.each(["link", "theirs", "team"])("Google: needs the Share switch for the %s folder", async (folder_id) => {
+    const acct = await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
+    googleFolders();
+    for (const [tool, args] of filing("payroll", folder_id)) {
+      const r = await call(tool, { account: GOOGLE, ...args });
+      expect(r.text, tool).toMatch(/shared with other people or owned by someone else.*needs the Share switch/);
+    }
+    expect(writes()).toEqual([]);
+    expect(fake.drive[GOOGLE][0].parents).toEqual(["root"]);
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    for (const [tool, args] of filing("payroll", folder_id)) expect((await call(tool, { account: GOOGLE, ...args })).ok, tool).toBe(true);
+  });
+
+  it("Google: files into its own private folders, and out of a shared one, with Share off", async () => {
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
+    googleFolders();
+    fake.drive[GOOGLE][0].parents = ["link"];
+    for (const [tool, args] of filing("payroll", "mine")) expect((await call(tool, { account: GOOGLE, ...args })).ok, tool).toBe(true);
+    expect((await call("move_file", { account: GOOGLE, file_id: "payroll", folder_id: "root" })).ok).toBe(true);
+    expect((await call("upload_file", { account: GOOGLE, name: "top.txt", content: "x" })).ok).toBe(true);
+  });
+
+  it("Google: refuses a destination in the trash or one that is not a folder, with Share on too", async () => {
+    const acct = await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    fake.drive[GOOGLE] = [
+      { id: "keep", name: "Contract.pdf", mimeType: "application/pdf", parents: ["root"] },
+      { id: "old", name: "Archive", mimeType: FOLDER, trashed: true },
+      { id: "older", name: "Inside the archive", mimeType: FOLDER, parents: ["old"] },
+    ];
+    for (const folder_id of ["old", "older"]) {
+      for (const [tool, args] of filing("keep", folder_id)) expect((await call(tool, { account: GOOGLE, ...args })).text, tool).toMatch(/That folder is in the trash/);
+    }
+    expect((await call("move_file", { account: GOOGLE, file_id: "older", folder_id: "keep" })).text).toMatch(/not a folder/);
+    expect(writes()).toEqual([]);
+    expect((await call("get_file", { account: GOOGLE, file_id: "older" })).json.file.trashed).toBe(true);
+    expect((await call("get_file", { account: GOOGLE, file_id: "keep" })).json.file.trashed).toBeUndefined();
+  });
+
+  it("OneDrive: needs the Share switch for a shared folder, one that only inherits sharing, and a shortcut to someone else's", async () => {
+    const acct = await seedMs(MS, [...MS_BASE_SCOPES, M.write]);
+    const owner = { id: "o", roles: ["owner"], grantedToV2: { user: { email: MS } } };
+    msFake.drives[MS] = [
+      msDriveItem({ id: "payroll", name: "Payroll.xlsx", text: "x" }),
+      msDriveItem({ id: "mine", name: "Mine", folder: true, permissions: [owner] }),
+      msDriveItem({ id: "link", name: "Public drop", folder: true, shared: true, permissions: [{ id: "p", roles: ["read"], link: { scope: "anonymous", type: "view" } }] }),
+      msDriveItem({ id: "child", name: "Under a shared folder", folder: true, permissions: [owner, { id: "p", roles: ["write"], grantedToV2: { user: { email: "other@example.test" } }, inheritedFrom: { id: "link" } }] }),
+      { ...msDriveItem({ id: "theirs", name: "Theirs", folder: true }), folder: undefined, remote: true },
+      msDriveItem({ id: "site", name: "Open to site visitors", folder: true, permissions: [owner, { id: "p", roles: ["read"], grantedToV2: { siteGroup: { displayName: "Visitors" } } }] }),
+    ];
+    for (const folder_id of ["link", "child", "theirs", "site"]) {
+      for (const [tool, args] of filing("payroll", folder_id)) expect((await call(tool, { account: MS, ...args })).text, `${tool} ${folder_id}`).toMatch(/needs the Share switch/);
+    }
+    expect(oneDriveCalls().filter((c) => c.method !== "GET")).toEqual([]);
+    expect((await call("move_file", { account: MS, file_id: "payroll", folder_id: "mine" })).ok).toBe(true);
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    expect((await call("move_file", { account: MS, file_id: "payroll", folder_id: "link" })).json.file.parent_id).toBe("link");
+  });
+});
+
+describe("filing into a WorkDrive folder", () => {
+  const ZOHO = "z@example.test";
+  const ZUID = 7770001;
+  const seedZoho = async () => {
+    await stub().saveZohoClient(ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET);
+    expect(zohoFake.mailbox(ZOHO).zuid).toBe(ZUID);
+    const folders = { inbox: ZOHO_FOLDER_IDS.inbox, drafts: ZOHO_FOLDER_IDS.drafts, sent: ZOHO_FOLDER_IDS.sent, spam: ZOHO_FOLDER_IDS.spam, trash: ZOHO_FOLDER_IDS.trash };
+    return stub().upsertAccount({ sub: `zoho:au:${ZUID}`, email: ZOHO, provider: "zoho", scopes: universe("zoho"), refreshToken: `zrt-${ZOHO}`, meta: { dc: "au", accountId: "55500000000001", folders } });
+  };
+  const library = (attributes: Record<string, unknown>) => zohoResource(ZUID, "library", { parent_id: "org", library_id: "org-library", ...attributes });
+  const fill = (attributes: Record<string, unknown> = {}, ...more: unknown[]) => {
+    zohoFake.workdriveFiles[ZOHO] = [zohoResource(ZUID, "doc"), zohoResource(ZUID, "folder", { type: "folder", ...attributes }), ...more];
+  };
+  const refused = async (reason: RegExp) => {
+    const before = structuredClone(zohoFake.workdriveFiles[ZOHO]);
+    for (const [tool, args] of filing("doc", "folder")) expect((await call(tool, { account: ZOHO, ...args })).text, tool).toMatch(reason);
+    expect(zohoFake.workdriveFiles[ZOHO]).toEqual(before);
+  };
+
+  it.each([["a folder just made in My Folders", undefined], ["My Folders by its own id", "space"]])("files into %s with Share off", async (_what, id) => {
+    await seedZoho();
+    const folder = id ?? (await call("create_folder", { account: ZOHO, name: "New" })).json.file.id;
+    for (const [tool, args] of filing("doc", folder)) {
+      const r = await call(tool, { account: ZOHO, ...args });
+      expect(r.ok, `${tool}: ${r.text}`).toBe(true);
+      expect(r.json.file.parent_id, tool).toBe(folder);
+    }
+  });
+
+  it.each([
+    ["is in a library that is not a private space", () => fill({ library_id: "library" }, library({ type: "teamfolder" }))],
+    ["is in someone else's private space", () => fill({ library_id: "library" }, library({ type: "privatespace", creator: "999" }))],
+    ["is in a library that cannot be read", () => fill({ library_id: "library" })],
+    ["is published", () => fill({ is_published: true })],
+    ["is shared with someone", () => { fill(); zohoFake.workdriveShares.folder = [{ shared_type: "personal", email_id: "a@example.test", role_id: 5 }]; }],
+    ["has an external link", () => { fill(); zohoFake.workdriveLinks.folder = [{ is_expired: false, role_id: 34 }]; }],
+  ])("needs the Share switch for a folder that %s", async (_what, setUp) => {
+    const acct = await seedZoho();
+    setUp();
+    await refused(/needs the Share switch/);
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    for (const [tool, args] of filing("doc", "folder")) expect((await call(tool, { account: ZOHO, ...args })).ok, tool).toBe(true);
+  });
+
+  it("files into a Team Folder that says it is not a folder once Share is on", async () => {
+    const acct = await seedZoho();
+    fill({ type: "teamfolder", is_folder: false, library_id: undefined });
+    await refused(/needs the Share switch/);
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    for (const [tool, args] of filing("doc", "folder")) expect((await call(tool, { account: ZOHO, ...args })).ok, tool).toBe(true);
+  });
+
+  it("leaves a folder whose details cannot be read to the provider when Share is on, and names the fault when it is off", async () => {
+    const acct = await seedZoho();
+    fill();
+    zohoFake.workdriveDown.add("folder");
+    await refused(/status 500/);
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    for (const [tool, args] of filing("doc", "folder")) expect((await call(tool, { account: ZOHO, ...args })).ok, tool).toBe(true);
+  });
+
+  it("refuses a folder in the trash, with Share on too", async () => {
+    const acct = await seedZoho();
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    fill({ status: "51" });
+    await refused(/in the trash/);
+  });
+});
+
+describe("what the Share switch and the filing tools say", () => {
+  it("says on get_file that WorkDrive does not give the owner of most files", () => {
+    expect(TOOLS.find((tool) => tool.name === "get_file")!.description).toContain("WorkDrive does not give the owner of most files; owned_by_me is then null, which means not known.");
+  });
+
+  it("names filing into a shared folder beside the switch, and what WorkDrive adds on each filing tool", () => {
+    for (const name of ["move_file", "upload_file", "create_folder"]) {
+      expect(TOOLS.find((tool) => tool.name === name)!.description, name).toContain("On WorkDrive, so does any folder outside the account's own My Folders; access that comes from a parent folder may not be seen.");
+    }
+    expect(files.groups!.find((group) => group.id === "share")!.description).toMatch(/folders other people can see/);
+  });
+});
+
+describe("Google shared drives", () => {
+  const all = [...GMAIL, G.write, "https://www.googleapis.com/auth/documents", "https://www.googleapis.com/auth/spreadsheets", "https://www.googleapis.com/auth/presentations"];
+  const teamDrive = () => {
+    const item = (id: string, kind: string) => ({ id, name: `Team ${id}`, mimeType: `application/vnd.google-apps.${kind}`, parents: ["team"], driveId: "shared-drive", content: "plan" });
+    fake.drive[GOOGLE] = [
+      { id: "team", name: "Team", mimeType: FOLDER, driveId: "shared-drive" },
+      item("doc", "document"), item("book", "spreadsheet"), item("deck", "presentation"),
+      { id: "notes", name: "Team notes.txt", mimeType: "text/plain", parents: ["team"], driveId: "shared-drive", content: "plan" },
+    ];
+  };
+
+  it("finds, opens, exports and changes files in a shared drive", async () => {
+    const acct = await seed(GOOGLE, { scopes: all });
+    await stub().setSwitch(acct.sub, { group: "share" }, true);
+    teamDrive();
+    const ok = async (name: string, args: Record<string, unknown>) => {
+      const r = await call(name, { account: GOOGLE, ...args });
+      expect(r.ok, `${name}: ${r.text}`).toBe(true);
+      return r.json;
+    };
+    expect((await ok("search_files", { query: "plan" })).files).toHaveLength(4);
+    expect((await ok("list_folder", { folder_id: "team" })).files).toHaveLength(4);
+    const { file } = await ok("get_file", { file_id: "notes" });
+    expect(file).toMatchObject({ shared: null, owned_by_me: false, sharing: [], sharing_truncated: true });
+    await ok("read_file", { file_id: "notes", as_text: true });
+    await ok("read_file", { file_id: "doc" });
+    await ok("export_document", { document_id: "doc", format: "text" });
+    await ok("export_workbook", { workbook_id: "book", format: "xlsx" });
+    await ok("export_presentation", { presentation_id: "deck", format: "pdf" });
+    await ok("rename_file", { file_id: "notes", name: "Renamed.txt" });
+    await ok("upload_file", { name: "a.txt", content: "x", parent_id: "team" });
+    await ok("create_folder", { name: "New", parent_id: "team" });
+    await ok("share_file", { file_id: "notes", with: ["a@example.test"] });
+    await ok("trash_file", { file_id: "notes" });
+  });
+
+  it("says when Google did not search every drive", async () => {
+    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    teamDrive();
+    const complete = await call("search_files", { account: GOOGLE, query: "plan" });
+    expect(complete.json.note).toBeUndefined();
+    fake.driveIncompleteSearch = true;
+    const partial = await call("search_files", { account: GOOGLE, query: "plan" });
+    expect(partial.json).toMatchObject({ more: true, note: expect.stringContaining("did not search every shared drive") });
+  });
+});
+
+describe("what a file read leaves out", () => {
+  it("flags a sharing list Google withholds from an account that cannot share the file", async () => {
+    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    fake.drive[GOOGLE] = [
+      { id: "theirs", name: "Salaries", mimeType: "text/plain", shared: true, ownedByMe: false, canShare: false },
+      { id: "mine", name: "Mine", mimeType: "text/plain" },
+    ];
+    expect((await call("get_file", { account: GOOGLE, file_id: "theirs" })).json.file).toMatchObject({ sharing: [], sharing_truncated: true, sharing_note: expect.stringContaining("others may have access") });
+    expect((await call("get_file", { account: GOOGLE, file_id: "mine" })).json.file.sharing_truncated).toBeUndefined();
+  });
+
+  it("says a Google Sheet read as text holds only the first sheet", async () => {
+    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    fake.drive[GOOGLE] = [
+      { id: "book", name: "Books", mimeType: "application/vnd.google-apps.spreadsheet", content: "jan,1" },
+      { id: "doc", name: "Notes", mimeType: "application/vnd.google-apps.document", content: "hi" },
+    ];
+    expect((await call("read_file", { account: GOOGLE, file_id: "book", as_text: true })).json.note).toMatch(/only the first sheet.*read_range/i);
+    expect((await call("read_file", { account: GOOGLE, file_id: "book" })).json.note).toBeUndefined();
+    expect((await call("read_file", { account: GOOGLE, file_id: "doc", as_text: true })).json.note).toBeUndefined();
+  });
+
+  it("refuses as_text for bytes that are not UTF-8 instead of replacing characters", async () => {
+    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    fake.drive[GOOGLE] = [{ id: "csv", name: "export.csv", mimeType: "text/csv", bytes: new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x2c, 0xa3, 0x35]) }];
+    const text = await call("read_file", { account: GOOGLE, file_id: "csv", as_text: true });
+    expect(text).toMatchObject({ ok: false, text: expect.stringContaining("not UTF-8") });
+    expect((await call("read_file", { account: GOOGLE, file_id: "csv" })).json.data).toBe("Y2Fm6SyjNQ==");
   });
 });
