@@ -3,7 +3,7 @@
 import { normUrl, validateValue, REQUIRED_FROM_USER, ValidationError } from "./validate.mjs";
 import { wr, extractWorkersUrl } from "./wrangler.mjs";
 import { googleSteps } from "./google.mjs";
-import { applySecrets, listSecrets } from "./secrets.mjs";
+import { applySecrets, browserSetupRefusal, listSecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { runChecks, deployPlan, connectInfo } from "./commands.mjs";
 import { AREAS, parseAreas } from "./areas.mjs";
@@ -78,6 +78,13 @@ async function ensureReady(ctx, io) {
   }
   io.say("Node and wrangler are ready, and you are logged in to Cloudflare.");
   return true;
+}
+
+// Says why and returns true when the server was set up in the browser.
+function refusedBrowserSetup(ctx, io, names) {
+  const refusal = browserSetupRefusal(ctx, names);
+  if (refusal) io.say(`${refusal.error}.\n${refusal.next_action}.`);
+  return !!refusal;
 }
 
 // Returns the server URL, or null if the person declined or deploy failed.
@@ -188,7 +195,7 @@ async function connectStep(ctx, io, url) {
     io.say(r.code === 0 ? "  Added. In Claude Code run /mcp and authenticate." : `  That did not work: ${(r.stderr || r.stdout).trim().slice(-300)}`);
   }
   io.say("");
-  io.say(`Next, open ${url}/ , sign in with an owner address and add your Gmail accounts.`);
+  io.say(`Next, open ${url}/ , sign in with an owner address and add your accounts.`);
   await offerOpen(ctx, io, `${url}/`, "the account page");
 }
 
@@ -197,6 +204,15 @@ export async function runWizard(ctx, io) {
   io.say(`${ctx.pkg.name} ${ctx.pkg.version}: set up your own MCP server for Google, Microsoft and Zoho accounts on Cloudflare`);
   io.say("");
   if (!(await ensureReady(ctx, io))) return 1;
+  // A Worker that does not exist yet cannot be listed, and that is the only failure that is safe to deploy after.
+  const before = await listSecrets(ctx);
+  if (!before.ok && !before.noWorker) {
+    io.say("Nothing was deployed, because setup could not check for an existing server and its secrets.");
+    io.say(before.result.error);
+    io.say("Fix that, then run setup again. For a login problem run `wrangler login`. With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID.");
+    return 1;
+  }
+  if (before.ok && refusedBrowserSetup(ctx, io, before.names)) return 1;
 
   if (!ctx.areas) {
     io.say(`Available areas: ${AREAS.join(", ")}. Enter all for every area. For an existing Worker, include every area you want to keep; unselected areas will be disabled.`);
@@ -217,6 +233,7 @@ export async function runWizard(ctx, io) {
     return 1;
   }
   const names = listed.names;
+  if (refusedBrowserSetup(ctx, io, names)) return 1;
   const configured = REQUIRED_FROM_USER.every((n) => names.has(n));
   let supplied = {};
   if (!configured || (await confirm(io, "\nGoogle values are already set. Walk through the Google steps and change them?", false))) {

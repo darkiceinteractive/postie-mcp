@@ -155,9 +155,10 @@ export function redact(text, values = []) {
   return out + src.slice(pos);
 }
 
-/** Redacts, then keeps the last `n` characters, for error text in a result. */
+/** Redacts, then keeps about the last `n` characters, for error text in a result. It never starts inside a line, so a long line is kept whole. */
 export function clip(text, values, n = 300) {
-  return redact(text, values).trim().slice(-n);
+  const clean = redact(text, values).trim();
+  return clean.length <= n ? clean : clean.slice(clean.lastIndexOf("\n", clean.length - n) + 1);
 }
 
 /** True for a Worker name wrangler accepts here: letters, digits, hyphens and underscores, not starting with a hyphen. */

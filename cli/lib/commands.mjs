@@ -7,7 +7,7 @@ import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
 import { googleSteps, CALENDAR_SCOPES, FILES_SCOPES, CONTACTS_SCOPES, GCLOUD_NOTE } from "./google.mjs";
 import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES, MICROSOFT_CALENDAR_SCOPES, MICROSOFT_FILES_SCOPES, MICROSOFT_CONTACTS_SCOPES, MICROSOFT_TASKS_SCOPES } from "./microsoft.mjs";
 import { zohoSteps, ZOHO_SCOPES, ZOHO_OPTIONAL_SCOPES } from "./zoho.mjs";
-import { applySecrets } from "./secrets.mjs";
+import { applySecrets, browserSetupRefusal, listSecrets } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { listClients, isConnectorUrl } from "./clients.mjs";
 
@@ -103,7 +103,7 @@ export function deployPlan(ctx) {
   return [`wrangler deploy${ctx.nameFlag ? ` --name ${ctx.nameFlag}` : ""} ${selection}  (from ${ctx.projectDir})`, `This deploy can replace an existing Worker named ${ctx.workerName}; omitted areas will be disabled.`, KV_WORDING];
 }
 
-/** `deploy`: without --yes it only returns the plan and exits 1. With --yes it runs wrangler deploy and returns the workers.dev URL if one is printed. */
+/** `deploy`: without --yes it only returns the plan and exits 1. With --yes it checks for an existing server, runs wrangler deploy and returns the workers.dev URL if one is printed. */
 export async function cmdDeploy(ctx, args) {
   const plan = deployPlan(ctx);
   if (!ctx.areas) return [{ ok: false, ran: false, will_do: plan, error: "Select all areas to retain using --areas before deploying; the existing selection is unknown.",
@@ -115,6 +115,14 @@ export async function cmdDeploy(ctx, args) {
   if (ctx.research && !args["allow-replace"]) return [{ ok: false, ran: false, will_do: plan, error: "This may replace an existing Worker. Review the target and add --allow-replace to confirm." }, 1];
   // Redaction only: another command's invalid secret values must not make a deploy fail.
   const secretValues = collectSecretValues(ctx.env, ctx.stdinText);
+  // As in the guided setup: a Worker that does not exist yet cannot be listed, and that is the only failure that is safe to deploy after.
+  const before = await listSecrets(ctx, secretValues);
+  if (!before.ok && !before.noWorker) {
+    return [{ ok: false, ran: false, will_do: plan, error: `Nothing was deployed, because deploy could not check for an existing server and its secrets: ${before.result.error}`,
+      next_action: "Fix that, then re-run deploy --yes. For a login problem run `wrangler login`. With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID" }, 1];
+  }
+  const refusal = before.ok && browserSetupRefusal(ctx, before.names);
+  if (refusal) return [{ ...refusal, ran: false }, 1];
   const d = await wr(ctx, ["deploy", "--var", `POSTIE_AREAS:${ctx.areas.join(",")}`]);
   if (d.code !== 0) {
     return [{ ok: false, done: [], error: clip(d.stderr || d.stdout, secretValues),
@@ -154,7 +162,7 @@ export function connectInfo(ctx, url) {
     claude_ai: ["Open claude.ai or Claude Desktop and go to Customize, Connectors, Add, Add custom connector.",
       `Enter a name (for example Postie) and the connector URL: ${mcp}`,
       "Click Continue, then Add, then Connect.",
-      `Sign in with an address listed in OWNER_EMAILS, then link each Gmail account in the web UI at ${url}/ (the owner sign-in only proves who you are).`],
+      `Sign in with an address listed in OWNER_EMAILS, then link each account in the web UI at ${url}/ (the owner sign-in only proves who you are).`],
     claude_code_args: ["claude", "mcp", "add", "--transport", "http", name, mcp],
     claude_code: `claude mcp add --transport http ${name} ${mcp}`,
     claude_code_then: "run /mcp and authenticate",

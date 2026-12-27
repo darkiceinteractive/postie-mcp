@@ -88,7 +88,7 @@ test("--rotate-token-key without a supplied key generates a new one and reports 
   const r = await call(["secrets", "--rotate-token-key"], { runner, env: SECRET_ENV });
   assert.equal(r.code, 0);
   assert.equal(r.json.secrets.TOKEN_KEY, "rotated");
-  assert.match(r.json.next_action, /every linked Gmail account must be linked again/);
+  assert.match(r.json.next_action, /every linked account must be linked again/);
   const fresh = runner.puts.find((c) => c.cmd[3] === "TOKEN_KEY").input;
   assert.equal(Buffer.from(fresh, "base64").length, 32);
   assert.ok(!r.raw.includes(fresh));
@@ -148,4 +148,54 @@ test("a put failure does not leak the value, even when wrangler echoes it", asyn
   assert.ok(!/csecret|cid-test/.test(r.raw));
   assert.match(r.json.error, /\[redacted\]/);
   assert.equal(r.json.secrets.GOOGLE_CLIENT_ID, "failed");
+});
+
+// A server set up with the Deploy button has SETUP_CODE as its only secret; its TOKEN_KEY is sealed inside the server.
+test("secrets puts nothing on a server set up in the browser, so its token key is not replaced", async () => {
+  for (const env of [SECRET_ENV, { ...SECRET_ENV, TOKEN_KEY: genKey() }, {}]) {
+    const runner = makeRunner({ existing: ["SETUP_CODE"] });
+    const r = await call(["secrets"], { runner, env });
+    assert.equal(r.code, 1);
+    assert.deepEqual(runner.puts, []);
+    assert.match(r.json.error, /set up in the browser.*kept on the server/);
+    assert.match(r.json.next_action, /sync your GitHub copy/);
+    assert.match(r.json.next_action, /secrets --rotate-token-key.*linked again.*app secrets.*webhook/);
+    // Without them that command stops at once, as the server holds none of these values as secrets.
+    assert.match(r.json.next_action, /set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OWNER_EMAILS in the environment and run/);
+  }
+});
+
+test("--rotate-token-key replaces the key of a browser setup and says accounts must be linked again", async () => {
+  for (const env of [SECRET_ENV, { ...SECRET_ENV, TOKEN_KEY: genKey() }]) {
+    const runner = makeRunner({ existing: ["SETUP_CODE"] });
+    const r = await call(["secrets", "--rotate-token-key"], { runner, env });
+    assert.equal(r.code, 0);
+    assert.equal(r.json.secrets.TOKEN_KEY, "rotated");
+    assert.match(r.json.next_action, /linked again/);
+    assert.ok(names(runner).includes("TOKEN_KEY"));
+  }
+});
+
+test("TOKEN_KEY is not reported as changed when it was not put", async () => {
+  const all = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"];
+  const cases = [
+    { existing: ["SETUP_CODE"], env: {}, key: "kept" }, // values missing
+    { existing: ["SETUP_CODE"], env: SECRET_ENV, fail: ["secret put GOOGLE_CLIENT_ID"], key: "kept" },
+    { existing: ["TOKEN_KEY"], env: {}, key: "kept" },
+    { existing: all, env: SECRET_ENV, fail: ["secret put OWNER_EMAILS"], key: "kept" },
+    { existing: [], env: SECRET_ENV, fail: ["secret put GOOGLE_CLIENT_ID"], key: "not set" },
+    { existing: ["SETUP_CODE"], env: SECRET_ENV, fail: ["secret put TOKEN_KEY"], key: "failed" },
+  ];
+  for (const { existing, env, fail = [], key } of cases) {
+    const runner = makeRunner({ existing, fail });
+    const r = await call(["secrets", "--rotate-token-key"], { runner, env });
+    assert.equal(r.code, 1);
+    assert.equal(r.json.secrets.TOKEN_KEY, key, JSON.stringify({ existing, fail }));
+  }
+});
+
+test("a failed put reports the names before it as put and those after it as not put", async () => {
+  const runner = makeRunner({ existing: ["OWNER_EMAILS"], fail: ["secret put GOOGLE_CLIENT_SECRET"] });
+  const r = await call(["secrets"], { runner, env: SECRET_ENV });
+  assert.deepEqual(r.json.secrets, { GOOGLE_CLIENT_ID: "set", GOOGLE_CLIENT_SECRET: "failed", OWNER_EMAILS: "kept", TOKEN_KEY: "not set" });
 });

@@ -183,8 +183,64 @@ test("deploy --yes runs wrangler deploy in the project dir and returns the URL",
   assert.equal(d[0].cwd, "/proj");
 });
 
+const missingWorker = { code: 1, stdout: "", stderr: '\u2718 [ERROR] Worker "gmail-accounts" not found.\n\n  If this is a new Worker, run `wrangler deploy` first to create it.' };
+// What wrangler 4.171.0 prints when nobody is logged in.
+const LOGGED_OUT = "\u2718 [ERROR] In a non-interactive environment, it's necessary to set a CLOUDFLARE_API_TOKEN environment variable for wrangler to work. Please go to https://developers.cloudflare.com/fundamentals/api/get-started/create-token/ for instructions on how to create an api token, and assign its value to CLOUDFLARE_API_TOKEN.\n\n";
+
+test("deploy --yes on a first install or over a server the installer set up runs without questions and touches no secret", async () => {
+  const first = makeRunner();
+  const runner = async (cmd, o) => (cmd[1] === "secret" ? missingWorker : first(cmd, o));
+  let r = await call(["deploy", "--areas", "mail", "--yes"], { runner });
+  assert.equal(r.code, 0, r.raw);
+  assert.equal(first.wrangler("deploy").length, 1);
+
+  for (const existing of [["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"], ["SETUP_CODE", "TOKEN_KEY"], []]) {
+    const again = makeRunner({ existing });
+    r = await call(["deploy", "--areas", "mail", "--yes"], { runner: again });
+    assert.equal(r.code, 0, r.raw);
+    assert.equal(again.wrangler("deploy").length, 1);
+    assert.equal(again.puts.length, 0);
+  }
+});
+
+test("deploy --yes stops over a server that was set up in the browser", async () => {
+  const runner = makeRunner({ existing: ["SETUP_CODE"] });
+  const r = await call(["deploy", "--areas", "mail", "--yes"], { runner });
+  assert.equal(r.code, 1);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.ran, false);
+  assert.match(r.json.error, /set up in the browser/);
+  assert.match(r.json.next_action, /sync your GitHub copy/);
+  assert.equal(runner.wrangler("deploy").length, 0);
+});
+
+test("deploy --yes stops when it cannot tell whether a server exists", async () => {
+  const cases = [
+    [{ code: 1, stdout: "", stderr: LOGGED_OUT }, /non-interactive environment/],
+    [{ code: 1, stdout: "", stderr: "\u2718 [ERROR] internal error [code: 10001]" }, /internal error/],
+    [{ code: 124, stdout: "", stderr: "wrangler: timed out after 600s" }, /timed out/],
+    [{ code: 0, stdout: "not a list", stderr: "" }, /could not read the output/],
+  ];
+  for (const [answer, error] of cases) {
+    const inner = makeRunner();
+    const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: async (cmd, o) => (cmd[1] === "secret" ? answer : inner(cmd, o)) });
+    assert.equal(r.code, 1);
+    assert.equal(r.json.ran, false);
+    assert.match(r.json.error, /^Nothing was deployed/);
+    assert.match(r.json.error, error);
+    assert.ok(r.json.next_action);
+    assert.equal(inner.wrangler("deploy").length, 0);
+  }
+});
+
+test("secrets when nobody is logged in shows wrangler's whole message", async () => {
+  const r = await call(["secrets"], { env: SECRET_ENV, runner: async (cmd) => (cmd[1] === "secret" ? { code: 1, stdout: "", stderr: LOGGED_OUT } : { code: 0, stdout: "", stderr: "" }) });
+  assert.equal(r.code, 1);
+  assert.match(r.json.error, /^could not list existing secrets: In a non-interactive environment, .*https:\/\/developers\.cloudflare\.com\/fundamentals\/.*CLOUDFLARE_API_TOKEN\.$/);
+});
+
 test("deploy failure names the next action and redacts secrets", async () => {
-  const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "auth failed for csecret-test-5678" } : { code: 0, stdout: "", stderr: "" });
+  const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "auth failed for csecret-test-5678" } : { code: 0, stdout: cmd[1] === "secret" ? "[]" : "", stderr: "" });
   const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: leaky, env: SECRET_ENV });
   assert.equal(r.code, 1);
   assert.ok(!r.raw.includes("csecret-test-5678"));
@@ -334,7 +390,7 @@ test("deploy plan and deploy failure hint carry the same KV namespace wording", 
   assert.match(KV_WORDING, /creates the OAUTH_KV KV namespace itself/);
   assert.match(KV_WORDING, /re-run deploy/);
   assert.match(KV_WORDING, /wrangler kv namespace create OAUTH_KV/);
-  const failing = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "binding OAUTH_KV failed" } : { code: 0, stdout: "", stderr: "" });
+  const failing = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "binding OAUTH_KV failed" } : { code: 0, stdout: cmd[1] === "secret" ? "[]" : "", stderr: "" });
   const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: failing });
   assert.equal(r.code, 1);
   assert.ok(r.json.next_action.includes(KV_WORDING));
