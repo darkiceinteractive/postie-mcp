@@ -32,6 +32,7 @@ jobs:
           node-version: 26.13.0
           package-manager-cache: false
       - run: node scripts/verify-release.mjs
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm ci
       - run: npm run check
       - name: Record the checked package integrity

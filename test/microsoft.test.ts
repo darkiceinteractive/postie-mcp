@@ -272,6 +272,33 @@ describe("mail tools on a Microsoft account", () => {
     expect(box.filter((m) => m.conversationId === "conv1").every((m) => m.parentFolderId === FOLDER_IDS.inbox)).toBe(true);
   });
 
+  it("leaves the whole thread in Deleted Items when Outlook omits draft status", async () => {
+    const email = "pat@contoso.test";
+    await seedMs(email);
+    const box = conversation(email);
+    msFake.mailboxes[email] = box;
+    const thread = { account: "pat", thread_id: "conv1" };
+    expect((await call("trash", thread)).ok).toBe(true);
+    const folders = box.map(m => m.parentFolderId);
+    Reflect.deleteProperty(box[1], "isDraft");
+    expect((await call("untrash", thread)).text).toContain("Nothing was restored");
+    expect(box.map(m => m.parentFolderId)).toEqual(folders);
+  });
+
+  it("restores an Outlook draft to Drafts and received mail to Inbox in the same thread", async () => {
+    const email = "pat@contoso.test";
+    await seedMs(email);
+    const box = conversation(email);
+    box.push(msMessage({ id: "reply", conv: "conv1", from: email, to: "bob@example.test", subject: "RE: Quarterly numbers", body: "Unsent", folder: "drafts", isDraft: true }));
+    msFake.mailboxes[email] = box;
+    const thread = { account: "pat", thread_id: "conv1" };
+    expect((await call("trash", thread)).ok).toBe(true);
+    expect(box.at(-1)?.parentFolderId).toBe(FOLDER_IDS.deleteditems);
+    expect((await call("untrash", thread)).json).toMatchObject({ trashed: false });
+    expect(graphCalls().find((c) => c.path === "mailFolders/deleteditems/messages")?.query.$select.split(",")).toContain("isDraft");
+    expect(box.map((m) => m.parentFolderId)).toEqual([FOLDER_IDS.inbox, FOLDER_IDS.inbox, FOLDER_IDS.junkemail, FOLDER_IDS.drafts]);
+  });
+
   it("maps labels to Outlook categories and refuses unknown ones", async () => {
     await seedMs("pat@contoso.test");
     msFake.mailboxes["pat@contoso.test"] = conversation("pat@contoso.test");

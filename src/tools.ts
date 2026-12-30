@@ -509,7 +509,7 @@ export const TOOLS: ToolDef[] = [
     title: "Restore thread",
     group: "organise",
     scope: SCOPES.modify,
-    description: "Restore a thread from the trash.",
+    description: "Restore a thread from the trash. Outlook returns drafts to Drafts and other mail to Inbox.",
     input: z.object({ account, thread_id: threadId }),
     handler: async (ctx, a) => {
       await ctx.gmail.untrashThread(a.thread_id);
