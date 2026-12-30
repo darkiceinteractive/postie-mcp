@@ -100,8 +100,9 @@ export class GraphClient {
     }
     // A mailbox without an Archive folder (some older ones) still works; archive then falls back to the well-known name.
     const value: Folders = { inbox: "", archive: "", junkemail: "", deleteditems: "", sentitems: "", drafts: "", ...out };
-    // Only cached when the lookup worked, so a failed batch is tried again on the next call.
-    if (value.inbox) this.folderCache.value = value;
+    // Only a whole answer is cached, so a lookup that failed is tried again on the next call. Archive is the one folder a mailbox may lack.
+    const noArchive = res.responses?.some((r) => r.id === "archive" && r.status === 404);
+    if (FOLDER_NAMES.every((name) => value[name] || (name === "archive" && noArchive))) this.folderCache.value = value;
     return value;
   }
 }

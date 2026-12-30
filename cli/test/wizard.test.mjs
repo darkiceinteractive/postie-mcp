@@ -205,3 +205,70 @@ test("the terminal is taken back even when the child throws", async () => {
   assert.match(r.err, /spawn failed/);
   assert.deepEqual(io.events, ["suspend", "run:deploy", "resume"]);
 });
+
+test("the wizard stops on a server set up in the browser before it deploys or asks for Google values", async () => {
+  const runner = makeRunner({ existing: ["SETUP_CODE"] });
+  const io = fakeIo([]);
+  const r = await call(["--name", "my-hub"], { runner, io });
+  assert.equal(r.code, 1);
+  assert.deepEqual(io.prompts, []);
+  assert.equal(runner.wrangler("deploy").length, 0);
+  assert.deepEqual(runner.puts, []);
+  assert.match(io.transcript, /set up in the browser/);
+  assert.match(io.transcript, /sync your GitHub copy/);
+  assert.match(io.transcript, /npx mail-hub secrets --rotate-token-key --name my-hub/);
+});
+
+// The list before the deploy fails on a Worker that does not exist yet, so the check has to run again afterwards.
+test("a browser setup only seen after the deploy stops the wizard before it asks for Google values", async () => {
+  const inner = makeRunner({ existing: ["SETUP_CODE"] });
+  let lists = 0;
+  const runner = async (cmd, o) => (cmd[1] === "secret" && cmd[2] === "list" && !lists++ ? { code: 1, stdout: "", stderr: "Worker \"gmail-accounts\" not found." } : inner(cmd, o));
+  const io = fakeIo(["y"]);
+  const r = await call([], { runner, io });
+  assert.equal(r.code, 1);
+  assert.equal(io.prompts.length, 1);
+  assert.equal(inner.puts.length, 0);
+  assert.match(io.transcript, /set up in the browser/);
+});
+
+test("a first list that fails for any reason but a missing Worker stops the wizard before it deploys", async () => {
+  for (const opts of [{ fail: ["secret list"] }, { listOutput: "not json" }]) {
+    const runner = makeRunner(opts);
+    const io = fakeIo([]);
+    const r = await call([], { runner, io });
+    assert.equal(r.code, 1);
+    assert.deepEqual(io.prompts, []);
+    assert.equal(runner.wrangler("deploy").length, 0);
+    assert.deepEqual(runner.puts, []);
+    assert.match(io.transcript, /Nothing was deployed/);
+    assert.match(io.transcript, opts.fail ? /boom/ : /could not read the output of `wrangler secret list`/);
+    assert.match(io.transcript, /CLOUDFLARE_ACCOUNT_ID/);
+  }
+});
+
+// Text that wrangler 4.171.0 prints when the token is refused: the reason, then the failure of its own follow-up check with two stack traces.
+const REFUSED = [
+  "\u001b[31m\u2718 \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mA request to the Cloudflare API (/accounts/0000/workers/scripts/gmail-accounts/secrets) failed.\u001b[0m",
+  "",
+  "  Authentication error [code: 10000]",
+  "",
+  "",
+  "\u001b[31m\u2718 \u001b[41;31m[\u001b[41;97mERROR\u001b[41;31m]\u001b[0m \u001b[1mA request to the Cloudflare API (/user/tokens/verify) failed.\u001b[0m",
+  "",
+  "  Authentication error [code: 10000]",
+  "",
+  "APIError: A request to the Cloudflare API (/user/tokens/verify) failed.",
+  ...Array.from({ length: 9 }, (_, i) => `    at async step${i} (/home/me/node_modules/wrangler/wrangler-dist/cli.js:20845${i}:3)`),
+  "\u{1fab5}  Logs were written to \"/home/me/.wrangler/logs/wrangler.log\"",
+].join("\n");
+
+test("a refused token is reported with wrangler's reason and no stack trace", async () => {
+  const inner = makeRunner();
+  const runner = async (cmd, o) => (cmd[1] === "secret" && cmd[2] === "list" ? { code: 1, stdout: "", stderr: REFUSED } : inner(cmd, o));
+  const io = fakeIo([]);
+  const r = await call([], { runner, io });
+  assert.equal(r.code, 1);
+  assert.ok(io.transcript.includes("could not list existing secrets: A request to the Cloudflare API (/accounts/0000/workers/scripts/gmail-accounts/secrets) failed. Authentication error [code: 10000]\n"), io.transcript);
+  assert.ok(!/cli\.js|\u001b/.test(io.transcript), io.transcript);
+});

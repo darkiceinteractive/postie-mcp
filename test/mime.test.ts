@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { ALLOWED_HEADERS, MimeError, buildMessage } from "../src/mime";
+import { strictAddresses } from "./strict-addresses";
+
+const base = { to: ["a@example.test"], subject: "Hi", body: "x" };
+const unfolded = (msg: string, name: string) =>
+  msg.split("\r\n\r\n")[0].replace(/\r\n(?=[ \t])/g, "").split("\r\n").find((l) => l.startsWith(`${name}:`))!.slice(name.length + 2);
 
 const headerNames = (msg: string) => {
   const head = msg.split("\r\n\r\n")[0].replace(/\r\n[ \t]+/g, " ");
@@ -87,4 +92,50 @@ describe("RFC 822 builder", () => {
     expect(msg).not.toMatch(/^X-/im);
     for (const line of msg.split("\r\n")) expect(line.length).toBeLessThanOrEqual(78);
   });
+});
+
+describe("encoded words in display names", () => {
+  const fields = ["from", "to", "cc", "bcc"] as const;
+  const written = (field: (typeof fields)[number], address: string) => {
+    const msg = buildMessage({ ...base, to: undefined, [field]: field === "from" ? address : [address, "z@example.test"] });
+    return unfolded(msg, field[0].toUpperCase() + field.slice(1));
+  };
+  const hidden = [
+    ...["Q", "q", "B", "b"].map((encoding) => `=?x?${encoding}?<evil@attacker.test>,?=`),
+    "=?x,evil@attacker.test,?Q?a?=",
+    "=?<evil@attacker.test>,?B?Sm8=?=",
+    ...[..."<>,;:@\"()[]\\"].flatMap((c) => [`=?x?Q?a${c}b?=`, `=?x?B?Sm8${c}?=`, `=?x${c}?Q?a?=`]),
+    "=?UTF-8?Q?a?= =?x?Q?<evil@attacker.test>,?=",
+    "=?x?Q?<evil@attacker.test>,?= =?UTF-8?Q?a?=",
+  ];
+  const malformed = ["=?UTF-8?Q??=", "=?UTF-8?B??=", "=?UTF-8?B?Sm8?=", "=?UTF-8?B?Sm=8?=", "=?UTF-8?Q?=4?=", "=?UTF-8?Q?=ZZ?=", "=?UTF-8?X?a?=", "=??Q?a?=", "=?UTF-8?Q?a?==?UTF-8?Q?b?=", "=?UTF-8?Q?a?b?="];
+
+  for (const field of fields) {
+    it(`cannot add a recipient to ${field}`, () => {
+      const others = field === "from" ? [] : ["z@example.test"];
+      for (const name of [...hidden, ...malformed]) {
+        const value = written(field, `${name} <a@example.test>`);
+        expect(strictAddresses(value), name).toEqual(["a@example.test", ...others]);
+        expect(value, name).toContain(`"${name.replace(/(["\\])/g, "\\$1")}" <a@example.test>`);
+      }
+    });
+
+    it(`passes well formed ones through in ${field}`, () => {
+      for (const name of ["=?UTF-8?B?Sm8=?=", "=?iso-8859-1?q?Andr=E9_St._Jo?=", "=?UTF-8*en?Q?a?= =?UTF-8?B?Sm9obg==?="]) {
+        expect(written(field, `${name} <a@example.test>`)).toContain(`${name} <a@example.test>`);
+      }
+    });
+  }
+
+  it("refuses an address part that a parser could read as a group, a comment or a list", () => {
+    for (const address of ["friends:a@example.test", "a;b@example.test", "a(b)@example.test", "a@example.test;", "a\\b@example.test"]) {
+      expect(() => buildMessage({ ...base, to: [address] }), address).toThrow(/invalid address/);
+      expect(() => buildMessage({ ...base, to: [`Jo <${address}>`] }), address).toThrow(/invalid address/);
+    }
+  });
+});
+
+it("states the limit for an over-long address", () => {
+  expect(() => buildMessage({ ...base, to: [`${"n".repeat(1000)} <a@example.test>`] })).toThrow(new MimeError("address is too long (limit 998 characters)"));
+  expect(() => buildMessage({ ...base, to: [`${"a".repeat(250)}@example.test`] })).toThrow(/invalid address/);
 });
