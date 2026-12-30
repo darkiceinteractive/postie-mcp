@@ -491,6 +491,16 @@ describe("changes", () => {
     const gone = await call("get_task", target);
     expect(gone.ok).toBe(false);
     expect(gone.text).toMatch(/has been deleted/);
+    const before = fake.calls.length;
+    for (const result of [
+      await call("update_task", { ...target, title: "Updated" }),
+      await call("complete_task", target),
+      await call("delete_task", target),
+    ]) {
+      expect(result.ok).toBe(false);
+      expect(result.text).toMatch(/has been deleted/);
+    }
+    expect(fake.calls.slice(before).filter(c => ["PATCH", "DELETE"].includes(c.method))).toEqual([]);
     expect((await call("list_tasks", { account: "a" })).json.tasks).toHaveLength(0);
   });
 

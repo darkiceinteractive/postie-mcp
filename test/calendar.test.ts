@@ -103,7 +103,10 @@ describe("calendar service and scopes", () => {
   it("keeps an account without calendar scopes ok for mail and refuses calendar tools with needs_scopes", async () => {
     const g = await seed(G);
     const m = await seedMs(M, MS_BASE_SCOPES);
-    for (const a of [g, m]) expect(a).toMatchObject({ status: "ok", services: { calendar: false } });
+    for (const a of [g, m]) {
+      expect(a).toMatchObject({ status: "ok", services: { calendar: false } });
+      await stub().setSwitch(a.sub, { group: "calendar_edit" }, true);
+    }
     expect(await stub().listEnabledTools()).not.toContain("list_events");
     for (const account of ["g", "m"]) {
       const refused = await call("list_events", { account, ...WEEK });
@@ -116,12 +119,18 @@ describe("calendar service and scopes", () => {
     expect(msFake.calls.some((c) => /calendar|events/.test(c.path))).toBe(false);
   });
 
-  it("shows the service as granted, and lists the calendar tools, once the scopes are held", async () => {
+  it("starts with calendar reads only even when the provider grants writes", async () => {
     expect(await seed(G, { scopes: G_CAL })).toMatchObject({ status: "ok", services: { calendar: true } });
     // Calendars.ReadWrite includes Calendars.Read, so a grant of only the write permission counts.
     expect(await seedMs(M, [...MS_BASE_SCOPES, MS_CALENDAR_SCOPES.readWrite])).toMatchObject({ status: "ok", services: { calendar: true } });
-    expect(await stub().listEnabledTools()).toEqual(expect.arrayContaining(["list_calendars", "list_events", "get_event", "find_free_time", "create_event", "update_event", "delete_event"]));
-    expect(await stub().listEnabledTools()).not.toContain("respond_event");
+    const enabled = await stub().listEnabledTools();
+    expect(enabled).toEqual(expect.arrayContaining(["list_calendars", "list_events", "get_event", "find_free_time"]));
+    for (const tool of ["create_event", "update_event", "delete_event", "respond_event"]) expect(enabled).not.toContain(tool);
+    for (const account of ["g", "m"]) {
+      expect((await call("create_event", { account, title: "x", start: "2026-12-15", end: "2026-12-16" })).text).toMatch(/Calendar changes switch is off/);
+    }
+    expect(googleWrites()).toHaveLength(0);
+    expect(graphWrites()).toHaveLength(0);
   });
 
   it("does not take Google's calendar.events for calendar.readonly, which Google needs for calendar lists and free/busy", async () => {
@@ -129,17 +138,23 @@ describe("calendar service and scopes", () => {
     expect((await call("list_calendars", { account: "g" })).text).toMatch(/needs_scopes/);
   });
 
-  it("refuses calendar changes when Calendar changes is switched off", async () => {
+  it("keeps the owner's Calendar changes choice across restarts and re-linking", async () => {
     const g = await seed(G, { scopes: G_CAL });
-    await stub().setSwitch(g.sub, { group: "calendar_edit" }, false);
-    expect((await call("create_event", { account: "g", title: "x", start: "2026-12-15", end: "2026-12-16" })).text).toMatch(/switched off/);
-    expect(googleWrites()).toHaveLength(0);
+    for (const on of [true, false]) {
+      await stub().setSwitch(g.sub, { group: "calendar_edit" }, on);
+      await abortAllDurableObjects();
+      const linked = await seed(G, { scopes: G_CAL });
+      expect(linked.groups).toMatchObject({ calendar: true, calendar_edit: on, invite: false });
+      const enabled = await stub().listEnabledTools();
+      for (const tool of ["create_event", "update_event", "delete_event"]) expect(enabled.includes(tool)).toBe(on);
+    }
   });
 });
 
 describe("calendar tools on Google", () => {
   beforeEach(async () => {
-    await seed(G, { scopes: G_CAL });
+    const g = await seed(G, { scopes: G_CAL });
+    await stub().setSwitch(g.sub, { group: "calendar_edit" }, true);
     googleCalendars();
   });
 
@@ -221,7 +236,8 @@ describe("calendar tools on Google", () => {
 
 describe("calendar tools on Microsoft", () => {
   beforeEach(async () => {
-    await seedMs(M, M_CAL);
+    const m = await seedMs(M, M_CAL);
+    await stub().setSwitch(m.sub, { group: "calendar_edit" }, true);
     microsoftEvents();
   });
 

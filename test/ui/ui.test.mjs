@@ -459,7 +459,7 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.deepEqual(r.switches, [[true, true, false], [true, true, false], [true, true, false]]);
       assert.deepEqual(r.careful, [true, true, true, false, false]);
       assert.match(r.hint, /Share files/);
-      assert.deepEqual(r.hot, ["Send", "Settings", "Invites", "Share", "Delete contacts", "Delete tasks"]);
+      assert.deepEqual(r.hot, ["Send", "Settings", "Calendar changes", "Invites", "Share", "Delete contacts", "Delete tasks"]);
     });
 
     test("a switch that is off in the stub can be turned on", async () => {
@@ -986,16 +986,16 @@ describe("account page in headless Chrome", { skip }, () => {
       ]) assert.deepEqual(studioPerms.find((p) => p.name === permission.name), permission);
     });
 
-    test("calendar adds three switches; Invites is amber and off, and ungranted calendar groups say so with an add-again link", async () => {
+    test("calendar adds three switches; Calendar changes and Invites are amber and off, and ungranted calendar groups say so with an add-again link", async () => {
       await visit("three");
       const r = await ev(`JSON.stringify((() => {
         const heads = [...document.querySelectorAll('.board thead th.c-sw')].map((h) => [h.textContent, h.classList.contains('hot')]);
         const sw = (alias, g) => { const i = __t.row(alias).querySelector('input[aria-label="' + g + ' for ' + alias + '"]'); return { checked: i.checked, careful: i.closest('.switch').classList.contains('careful'), missing: i.closest('.switch').classList.contains('not-granted'), hint: i.closest('.switch').querySelector('small').textContent }; };
         const groups = (alias) => [...__t.row(alias).querySelectorAll('.tool-group')].filter((g) => /Calendar|Invites/.test(g.querySelector('h3').textContent)).map((g) => ({ h: g.querySelector('h3').textContent, link: g.querySelector('.not-granted-link')?.getAttribute('href') || null }));
-        return { heads, personalCal: sw('personal', 'Calendar'), personalInvite: sw('personal', 'Invites'), studioCal: sw('studio', 'Calendar'), personalGroups: groups('personal'), studioGroups: groups('studio'), legend: document.querySelector('.legend').textContent };
+        return { heads, personalCal: sw('personal', 'Calendar'), personalEdit: sw('personal', 'Calendar changes'), personalInvite: sw('personal', 'Invites'), studioCal: sw('studio', 'Calendar'), personalGroups: groups('personal'), studioGroups: groups('studio'), legend: document.querySelector('.legend').textContent };
       })())`).then(JSON.parse);
-      for (const [label, hot] of [["Calendar", false], ["Calendar changes", false], ["Invites", true]]) assert.deepEqual(r.heads.find((h) => h[0] === label), [label, hot]);
-      assert.deepEqual([r.personalInvite.checked, r.personalInvite.careful], [false, true]);
+      for (const [label, hot] of [["Calendar", false], ["Calendar changes", true], ["Invites", true]]) assert.deepEqual(r.heads.find((h) => h[0] === label), [label, hot]);
+      for (const item of [r.personalEdit, r.personalInvite]) assert.deepEqual([item.checked, item.careful], [false, true]);
       assert.equal(r.personalCal.checked, true);
       assert.equal(r.personalCal.careful, false);
       assert.equal(r.personalCal.missing, true);

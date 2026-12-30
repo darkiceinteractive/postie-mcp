@@ -18,37 +18,12 @@ const SECTIONS = ["lifecycle", "areas", "switches", "accounts", "connectors"];
 const DAY_MS = 24 * 3_600_000;
 const CONCURRENCY = 12;
 /** Groups that must never start switched on. A safety pin, so turning one on by default fails even though /api/state would agree. */
-const MUST_START_OFF = (id) => ["send", "settings", "invite", "share", "chat_send"].includes(id) || /_(replace|delete)$/.test(id);
+const MUST_START_OFF = (id) => ["send", "settings", "calendar_edit", "invite", "share", "chat_send"].includes(id) || /_(replace|delete)$/.test(id);
 /**
  * Product faults that are accepted for now, one exact case at a time: "provider tool" and the consent sets (the services= label) under
  * which it runs although its area needs permission. Each case must be seen exactly once, so a new one fails and a fixed one is flagged.
  */
-const KNOWN = [
-  { reason: "Microsoft Docs or Slides consent grants Files.Read and gate() in src/hub.ts checks only the tool's scope, so file and workbook reads run while their area shows as needing permission",
-    cases: {
-      "microsoft search_files": "docs slides",
-      "microsoft list_folder": "docs slides",
-      "microsoft get_file": "docs slides",
-      "microsoft read_file": "docs slides",
-      "microsoft get_workbook": "docs slides",
-      "microsoft export_workbook": "docs slides",
-      "microsoft find_person(files)": "docs slides",
-    } },
-  { reason: "Google Docs, Sheets or Slides consent includes drive.readonly and gate() in src/hub.ts checks only the tool's scope, so Drive reads run while Files shows as needing permission",
-    cases: {
-      "google search_files": "docs sheets slides",
-      "google list_folder": "docs sheets slides",
-      "google get_file": "docs sheets slides",
-      "google read_file": "docs sheets slides",
-      "google find_person(files)": "docs sheets slides",
-    } },
-  { reason: "the Google export tools need only drive.readonly, so Files, Docs, Sheets or Slides consent runs them while their own area shows as needing permission",
-    cases: {
-      "google export_document": "files sheets slides",
-      "google export_workbook": "files docs slides",
-      "google export_presentation": "files docs sheets",
-    } },
-];
+const KNOWN = [];
 const knownLines = (known) => Object.entries(known.cases).flatMap(([who, consents]) => {
   const [provider, tool] = who.split(" ");
   return consents.split(" ").map((consent) => `${provider}/A/${tool}/services=${consent}: expected permission got reached`);
@@ -503,7 +478,7 @@ async function lifecycle(h) {
     check(account.name, "(switches)", `${label}, safety groups that start on`, "", groups.filter((g) => MUST_START_OFF(g.id) && now.groups[g.id] !== false).map((g) => g.id).join(" "));
   };
   await defaults(a, "fresh link");
-  for (const id of ["send", "settings", "invite", "share", "chat_send"]) check("A", "(switches)", `group ${id} is listed`, true, groups.some((g) => g.id === id));
+  for (const id of ["send", "settings", "calendar_edit", "invite", "share", "chat_send"]) check("A", "(switches)", `group ${id} is listed`, true, groups.some((g) => g.id === id));
   for (const kind of ["_replace", "_delete"]) check("A", "(switches)", `a ${kind} group is listed`, true, groups.some((g) => g.id.endsWith(kind)));
   await h.sweep(a, "fresh link", { tools: h.tools.filter((t) => t.providers.includes(provider) && groups.some((g) => g.id === t.group && !g.defaultOn)) });
 

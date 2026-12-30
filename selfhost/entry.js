@@ -38,6 +38,8 @@ function withBindings(env) {
   let e = wrapped.get(env);
   if (!e) {
     e = { ...env, OAUTH_KV: kvBinding(env.KV_STORE), ASSETS: assets(env.DISK_ASSETS) };
+    // workerd gives unset fromEnvironment bindings a null value. Workers omits them.
+    for (const key of Object.keys(e)) if (e[key] === null) delete e[key];
     wrapped.set(env, e);
   }
   return e;

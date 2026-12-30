@@ -427,8 +427,14 @@ export class Hub extends DurableObject<Env> {
       const reason = a.groups[def.group] ? `its ${def.name} checkbox is unticked` : `the ${GROUPS[def.group].label} switch is off`;
       return `${def.name} is switched off for this account (${reason}). Check the switches for ${a.alias} on the Postie accounts page${baseUrl ? ` at ${baseUrl}/` : ""}. Changes apply on the next call without reconnecting.`;
     }
-    for (const need of [p.scopeFor(def), def.additionalScope]) {
+    const scope = p.scopeFor(def);
+    for (const need of [scope, def.additionalScope]) {
       if (need && !p.hasScope(a.scopes, need)) return `${p.label} has not granted ${need} for this account (needs_scopes); link it again and allow it`;
+    }
+    // A scope granted for a sibling area must not enable tools the accounts page marks as ungranted.
+    if (!area.included && !a.services[area.id] && scope &&
+        AREAS.some(other => other !== area && p.hasScope(other.scopes[a.provider], scope))) {
+      return `${p.label} has not granted the full ${area.label} area for this account (needs_scopes). Request ${area.label} on the Postie accounts page.`;
     }
     if (def.requiredScopes) {
       const variants = args === undefined ? [{ kind: "chat", space_id: "chat:x" }, { kind: "channel", space_id: "channel:x:y" }] : [args];

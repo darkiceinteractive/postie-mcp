@@ -6,7 +6,7 @@ This guide covers 0.3.0. The automated checks use synthetic providers. Live prov
 
 For a separate test installation, check the version before you begin. The wizard starts with Mail. Choose the full set you intend to keep. For a command-line plan, use `node cli/bin.mjs deploy --areas mail,calendar,files` from a source checkout. Without `--yes` it prints the plan and stops. Using an existing Worker name can replace it. Missing areas are disabled. A server with no `POSTIE_AREAS` setting exposes all areas for compatibility. An invalid selection enables none.
 
-The supplied standalone `workerd.capnp` does not bind `POSTIE_AREAS` or `CALENDAR_PUSH`. It offers all areas subject to account permissions and switches, with calendar polling only. Setting a container environment variable alone will not change this configuration.
+Standalone `workerd` reads the same settings from the server environment at startup. Set `POSTIE_AREAS=mail` to offer Mail only. Calendar uses polling by default. To enable calendar push, include Calendar and set `CALENDAR_PUSH=1` with a publicly reachable HTTPS `PUBLIC_URL`. Restart the server after changing the settings.
 
 ## Set up the owner
 
@@ -56,7 +56,7 @@ Search for a known subject and open the matching thread in its original account.
 
 ## Calendars and notifications
 
-Call `list_calendars` with `{"account":"work"}`. Use the calendar ID and explicit time offsets to read events. Invites controls guest changes, invitation replies, and changes to an event that someone else organises or whose guest list is hidden. On Zoho it also controls every update and deletion. Postie cannot change, delete or answer a repeating Zoho event. Use Zoho Calendar for those. Zoho Calendar and Contacts are available only for US and Australian accounts in this version.
+Call `list_calendars` with `{"account":"work"}`. Use the calendar ID and explicit time offsets to read events. Calendar changes and Invites start off on new accounts. Re-linking preserves the saved switches. Turn on Calendar changes to create, edit or delete events. Invites controls guest changes, invitation replies, and changes to an event that someone else organises or whose guest list is hidden. On Zoho it also controls every update and deletion. Postie cannot change, delete or answer a repeating Zoho event. Use Zoho Calendar for those. Zoho Calendar and Contacts are available only for US and Australian accounts in this version.
 
 Use `events/poll` on the combined or Calendar connector for `calendar.changed`. Supply an account, calendar ID and fixed window of at most seven days. Save the first cursor and repeat with the same arguments. A change notice means you should read the window again. Changes reversed between polls can be missed. Optional Google and Microsoft push hints are experimental. Zoho uses polling.
 

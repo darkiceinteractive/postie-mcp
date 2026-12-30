@@ -79,7 +79,7 @@ Each mailbox has its own switches:
 | Send | Send a draft you have reviewed | off |
 | Settings | Filters or inbox rules, send-as | off |
 | Calendar | List calendars and events, open one event, find free time | on |
-| Calendar changes | Create, change and delete your own events that have no guests | on |
+| Calendar changes | Create, change and delete events. Events with guests also need Invites | off |
 | Invites | Create, change or delete events that have guests, change or delete events someone else organises, and answer invitations | off |
 | Files | Search, list, open and read files in Google Drive, OneDrive or Zoho WorkDrive | on |
 | File changes | Make folders, upload, rename, move and trash files | on |
@@ -107,7 +107,7 @@ On Zoho accounts, Settings allows sender address lookup. Filters are unavailable
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
-The three calendar switches only matter for a mailbox that was given the Calendar service (see below). Anything that invites other people, changes an event someone else organises or answers an invitation stays off until you switch Invites on for that mailbox.
+The three calendar switches only matter for a mailbox that was given the Calendar service (see below). Turn on Calendar changes to create, edit or delete events. Re-linking preserves the saved switches. Anything that invites other people, changes an event someone else organises or answers an invitation stays off until you switch Invites on for that mailbox.
 
 ### Services and permissions
 
@@ -132,7 +132,7 @@ Word and PowerPoint use `Files.Read` for reading. Creating or editing files need
 
 Calendar is never asked for unless you tick it. A mailbox linked without it stays fully working for mail, and the calendar tools are refused for it with a message saying the permission is missing.
 
-The read tools accept the read-only permission or the read and write one, but Postie asks for the read and write one so a single sign-in covers every file tool. On Google, `drive` is a restricted scope. Your own unverified app can use it for your own accounts, as it does Gmail, with the 100-user cap. Microsoft's `Files.ReadWrite` covers the account's own OneDrive; it does not reach files other people shared with the account.
+Files requires the full Files grant for reads as well as changes. A read-only permission from Docs, Sheets or Slides does not enable Files. The same rule applies to workbook reads and document exports when their own area needs permission. Microsoft’s `Files.ReadWrite` can fully grant several areas at once. Use the account switches to limit access. On Google, `drive` is a restricted scope. Your own unverified app can use it for your own accounts, as it does Gmail, with the 100-user cap. Microsoft's `Files.ReadWrite` covers the account's own OneDrive; it does not reach files other people shared with the account.
 
 The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. Read-only task permissions (`tasks.readonly`, `Tasks.Read`) are enough for listing and reading tasks, but not for changes. You can give a service in two ways:
 

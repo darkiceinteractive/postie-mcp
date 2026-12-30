@@ -725,12 +725,12 @@ describe("account all across Google, Microsoft and Zoho", () => {
     if (zohoCount < 10) {
       await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
       const email = "m@example.test";
-      await stub().upsertAccount({ sub: "ms:id-m", email, refreshToken: `msrt-${email}`, scopes: [...MS_BASE_SCOPES, FILE_SCOPES.microsoft.read], provider: "microsoft" });
+      await stub().upsertAccount({ sub: "ms:id-m", email, refreshToken: `msrt-${email}`, scopes: [...MS_BASE_SCOPES, FILE_SCOPES.microsoft.write], provider: "microsoft" });
       msFake.drives[email] = [];
     }
     for (let i = 0; i < 9 - zohoCount; i++) {
       const email = `g${i}@example.test`;
-      await seed(email, { scopes: [FILE_SCOPES.google.read] });
+      await seed(email, { scopes: [FILE_SCOPES.google.write] });
       fake.drive[email] = [];
     }
     await sql("DELETE FROM access_tokens");

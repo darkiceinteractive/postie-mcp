@@ -15,7 +15,7 @@ export const calendar: Area = {
   },
   groups: [
     { id: "calendar", label: "Calendar", description: "List calendars and events, find free time", defaultOn: true },
-    { id: "calendar_edit", label: "Calendar changes", description: "Create, change and delete events with no guests", defaultOn: true },
+    { id: "calendar_edit", label: "Calendar changes", description: "Create, change and delete events. Guests also need Invites", defaultOn: false },
     { id: "invite", label: "Invites", description: "events with guests, and replies to invitations", defaultOn: false },
   ],
   tools: CALENDAR_TOOLS,

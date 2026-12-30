@@ -83,7 +83,7 @@ describe("sharing limits", () => {
   });
 
   it("bounds Google permission results and reports truncation", async () => {
-    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
     fillGoogle();
     fake.drive[GOOGLE][0].permissions = Array.from({ length: 101 }, (_, i) => ({ id: `p${i}`, type: "user", role: "reader", emailAddress: `person${i}@example.test` }));
     const got = await call("get_file", { account: GOOGLE, file_id: "f1" });
@@ -92,8 +92,8 @@ describe("sharing limits", () => {
   });
 
   it("stops oversized permission responses before parsing them", async () => {
-    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
-    await seedMs(MS, [...MS_BASE_SCOPES, M.read]);
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
+    await seedMs(MS, [...MS_BASE_SCOPES, M.write]);
     fillGoogle();
     fillOneDrive();
     const email = "x".repeat(1_000_001);
@@ -107,7 +107,7 @@ describe("sharing limits", () => {
   });
 
   it("bounds OneDrive permission and identity expansion and reports truncation", async () => {
-    await seedMs(MS, [...MS_BASE_SCOPES, M.read]);
+    await seedMs(MS, [...MS_BASE_SCOPES, M.write]);
     fillOneDrive();
     const item = msFake.drives[MS][0];
     item.permissions = [{ roles: ["read"], grantedToIdentitiesV2: Array.from({ length: 101 }, (_, i) => ({ user: { email: `person${i}@example.test` } })) }];
@@ -205,11 +205,12 @@ describe("files tools on a Google account", () => {
     expect(driveCalls().filter((c) => c.path.includes("alt=media"))).toHaveLength(1);
   });
 
-  it("lets drive.readonly run the read tools only, and keeps the account ok without any drive scope", async () => {
+  it("refuses drive.readonly without a Files grant, and keeps the account ok without any drive scope", async () => {
     const readOnly = await seed("ro@example.test", { scopes: [...GMAIL, G.read] });
     fillGoogle("ro@example.test");
     expect(readOnly).toMatchObject({ status: "ok", services: { files: false } });
-    expect((await call("list_folder", { account: "ro@example.test" })).ok).toBe(true);
+    expect((await call("list_folder", { account: "ro@example.test" })).text).toContain("needs_scopes");
+    expect(driveCalls()).toHaveLength(0);
     const write = await call("create_folder", { account: "ro@example.test", name: "New" });
     expect(write.ok).toBe(false);
     expect(write.text).toContain(`Google has not granted ${G.write} for this account (needs_scopes)`);
@@ -322,10 +323,11 @@ describe("files tools on a Microsoft account", () => {
     expect(msFake.downloadPulled).toBeLessThan(2_000_000);
   });
 
-  it("lets Files.Read run the read tools only, and refuses every files tool without a Files permission", async () => {
+  it("refuses Files.Read alone and an account without a Files permission", async () => {
     await seedMs(MS, [...MS_BASE_SCOPES, M.read]);
     fillOneDrive();
-    expect((await call("get_file", { account: MS, file_id: "i1" })).ok).toBe(true);
+    expect((await call("get_file", { account: MS, file_id: "i1" })).text).toContain("needs_scopes");
+    expect(oneDriveCalls()).toHaveLength(0);
     const write = await call("trash_file", { account: MS, file_id: "i1" });
     expect(write.text).toContain(`Microsoft has not granted ${M.write} for this account (needs_scopes)`);
 
@@ -578,7 +580,7 @@ describe("Google shared drives", () => {
   });
 
   it("says when Google did not search every drive", async () => {
-    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
     teamDrive();
     const complete = await call("search_files", { account: GOOGLE, query: "plan" });
     expect(complete.json.note).toBeUndefined();
@@ -590,7 +592,7 @@ describe("Google shared drives", () => {
 
 describe("what a file read leaves out", () => {
   it("flags a sharing list Google withholds from an account that cannot share the file", async () => {
-    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
     fake.drive[GOOGLE] = [
       { id: "theirs", name: "Salaries", mimeType: "text/plain", shared: true, ownedByMe: false, canShare: false },
       { id: "mine", name: "Mine", mimeType: "text/plain" },
@@ -600,7 +602,7 @@ describe("what a file read leaves out", () => {
   });
 
   it("says a Google Sheet read as text holds only the first sheet", async () => {
-    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
     fake.drive[GOOGLE] = [
       { id: "book", name: "Books", mimeType: "application/vnd.google-apps.spreadsheet", content: "jan,1" },
       { id: "doc", name: "Notes", mimeType: "application/vnd.google-apps.document", content: "hi" },
@@ -611,7 +613,7 @@ describe("what a file read leaves out", () => {
   });
 
   it("refuses as_text for bytes that are not UTF-8 instead of replacing characters", async () => {
-    await seed(GOOGLE, { scopes: [...GMAIL, G.read] });
+    await seed(GOOGLE, { scopes: [...GMAIL, G.write] });
     fake.drive[GOOGLE] = [{ id: "csv", name: "export.csv", mimeType: "text/csv", bytes: new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x2c, 0xa3, 0x35]) }];
     const text = await call("read_file", { account: GOOGLE, file_id: "csv", as_text: true });
     expect(text).toMatchObject({ ok: false, text: expect.stringContaining("not UTF-8") });

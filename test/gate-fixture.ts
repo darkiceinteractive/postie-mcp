@@ -154,7 +154,10 @@ export function argumentVariants(def: ToolDef, provider: Provider, account: stri
 }
 
 export function requiredScopes(def: ToolDef, provider: Provider, args: unknown): string[] {
-  const needs = [PROVIDERS[provider].scopeFor(def), def.additionalScope, ...(def.requiredScopes?.(provider, def.input.parse(args)) ?? [])];
+  const area = catalog.areaByToolName.get(def.name)!;
+  const scope = PROVIDERS[provider].scopeFor(def);
+  const shared = scope && !area.included && AREAS.some(other => other !== area && PROVIDERS[provider].hasScope(other.scopes[provider], scope));
+  const needs = [...(shared ? area.scopes[provider] : []), scope, def.additionalScope, ...(def.requiredScopes?.(provider, def.input.parse(args)) ?? [])];
   return [...new Set(needs.filter((s): s is string => !!s))];
 }
 
