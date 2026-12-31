@@ -2,14 +2,17 @@
 
 <p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
+<p align="center"><b>Not just the mail. The whole round.</b></p>
+
+Postie links your Google, Microsoft and Zoho accounts to your AI: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. It is one self-hosted MCP connector that you run on your own Cloudflare account, and each account you link has its own switches.
+
 [![Current npm version](https://img.shields.io/npm/v/postie-mcp.svg)](https://www.npmjs.com/package/postie-mcp) · [Release notes](https://github.com/darkiceinteractive/postie-mcp/releases) · [Documentation on Context7](https://context7.com/darkiceinteractive/postie-mcp)
 
 **On npm** · [`postie-mcp@0.3.0`](https://www.npmjs.com/package/postie-mcp/v/0.3.0) covers nine areas across Google, Microsoft and Zoho. Run `npx postie-mcp@latest check` to check your setup. [View the published package and distribution tags](https://registry.npmjs.org/postie-mcp). [Changelog](CHANGELOG.md).
 
 The automated checks use synthetic providers. Live provider acceptance is separate. See [test scenarios and expected results](docs/test-evidence.md), a dated record from the preview build, and the [live acceptance checklist](docs/release.md#live-acceptance).
 
-
-Connect your Google, Microsoft and Zoho accounts to one self-hosted MCP server. Start with Mail, or choose an area like Calendar or Files. Each account has its own switches.
+Start with Mail, or choose an area like Calendar or Files. What each provider supports differs.
 
 **Help for 0.3** · [Handbook](docs/handbook.md) · [All tools and inputs](docs/tools.md) · [Provider differences](docs/provider-coverage.md) · [Setup](docs/setup.md) · [Notifications](docs/events.md)
 
@@ -26,7 +29,7 @@ What the button does, after you sign in to Cloudflare and GitHub:
 3. Asks for one value, `SETUP_CODE`, a passphrase you make up.
 4. Builds and deploys the Worker to an address ending in `.workers.dev`, and sets up Cloudflare's builds so each change to your copy on GitHub redeploys it.
 
-It doesn't touch Google, Microsoft or Zoho and links no mailbox. You do that next, on your new server's own page.
+It doesn't touch Google, Microsoft or Zoho and links no account. You do that next, on your new server's own page.
 
 Or run the installer, which does the same from your terminal without the GitHub copy:
 
@@ -44,7 +47,7 @@ The [setup walkthrough](https://postie-mcp.darkice.app/install.md?src=readme) ta
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
-  <img alt="The Postie accounts page, with three linked mailboxes, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="docs/images/accounts-light.png">
+  <img alt="The Postie accounts page, with three linked accounts, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="docs/images/accounts-light.png">
 </picture>
 
 ## How it works
@@ -52,16 +55,16 @@ The [setup walkthrough](https://postie-mcp.darkice.app/install.md?src=readme) ta
 ```mermaid
 flowchart LR
   C["MCP client"] -- "one connector<br/>/mcp" --> P["Postie<br/>your Cloudflare Worker"]
-  P -- "Gmail API" --> G["Gmail and<br/>Google Workspace"]
+  P -- "Google APIs" --> G["Gmail and<br/>Google Workspace"]
   P -- "Microsoft Graph" --> M["Outlook.com and<br/>Microsoft 365"]
-  P -- "Zoho Mail API" --> Z["Zoho Mail"]
+  P -- "Zoho APIs" --> Z["Zoho"]
   Y["You, on the<br/>accounts page"] --> P
 ```
 
 1. You deploy Postie to your own Cloudflare account. It gets an address ending in `.workers.dev`.
 2. On its accounts page you sign in with your Google owner address, then add each mailbox. Each one signs in with Google, Microsoft or Zoho, and Postie keeps an encrypted refresh token for it.
 3. Give each mailbox a short name, like `personal` or `work`, and choose which actions to allow.
-4. Add Postie to your client once. Mailboxes linked later appear on the same connector.
+4. Add Postie to your client once. Accounts linked later appear on the same connector.
 5. The client calls a tool with the short name of the account or `all` for supported reads. Postie checks the switches and grants for each account before contacting its provider.
 
 ### Using several accounts in a chat
@@ -281,7 +284,7 @@ The experimental `Dockerfile` runs the server with `workerd` on your own machine
 
 ## Is there something better?
 
-If you know of another tool that handles personal and work mailboxes together with per-account permissions, [tell me](https://github.com/darkiceinteractive/postie-mcp/issues).
+If you know of another tool that handles personal and work accounts together with per-account permissions, [tell me](https://github.com/darkiceinteractive/postie-mcp/issues).
 
 ## Help
 

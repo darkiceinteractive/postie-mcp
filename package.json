@@ -1,7 +1,7 @@
 {
   "name": "postie-mcp",
   "version": "0.3.0",
-  "description": "Self-hosted MCP for Google, Microsoft and Zoho mail, calendars, files, contacts, tasks, documents, spreadsheets, presentations and chat. Capabilities vary by provider.",
+  "description": "Links your Google, Microsoft and Zoho accounts to your AI through one self-hosted MCP connector: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. What each provider supports differs.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -14,7 +14,10 @@
     "email",
     "cloudflare-workers",
     "calendar",
-    "drive"
+    "drive",
+    "contacts",
+    "onedrive",
+    "zoho"
   ],
   "homepage": "https://github.com/darkiceinteractive/postie-mcp#readme",
   "bugs": {

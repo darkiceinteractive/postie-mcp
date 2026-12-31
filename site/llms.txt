@@ -9,7 +9,7 @@ The npm package `postie-mcp` is an installer and setup command line tool that de
 ## Site
 
 - [Product](https://postie-mcp.darkice.app/): what Postie does, per-account permissions, what you need, cost and limits
-- [Setup guide](https://postie-mcp.darkice.app/guide.html): install with the command or the deploy button, then add Google, Microsoft and Zoho mailboxes
+- [Setup guide](https://postie-mcp.darkice.app/guide.html): install with the command or the deploy button, then add Google, Microsoft and Zoho accounts
 - [Using it](https://postie-mcp.darkice.app/using.html): accounts, permission switches, example requests, connecting clients, updating
 - [Help](https://postie-mcp.darkice.app/help.html): troubleshooting, questions, security and privacy, removal
 

@@ -1,6 +1,6 @@
 {
   "name": "postie",
-  "description": "Skills for Postie MCP across Google, Microsoft and Zoho",
+  "description": "Skills for Postie, across Google, Microsoft and Zoho accounts",
   "owner": { "name": "Dark Ice Interactive", "url": "https://github.com/darkiceinteractive" },
   "plugins": [
     {

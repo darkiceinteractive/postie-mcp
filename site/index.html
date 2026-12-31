@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Postie | One MCP connector for Gmail, Outlook and Zoho Mail</title>
-<meta name="description" content="Connect Google, Microsoft and Zoho accounts to one self-hosted MCP connector for mail, calendars, files, contacts, tasks, documents and chat.">
+<title>Postie | Your Google, Microsoft and Zoho accounts in one MCP connector</title>
+<meta name="description" content="Postie links your Google, Microsoft and Zoho accounts to your AI: mail, calendars, contacts, files, documents, tasks and chat, through one self-hosted MCP connector.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 24'%3E%3Cpath d='M1 3h8c6 0 8 9 14 9M1 12h22M1 21h8c6 0 8-9 14-9' fill='none' stroke='%230E4D64' stroke-width='2.4' stroke-linecap='round'/%3E%3Ccircle cx='27' cy='12' r='3.4' fill='%230E4D64'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <noscript><style>.copy { display: none; }</style></noscript>
@@ -32,8 +32,8 @@
   <div class="hero-end">
     <div class="wrap hero">
       <div>
-        <h1>One connector for all your mailboxes</h1>
-        <p class="lede">Search Gmail, Outlook and Zoho Mail together or choose one account by name. Postie runs in your own Cloudflare account and also works with calendars, files, contacts, tasks, documents and chat.</p>
+        <h1>Not just the mail. The whole round.</h1>
+        <p class="lede">Postie links your Google, Microsoft and Zoho accounts to your AI. Ask about your mail, calendars, contacts, files, documents, tasks and chat across all of them, or choose one account by name. It runs in your own Cloudflare account.</p>
 
         <div class="notice">
           <p class="notice-head"><span>On npm · 0.3.0</span><span>Run in a terminal</span></p>
@@ -46,18 +46,19 @@
       </div>
 
       <figure class="plate">
-        <div class="frame"><img src="assets/hero.png" width="1600" height="893" alt="Three envelopes, one blue, one green and one orange, joined by cables into a single plug."></div>
-        <figcaption>Three mailboxes, one connector.</figcaption>
+        <div class="frame"><img src="assets/hero.jpg" width="1600" height="893" alt="The Postie octopus holding an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble, one in each arm."></div>
+        <figcaption>Google, Microsoft and Zoho, through one connector.</figcaption>
       </figure>
     </div>
   </div>
 
   <section class="band" id="problem">
     <div class="wrap margin">
-      <h2>Which inbox was it?</h2>
+      <h2>Which account was it in?</h2>
       <div>
         <p class="lede">You remember the invoice. You can’t remember whether it went to your work or personal address.</p>
-        <p>Ask Postie to search both accounts. Each result tells you which inbox it came from, so you can open the right thread and draft a reply from that account.</p>
+        <p>Ask Postie to search both accounts. Each result tells you which account it came from, so you can open the right thread and draft a reply from there.</p>
+        <p>The same goes for the rest of it. You can ask when you’re free across your calendars, who somebody is, or which drive a document ended up in.</p>
       </div>
     </div>
   </section>
@@ -65,12 +66,12 @@
   <section class="band" id="how">
     <div class="wrap">
       <h2>How it works</h2>
-      <p class="lede">The installer sets up a small server in your Cloudflare account. It keeps an encrypted refresh token for each mailbox and gives your MCP client one address to connect to.</p>
+      <p class="lede">The installer sets up a small server in your Cloudflare account. It keeps an encrypted refresh token for each account and gives your MCP client one address to connect to.</p>
 
       <figure class="diagram">
         <svg class="d-wide" viewBox="0 0 1000 300" role="img" aria-labelledby="dw-t dw-d">
           <title id="dw-t">How the pieces connect</title>
-          <desc id="dw-d">Three mailboxes connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
+          <desc id="dw-d">Three accounts connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
           <defs><marker id="ah-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
 
           <rect class="d-box" x="2" y="14" width="224" height="64" rx="3"/>
@@ -106,7 +107,7 @@
 
         <svg class="d-tall" viewBox="0 0 360 470" role="img" aria-labelledby="dt-t dt-d">
           <title id="dt-t">How the pieces connect</title>
-          <desc id="dt-d">Three mailboxes connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
+          <desc id="dt-d">Three accounts connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
           <defs><marker id="ah-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
 
           <rect class="d-box" x="4" y="6" width="104" height="48" rx="3"/>
@@ -136,7 +137,7 @@
           <rect class="d-box" x="100" y="400" width="160" height="56" rx="3"/>
           <text class="d-head" x="180" y="434" text-anchor="middle">MCP client</text>
         </svg>
-        <figcaption>Your MCP client uses the same connector for every linked mailbox.</figcaption>
+        <figcaption>Your MCP client uses the same connector for every linked account.</figcaption>
       </figure>
 
       <div class="split even">
@@ -201,7 +202,7 @@
         </div>
 
         <figure class="plate">
-          <div class="frame"><img src="assets/switches.png" width="1600" height="893" loading="lazy" decoding="async" alt="Three account panels, each with its own Read, Organise, Draft and Send switches."></div>
+          <div class="frame"><img src="assets/switches.jpg" width="1600" height="893" loading="lazy" decoding="async" alt="A woman setting a board of five switches, three up and two down, while the Postie octopus waits beside it."></div>
           <figcaption>Each account gets its own switches.</figcaption>
         </figure>
       </div>
@@ -223,12 +224,12 @@
 
   <section class="band" id="privacy">
     <div class="wrap margin">
-      <h2>Where your mail goes</h2>
+      <h2>Where your information goes</h2>
       <div>
         <p class="lede">Postie runs in your Cloudflare account and connects to each provider using the apps you register.</p>
         <dl class="board">
           <div><dt>Tokens</dt><dd>Postie encrypts stored refresh tokens.</dd></div>
-          <div><dt>Mail</dt><dd>Your client receives the results of its requests. With notifications enabled, Postie checks for changes in the background and can hold message details pending delivery.</dd></div>
+          <div><dt>Results</dt><dd>Your client receives the results of its requests. With notifications enabled, Postie checks for changes in the background and can hold message details pending delivery.</dd></div>
           <div><dt>Sign-in</dt><dd>Only the owner address, or the addresses you set, can sign in.</dd></div>
           <div><dt>Removing an account</dt><dd>Postie deletes the stored tokens. See <a href="help.html#security">how provider revocation works</a>.</dd></div>
           <div><dt>Why you run your own copy</dt><dd>Your own installation keeps the provider credentials and account settings under your control.</dd></div>
@@ -258,13 +259,13 @@
             <li>The Google console steps.</li>
             <li>Paste the Client ID and secret.</li>
             <li>Sign in.</li>
-            <li>Add each mailbox.</li>
+            <li>Add each account.</li>
           </ul>
           <p class="small muted" style="margin-top:.8rem">Nobody else should do these for you.</p>
         </div>
       </div>
       <dl class="board">
-        <div><dt>Which accounts</dt><dd>Personal Gmail, Google Workspace, Outlook.com, Microsoft 365 and Zoho Mail. Register a separate app for each provider you use.</dd></div>
+        <div><dt>Which accounts</dt><dd>Personal Gmail, Google Workspace, Outlook.com, Microsoft 365 and Zoho. Register a separate app for each provider you use.</dd></div>
         <div><dt>Docker</dt><dd>A Docker image is included for running it on your own machine instead of Cloudflare. It is experimental.</dd></div>
       </dl>
     </div>

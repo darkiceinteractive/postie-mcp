@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
-  "projectTitle": "Postie MCP",
-  "description": "Self-hosted connectors for Google, Microsoft and Zoho. Start with setup, check account permissions, then choose an area and a tool.",
+  "projectTitle": "Postie",
+  "description": "Postie links Google, Microsoft and Zoho accounts to your AI through one self-hosted MCP connector. Start with setup, check account permissions, then choose an area and a tool.",
   "folders": ["docs"],
   "excludeFolders": ["docs/design", "docs/images"],
   "excludeFiles": ["hosted-plan.md", "release.md", "research-preview.md", "demo.md", "architecture.md"],
