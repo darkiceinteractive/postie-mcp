@@ -6,7 +6,7 @@ Use a clean checkout with Chrome or Chromium and no real provider configuration.
 
 Run `npm run build:help` after changing the version, tool catalogue or [handbook](handbook.md). Review both [the tool reference](tools.md) and the packaged `public/help.html`. The release check compares them to their sources. Keep `help.html`, `help.css` and `help.js` together for offline use.
 
-After the release check, run `npm run coverage`. It reports Worker statements, branches, functions and lines across `src/**/*.ts` in `coverage/index.html` and `coverage/coverage-summary.json`. The installer uses a separate Node coverage report printed in the terminal. The install-link Worker has its own report in `install-link/coverage/`. Browser tests in the release check exercise the interface separately. Check advisories with `npm audit` and `npm audit --omit=dev`. Record failed or skipped tests, and keep provider acceptance separate.
+After the release check, run `npm run coverage`. It reports Worker statements, branches, functions and lines across `src/**/*.ts` in `coverage/index.html` and `coverage/coverage-summary.json`. The installer uses a separate Node coverage report printed in the terminal. The install-link Worker has its own report in `install-link/coverage/`. Browser tests in the release check exercise the interface separately. CI and release verification both stop on high or critical runtime advisories or a failed audit. Resolve the advisory or restore the registry connection before staging. Check all severities with `npm audit` and `npm audit --omit=dev`. Record failed or skipped tests, and keep provider acceptance separate.
 
 | Command | What a pass means |
 | --- | --- |

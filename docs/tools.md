@@ -163,7 +163,7 @@ Move a thread to the trash.
 
 ### untrash
 
-Restore a thread from the trash.
+Restore a thread from the trash. Outlook returns drafts to Drafts and other mail to Inbox. Zoho Mail restores everything to Inbox, where draft tools cannot edit restored drafts.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/mail and combined connectors
@@ -331,7 +331,7 @@ Create an event. Give date-times with offset, or dates (end exclusive) for an al
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors
 - **Action** Change
-- **Group** Calendar changes · initially on
+- **Group** Calendar changes · initially off
 - **Required** `account`, `title`, `start`, `end`
 - **Optional** `calendar_id`, `timezone`, `location`, `description`, `attendees`
 
@@ -342,7 +342,7 @@ Change an event. Only the fields given change; start and end go together. Changi
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors
 - **Action** Change
-- **Group** Calendar changes · initially on
+- **Group** Calendar changes · initially off
 - **Required** `account`, `event_id`
 - **Optional** `calendar_id`, `title`, `start`, `end`, `timezone`, `location`, `description`, `attendees`
 
@@ -353,7 +353,7 @@ Delete an event. Deleting an event that has attendees tells them it is cancelled
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors
 - **Action** Change · can remove or replace data
-- **Group** Calendar changes · initially on
+- **Group** Calendar changes · initially off
 - **Required** `account`, `event_id`
 - **Optional** `calendar_id`
 
@@ -551,7 +551,7 @@ Copy a suggested contact (from search_contacts with include_suggested) into save
 
 ### delete_contact
 
-Delete one saved contact. It cannot be undone. Off by default; the owner enables it per account.
+Delete one saved contact. Outlook moves it to Deleted Items. Postie cannot restore it. Off by default; the owner enables it per account.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/contacts and combined connectors
@@ -567,7 +567,7 @@ Also includes `list_accounts`.
 
 ### list_task_lists
 
-List task lists. Zoho shows only projects found on personal tasks and cannot identify the default or empty lists.
+List task lists. Zoho finds projects through open personal tasks. It misses empty and completed-only projects and cannot identify the default list.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/tasks and combined connectors
@@ -651,7 +651,7 @@ Rename a task list.
 
 ### delete_task
 
-Delete one task. On Google, its subtasks are deleted with it. It cannot be undone. Off by default; the owner enables it per account.
+Delete one task. On Google, its subtasks are deleted with it. Zoho moves it to Trash. Postie cannot restore it. Off by default; the owner enables it per account.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/tasks and combined connectors

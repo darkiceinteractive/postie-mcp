@@ -289,7 +289,7 @@ export const CONTACT_TOOLS: ToolDef[] = [
     msScope: CONTACT_SCOPES.microsoft.write,
     destructive: true,
     zohoScope: CONTACT_SCOPES.zoho.delete,
-    description: "Delete one saved contact. It cannot be undone. Off by default; the owner enables it per account.",
+    description: "Delete one saved contact. Outlook moves it to Deleted Items. Postie cannot restore it. Off by default; the owner enables it per account.",
     input: deleteContactInput,
     handler: google.deleteContact,
     outlook: outlook.deleteContact,

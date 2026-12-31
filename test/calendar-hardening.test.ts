@@ -47,6 +47,7 @@ const gEvent = (id: string, start: string, end: string, more: Partial<FakeCalend
 async function google(events: FakeCalendarEvent[], invites = false) {
   const a = await seed(G, { scopes: [...ALL_SCOPES, CALENDAR_SCOPES.read, CALENDAR_SCOPES.events] });
   fake.calendars[G] = [{ id: G, summary: "Main", primary: true, accessRole: "owner", timeZone: "Australia/Brisbane", events }];
+  await stub().setSwitch(a.sub, { group: "calendar_edit" }, true);
   if (invites) await stub().setSwitch(a.sub, { group: "invite" }, true);
 }
 
@@ -54,6 +55,7 @@ async function microsoft(events: FakeEvent[] = [], invites = false) {
   await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
   const a = await stub().upsertAccount({ sub: `ms:id-${M}`, email: M, refreshToken: `msrt-${M}`, scopes: [...MS_BASE_SCOPES, MS_CALENDAR_SCOPES.read, MS_CALENDAR_SCOPES.readWrite], provider: "microsoft" });
   msFake.events[M] = events;
+  await stub().setSwitch(a.sub, { group: "calendar_edit" }, true);
   if (invites) await stub().setSwitch(a.sub, { group: "invite" }, true);
 }
 
@@ -63,6 +65,7 @@ async function zoho(events: any[], invites = false) {
   const r = await stub().linkZoho("zc", `${BASE}/zoho/callback`, ZOHO_BASE_SCOPES, "au");
   if ("error" in r) throw new Error(r.error);
   zohoFake.calendarEvents[Z] = events;
+  await stub().setSwitch(r.account.sub, { group: "calendar_edit" }, true);
   if (invites) await stub().setSwitch(r.account.sub, { group: "invite" }, true);
 }
 const zEvent = (uid: string, start: string, end: string, more: object = {}) => ({ uid, etag: "1", title: uid, isallday: false, dateandtime: { start, end, timezone: "Australia/Brisbane" }, ...more });

@@ -8,7 +8,7 @@ Results describe the disposable accounts of one test server on one night. They s
 
 1. Deploy a separate Worker for testing. Do not reuse a server that holds real accounts.
 2. Create disposable accounts, at least one for each provider to be tested, and link them on the accounts page. Allow every area you want tested. An area that is not allowed is reported as blocked.
-3. Choose the switches for each account. Two are off when an account is linked and stop a case from cleaning up after itself, so without them the case is skipped: **Delete contacts** and **Delete tasks**. **Delete tasks** covers task lists too: without it no list is created or renamed. Zoho also needs **Invites** before it lets a tool change or delete an event.
+3. Choose the switches for each account. Enable **Calendar changes** for event tests, **Delete contacts** for contact tests and **Delete tasks** for task tests. These switches start off. The runner skips changes it could not clean up. **Delete tasks** covers task lists too: without it no list is created or renamed. Zoho also needs **Invites** before it lets a tool change or delete an event.
 4. Leave some other switches off. The runner then checks that each tool behind them is refused. Two accounts of one provider with different switches cover both sides.
 
 ## Sign the runner in once

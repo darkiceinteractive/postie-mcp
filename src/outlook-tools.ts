@@ -664,10 +664,12 @@ export async function trash(ctx: ToolCtx, a: { thread_id: string }) {
   return { account: ctx.alias, thread_id: a.thread_id, trashed: true };
 }
 
-/** Moves everything in Deleted Items for the conversation back to the Inbox. The original folder is not remembered. */
 export async function untrash(ctx: ToolCtx, a: { thread_id: string }) {
   const g = graph(ctx);
-  await moveAll(g, await conversation(g, a.thread_id, "id", "deleteditems"), "inbox");
+  const msgs = await conversation(g, a.thread_id, "id,isDraft", "deleteditems");
+  if (msgs.some(m => typeof m.isDraft !== "boolean")) throw new ToolError("Outlook did not identify which messages are drafts. Nothing was restored.");
+  await moveAll(g, msgs.filter((m) => m.isDraft), "drafts");
+  await moveAll(g, msgs.filter((m) => !m.isDraft), "inbox");
   return { account: ctx.alias, thread_id: a.thread_id, trashed: false };
 }
 

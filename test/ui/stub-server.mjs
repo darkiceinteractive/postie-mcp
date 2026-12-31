@@ -58,7 +58,7 @@ const GROUPS = [
   { id: "send", label: "Send", defaultOn: false },
   { id: "settings", label: "Settings", defaultOn: false },
   { id: "calendar", label: "Calendar", defaultOn: true },
-  { id: "calendar_edit", label: "Calendar changes", defaultOn: true },
+  { id: "calendar_edit", label: "Calendar changes", defaultOn: false },
   { id: "invite", label: "Invites", defaultOn: false },
   { id: "files", label: "Files", defaultOn: true },
   { id: "files_edit", label: "File changes", defaultOn: true },
@@ -130,7 +130,7 @@ const OWNER = "owner@example.test";
 const ALIAS_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
 
 function makeAccount(n, email, alias, status, extra = {}) {
-  const groups = { read: true, organise: true, draft: true, send: false, settings: false, calendar: true, calendar_edit: true, invite: false, files: true, files_edit: true, share: false, contacts: true, contacts_edit: true, contacts_delete: false, tasks: true, tasks_edit: true, tasks_delete: false, accounts: true, ...(extra.groups || {}) };
+  const groups = { read: true, organise: true, draft: true, send: false, settings: false, calendar: true, calendar_edit: false, invite: false, files: true, files_edit: true, share: false, contacts: true, contacts_edit: true, contacts_delete: false, tasks: true, tasks_edit: true, tasks_delete: false, accounts: true, ...(extra.groups || {}) };
   const services = Object.fromEntries(SERVICES.map((s) => [s.id, !!extra.services?.includes(s.id)]));
   return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, ...["calendar", "files", "contacts", "tasks"].map((id) => ({ id, state: extra.provider === "zoho" && (extra.unsupportedRegion || !["calendar", "contacts"].includes(id)) ? "unavailable" : services[id] ? "on" : "needs_permission" }))], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }

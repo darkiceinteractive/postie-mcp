@@ -328,6 +328,15 @@ describe("Microsoft deleted contacts", () => {
     const gone = await call("get_contact", target);
     expect(gone.ok).toBe(false);
     expect(gone.text).toMatch(/No such contact/);
+    const before = graphCalls("pat@contoso.test").length;
+    for (const result of [
+      await call("update_contact", { ...target, name: "Updated" }),
+      await call("delete_contact", target),
+    ]) {
+      expect(result.ok).toBe(false);
+      expect(result.text).toMatch(/No such contact/);
+    }
+    expect(graphCalls("pat@contoso.test").slice(before).filter(c => ["PATCH", "DELETE"].includes(c.method))).toEqual([]);
   });
 });
 

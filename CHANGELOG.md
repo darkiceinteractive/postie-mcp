@@ -24,6 +24,11 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 ### Changed
 
 - Postie has a new logo, the face of its octopus, in the app, the site and the README.
+- Outlook restores drafts to Drafts and received mail to Inbox. If Outlook omits draft status, the thread stays in Deleted Items.
+- Standalone installations now honour all documented environment settings, including Microsoft credentials and the request budget.
+- Calendar changes start off for new accounts. Saved choices are kept.
+- File reads, workbook reads and exports need their own area grant when the provider permission is shared. Check the account switches after linking. A single Microsoft grant can fully cover several areas.
+
 - `tools/list` no longer hides tools that are switched off. The list stays stable and the call is refused instead.
 - Every tool refuses an argument it does not list, and names it. It used to ignore the argument and report success.
 - Replies: `reply_draft` picks the recipients the same way on Gmail, Outlook and Zoho. If the latest message is your own, the reply goes to the people you wrote to. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. Messages in Spam or Trash are passed over and the result says so. A message that names nobody to reply to is refused.

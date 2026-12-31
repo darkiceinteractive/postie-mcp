@@ -61,12 +61,13 @@ describe("Sheets provider dispatch", () => {
     expect(requests.filter(r => r.url.includes(":append"))).toHaveLength(1);
   });
 
-  it("uses Files.Read for metadata without calling the workbook API", async () => {
+  it("refuses Files.Read alone before requesting workbook metadata", async () => {
     await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
     const acct = await stub().upsertAccount({ sub: "ms:read-sheet", email: "read-sheet@example.test", refreshToken: "msrt-read-sheet@example.test", scopes: [...MS_BASE_SCOPES, "Files.Read"], provider: "microsoft" });
     const result = await call("get_workbook", { account: acct.alias, workbook_id: "book!1" });
-    expect(result.ok).toBe(true);
-    expect(requests.some(r => r.url.includes("/workbook/"))).toBe(false);
+    expect(result.ok).toBe(false);
+    expect(result.text).toContain("needs_scopes");
+    expect(requests).toHaveLength(0);
     expect((await call("read_range", { ...base, account: acct.alias })).ok).toBe(false);
   });
 

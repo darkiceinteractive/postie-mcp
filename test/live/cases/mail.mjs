@@ -68,7 +68,8 @@ async function organise(t) {
   const restored = await t.step("untrash", { thread_id: thread }, { check: (d) => d.trashed === false });
   if (!restored) return t.undo(thread);
   moved(restored);
-  await t.step("get_thread", { thread_id: thread }, { tries: 3, check: unflagged("TRASH"), step: "after_untrash" });
+  await t.step("get_thread", { thread_id: thread }, { tries: 3, check: (d) => unflagged("TRASH")(d) &&
+    (t.provider !== "microsoft" || (flagged("DRAFT")(d) && unflagged("INBOX")(d))), step: "after_untrash" });
   await t.undo(thread);
 }
 

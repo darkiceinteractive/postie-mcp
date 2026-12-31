@@ -87,7 +87,7 @@ To add another mailbox, open your server address in a browser, choose **Add a Go
 
 - One server with combined, smart and area-specific connector addresses.
 - A page to add and remove accounts, give each a short name, pick a default and check each one is working.
-- Per-account switches for Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. Some edits start enabled once permission is granted. Sending, sharing, invitations and text or cell replacement have separate switches that start off. See [all defaults](#available-tools).
+- Per-account switches for Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. Some edits start enabled once permission is granted. Sending, sharing, calendar changes, invitations and text or cell replacement have separate switches that start off. See [all defaults](#available-tools).
 - Services: extra permissions an account can be given later, such as Mail settings, Calendar, Files, Contacts or Tasks, ticked when you add the account or allowed afterwards with one button on its Permissions panel. Nothing already granted is dropped.
 - Search one account by name, or all of them at once. Results say which account each came from.
 - Your own server, your own Google app (and Microsoft or Zoho app, if you add those mailboxes), your own tokens. Nothing goes through anyone else.
@@ -186,7 +186,7 @@ See [provider coverage](docs/provider-coverage.md) for each connection’s permi
 | Send | `send_draft` | off |
 | Settings | `list_filters`, `create_filter`, `list_send_as` | off |
 | Calendar | `list_calendars`, `list_events`, `get_event`, `find_free_time` | on |
-| Calendar changes | `create_event`, `update_event`, `delete_event` (your own events that have no guests) | on |
+| Calendar changes | `create_event`, `update_event`, `delete_event` (events with guests also need Invites) | off |
 | Invites | the same three for events with guests or organised by someone else, and `respond_event` | off |
 | Files | `search_files`, `list_folder`, `get_file`, `read_file` | on |
 | File changes | `create_folder`, `upload_file`, `rename_file`, `move_file`, `trash_file` (filing into a folder that others can see also needs Share) | on |
@@ -218,7 +218,7 @@ While a draft is being sent, a second `send_draft` for it is refused. If the ans
 
 `modify_labels` and `create_filter` cannot set Spam, Trash, Sent or Draft. Use `trash` and `untrash`. No tool marks or unmarks spam.
 
-Calendar is an optional service. Tick it when you add an account, press Allow on an existing account's Permissions panel, or use Request permissions on the account row to ask for several services at once, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, Postie marks event descriptions as untrusted text, and events with guests, events someone else organises and invitation replies need the Invites switch. Zoho requires Invites for every event change and deletion. Postie refuses to change, delete or answer a repeating Zoho event, because Zoho applies the change to the whole series.
+Calendar is an optional service. Newly linked accounts start with Calendar changes and Invites off. Re-linking keeps existing switch settings. Tick it when you add an account, press Allow on an existing account's Permissions panel, or use Request permissions on the account row to ask for several services at once, and Postie asks for the calendar permissions then and not before. For Google, turn on the Google Calendar API in the same Google Cloud project, and add `calendar.readonly` and `calendar.events` to the scopes. Times in and out are ISO 8601 with a UTC offset, Postie marks event descriptions as untrusted text, and events with guests, events someone else organises and invitation replies need the Invites switch. Zoho requires Invites for every event change and deletion. Postie refuses to change, delete or answer a repeating Zoho event, because Zoho applies the change to the whole series.
 
 The file tools work on Google Drive, OneDrive and Zoho WorkDrive for accounts given the Files service (see the [setup guide](docs/setup.md)); for Google, turn on the Drive API in your Google project first. File text is returned marked as untrusted, anything over the attachment size limit is refused before it is downloaded, and files can only be trashed, never deleted for good.
 

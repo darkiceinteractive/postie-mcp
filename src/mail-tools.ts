@@ -483,7 +483,7 @@ export const MAIL_TOOLS: ToolDef[] = [
     title: "Restore thread",
     group: "organise",
     scope: SCOPES.modify,
-    description: "Restore a thread from the trash.",
+    description: "Restore a thread from the trash. Outlook returns drafts to Drafts and other mail to Inbox. Zoho Mail restores everything to Inbox, where draft tools cannot edit restored drafts.",
     input: z.object({ account, thread_id: threadId }),
     handler: async (ctx, a) => {
       await ctx.gmail.untrashThread(a.thread_id);

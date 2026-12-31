@@ -47,7 +47,7 @@ const config = shipped.replace("services = [", 'services = [\n    (name = "inter
 if (config === shipped) throw new Error("workerd.capnp no longer has the services list this check edits");
 writeFileSync(join(dir, "workerd.capnp"), config);
 
-async function start(publicUrl) {
+async function start(publicUrl, areas) {
   const port = await freePort();
   const state = join(dir, `state-${port}`);
   mkdirSync(state);
@@ -55,7 +55,8 @@ async function start(publicUrl) {
     "--directory-path", `assets=${join(root, "public")}`, "--directory-path", `state=${state}`], {
     cwd: dir,
     stdio: ["ignore", "inherit", "inherit"],
-    env: { PATH: process.env.PATH, OWNER_EMAILS: OWNER, TOKEN_KEY: Buffer.alloc(32, 7).toString("base64"), GOOGLE_CLIENT_ID: CLIENT_ID,
+    env: { PATH: process.env.PATH, ...(areas === undefined ? {} : { POSTIE_AREAS: areas }),
+      OWNER_EMAILS: OWNER, TOKEN_KEY: Buffer.alloc(32, 7).toString("base64"), GOOGLE_CLIENT_ID: CLIENT_ID,
       GOOGLE_CLIENT_SECRET: "test-client-secret", PUBLIC_URL: publicUrl ?? `http://127.0.0.1:${port}`,
       GOOGLE_OAUTH_BASE: `http://127.0.0.1:${googlePort}`, GOOGLE_AUTH_URL: "https://accounts.test/auth" },
   });
@@ -130,9 +131,9 @@ const check = (name, ok, detail = "") => {
 };
 
 try {
-  for (const publicUrl of [undefined, "https://mail.example.test"]) {
-    const server = await start(publicUrl);
-    const label = publicUrl ? "https PUBLIC_URL behind a proxy" : "http loopback";
+  for (const [publicUrl, areas] of [[undefined, undefined], ["https://mail.example.test", undefined], [undefined, "mail"]]) {
+    const server = await start(publicUrl, areas);
+    const label = areas ? "mail only" : publicUrl ? "https PUBLIC_URL behind a proxy" : "http loopback";
     try {
       const meta = JSON.parse((await server.call("/.well-known/oauth-authorization-server")).text);
       check(`${label}: discovery names the public address`, meta.issuer === server.origin && meta.token_endpoint === `${server.origin}/oauth/token`, `issuer ${meta.issuer}`);
@@ -141,6 +142,13 @@ try {
       const list = await server.call("/mcp", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
       check(`${label}: /mcp accepts that token`, list.status === 200, `${list.status} ${list.headers["www-authenticate"]}`);
+      if (list.status === 200) {
+        const data = /^data: (.+)$/m.exec(list.text)?.[1] ?? list.text;
+        const names = new Set(JSON.parse(data).result.tools.map(tool => tool.name));
+        check(`${label}: includes mail`, names.has("search"));
+        const otherAreas = ["list_events", "search_files", "search_contacts", "list_tasks", "read_document", "get_workbook", "get_presentation", "list_chat_spaces"];
+        check(`${label}: respects POSTIE_AREAS`, otherAreas.every(name => names.has(name) === (areas === undefined)));
+      }
       // A path starting with // must stay a path, not become the host of the rebuilt request.
       const other = await server.call("//other.example.test/privacy");
       check(`${label}: a double slash path is not another host`, other.status === 404, `${other.status}`);
