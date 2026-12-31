@@ -25,7 +25,7 @@ No terminal needed.
 
 1. Open [github.com/darkiceinteractive/postie-mcp](https://github.com/darkiceinteractive/postie-mcp) and choose **Deploy to Cloudflare**.
 
-   <img src="images/deploy-button.png" alt="The Postie repository on GitHub with the Deploy to Cloudflare button under the octopus picture" width="600">
+   <img src="images/deploy-button.png" alt="The Deploy to Cloudflare button" width="300">
 
 2. Sign in to Cloudflare and GitHub when asked. Cloudflare copies the repository into your GitHub account and deploys it to your Cloudflare account.
 3. The form asks for one value, `SETUP_CODE`. Make up a passphrase of 12 characters or more and keep it, as you type it once in Part 3. Leave the other fields as they are.
