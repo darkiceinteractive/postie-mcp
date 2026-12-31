@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/images/postie-mark.png" alt="" width="72"><br>Postie</h1>
+<h1 align="center"><img src="docs/images/postie-mark.png" alt="" width="96"><br>Postie</h1>
 
 <p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
@@ -47,7 +47,7 @@ The [setup walkthrough](https://postie-mcp.darkice.app/install.md?src=readme) ta
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
-  <img alt="The Postie accounts page, with three linked accounts, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="docs/images/accounts-light.png">
+  <img alt="The Postie accounts page, with 5 linked accounts from Google, Microsoft and Zoho, an icon for each area they can use, and a button to add another account" src="docs/images/accounts-light.png">
 </picture>
 
 ## How it works

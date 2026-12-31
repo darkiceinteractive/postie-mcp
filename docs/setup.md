@@ -66,7 +66,7 @@ Your server's first page shows these steps with the exact values for your addres
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/accounts-dark.png">
-  <img alt="The accounts page, with linked mailboxes, a switch for each permission, and panels to add Google, Microsoft and Zoho accounts" src="images/accounts-light.png" width="700">
+  <img alt="The accounts page, with 5 linked accounts from Google, Microsoft and Zoho, an icon for each area they can use, and a button to add another account" src="images/accounts-light.png" width="700">
 </picture>
 
 Each mailbox has its own switches:

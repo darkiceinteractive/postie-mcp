@@ -23,6 +23,7 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Changed
 
+- Postie has a new logo, the face of its octopus, in the app, the site and the README.
 - `tools/list` no longer hides tools that are switched off. The list stays stable and the call is refused instead.
 - Every tool refuses an argument it does not list, and names it. It used to ignore the argument and report success.
 - Replies: `reply_draft` picks the recipients the same way on Gmail, Outlook and Zoho. If the latest message is your own, the reply goes to the people you wrote to. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. Messages in Spam or Trash are passed over and the result says so. A message that names nobody to reply to is refused.

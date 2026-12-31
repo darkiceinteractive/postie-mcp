@@ -1,4 +1,4 @@
-/* Harbour Board: pale sea-glass page, deep teal ink, serif headings, ruled lines.
+/* Harbour Board: pale sea-glass page, Postie teal ink, serif headings, ruled lines.
    One signal colour, kept for the things that need attention. */
 
 :root {
@@ -10,7 +10,7 @@
   --muted: #5C6569;
   --edge: #889195;
   --rule: #C9D3D8;
-  --ink: #0E4D64;
+  --ink: #0F766E;
   --on-ink: #FFFFFF;
   --focus: #9A5500;
   --signal: #B45309;
@@ -32,7 +32,7 @@
     --muted: #9DB0B8;
     --edge: #6F8B97;
     --rule: #25404C;
-    --ink: #7CC4DC;
+    --ink: #5EEAD4;
     --on-ink: #0A1A20;
     --focus: #F5B36A;
     --signal: #F0A35E;
