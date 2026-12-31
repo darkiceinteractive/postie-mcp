@@ -33,7 +33,7 @@
     <div class="wrap hero">
       <div>
         <h1>Not just the mail. The whole round.</h1>
-        <p class="lede">Postie links your Google, Microsoft and Zoho accounts to your AI. Ask about your mail, calendars, contacts, files, documents, tasks and chat across all of them, or choose one account by name. It runs in your own Cloudflare account.</p>
+        <p class="lede">Postie links your Google, Microsoft and Zoho accounts to your AI. Ask about your mail, calendars, contacts, files and tasks across all of them, or choose one account by name. Documents and chat are read one account at a time. It runs in your own Cloudflare account.</p>
 
         <div class="notice">
           <p class="notice-head"><span>On npm · 0.3.0</span><span>Run in a terminal</span></p>
@@ -58,7 +58,7 @@
       <div>
         <p class="lede">You remember the invoice. You can’t remember whether it went to your work or personal address.</p>
         <p>Ask Postie to search both accounts. Each result tells you which account it came from, so you can open the right thread and draft a reply from there.</p>
-        <p>The same goes for the rest of it. You can ask when you’re free across your calendars, who somebody is, or which drive a document ended up in.</p>
+        <p>The same goes for the rest of it. You can ask what’s coming up across your calendars, who somebody is, or which drive a document ended up in.</p>
       </div>
     </div>
   </section>
@@ -71,18 +71,18 @@
       <figure class="diagram">
         <svg class="d-wide" viewBox="0 0 1000 300" role="img" aria-labelledby="dw-t dw-d">
           <title id="dw-t">How the pieces connect</title>
-          <desc id="dw-d">Three accounts connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
+          <desc id="dw-d">A Google, a Microsoft and a Zoho account connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
           <defs><marker id="ah-w" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
 
           <rect class="d-box" x="2" y="14" width="224" height="64" rx="3"/>
-          <path class="d-line" d="M18 36h28v20h-28zM18 36l14 11l14-11"/>
-          <text class="d-lab" x="60" y="51">Personal Gmail</text>
+          <path class="d-line" d="M26.5 40a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0zM21 58c1-7 5.5-9 11-9s10 2 11 9"/>
+          <text class="d-lab" x="60" y="51">Google</text>
           <rect class="d-box" x="2" y="118" width="224" height="64" rx="3"/>
-          <path class="d-line" d="M18 140h28v20h-28zM18 140l14 11l14-11"/>
-          <text class="d-lab" x="60" y="155">Google Workspace</text>
+          <path class="d-line" d="M26.5 144a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0zM21 162c1-7 5.5-9 11-9s10 2 11 9"/>
+          <text class="d-lab" x="60" y="155">Microsoft</text>
           <rect class="d-box" x="2" y="222" width="224" height="64" rx="3"/>
-          <path class="d-line" d="M18 244h28v20h-28zM18 244l14 11l14-11"/>
-          <text class="d-lab" x="60" y="259">Outlook</text>
+          <path class="d-line" d="M26.5 248a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0-11 0zM21 266c1-7 5.5-9 11-9s10 2 11 9"/>
+          <text class="d-lab" x="60" y="259">Zoho</text>
 
           <path class="d-line" d="M226 46C272 46 256 150 302 150"/>
           <path class="d-line" d="M226 150H302"/>
@@ -107,15 +107,15 @@
 
         <svg class="d-tall" viewBox="0 0 360 470" role="img" aria-labelledby="dt-t dt-d">
           <title id="dt-t">How the pieces connect</title>
-          <desc id="dt-d">Three accounts connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
+          <desc id="dt-d">A Google, a Microsoft and a Zoho account connect to a server in your Cloudflare account. Your MCP client reaches all three through one connector.</desc>
           <defs><marker id="ah-t" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" class="d-arrow"/></marker></defs>
 
           <rect class="d-box" x="4" y="6" width="104" height="48" rx="3"/>
-          <text class="d-head" x="56" y="36" text-anchor="middle" style="font-size:15px">Personal</text>
+          <text class="d-head" x="56" y="36" text-anchor="middle" style="font-size:15px">Google</text>
           <rect class="d-box" x="128" y="6" width="104" height="48" rx="3"/>
-          <text class="d-head" x="180" y="36" text-anchor="middle" style="font-size:15px">Workspace</text>
+          <text class="d-head" x="180" y="36" text-anchor="middle" style="font-size:15px">Microsoft</text>
           <rect class="d-box" x="252" y="6" width="104" height="48" rx="3"/>
-          <text class="d-head" x="304" y="36" text-anchor="middle" style="font-size:15px">Outlook</text>
+          <text class="d-head" x="304" y="36" text-anchor="middle" style="font-size:15px">Zoho</text>
 
           <path class="d-line" d="M56 54C56 100 180 90 180 126"/>
           <path class="d-line" d="M180 54V126"/>

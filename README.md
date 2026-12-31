@@ -62,8 +62,8 @@ flowchart LR
 ```
 
 1. You deploy Postie to your own Cloudflare account. It gets an address ending in `.workers.dev`.
-2. On its accounts page you sign in with your Google owner address, then add each mailbox. Each one signs in with Google, Microsoft or Zoho, and Postie keeps an encrypted refresh token for it.
-3. Give each mailbox a short name, like `personal` or `work`, and choose which actions to allow.
+2. On its accounts page you sign in with your Google owner address, then add each account. Each one signs in with Google, Microsoft or Zoho, and Postie keeps an encrypted refresh token for it.
+3. Give each account a short name, like `personal` or `work`, and choose which actions to allow.
 4. Add Postie to your client once. Accounts linked later appear on the same connector.
 5. The client calls a tool with the short name of the account or `all` for supported reads. Postie checks the switches and grants for each account before contacting its provider.
 
