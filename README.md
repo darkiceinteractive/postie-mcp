@@ -2,7 +2,7 @@
 
 <p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
-<p align="center"><b>Not just the mail. The whole round.</b></p>
+<p align="center"><b>Every account. Sorted.</b></p>
 
 Postie links your Google, Microsoft and Zoho accounts to your AI: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. It is one self-hosted MCP connector that you run on your own Cloudflare account, and each account you link has its own switches.
 

@@ -2,7 +2,7 @@
 
 This walkthrough starts with Mail. The [handbook](handbook.md) covers the nine areas, provider differences, troubleshooting and updates. The Deploy button and unversioned installer follow the public project and package respectively.
 
-<p align="center"><img src="images/postie-octopus.jpg" alt="The Postie octopus at a sorting desk, pulling mail from several pigeonholes into one inbox" width="700"></p>
+<p align="center"><img src="images/postie-mailbox.jpg" alt="The Postie mailbox with its flag up, and eight air tubes delivering an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble" width="700"></p>
 
 ## What you end up with
 

@@ -23,7 +23,7 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Changed
 
-- Postie has a new logo, the face of its octopus, in the app, the site and the README.
+- Postie has a new logo, a mailbox in the shape of a P with its flag up, in the app, the site and the README.
 - Outlook restores drafts to Drafts and received mail to Inbox. If Outlook omits draft status, the thread stays in Deleted Items.
 - Standalone installations now honour all documented environment settings, including Microsoft credentials and the request budget.
 - Calendar changes start off for new accounts. Saved choices are kept.
