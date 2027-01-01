@@ -73,9 +73,9 @@
           <li>The form asks for one value, <code>SETUP_CODE</code>. Make up a passphrase of 12 characters or more and keep it.</li>
           <li>When the deploy finishes, open your server address. It ends in <code>.workers.dev</code>.</li>
           <li>The page shows the same Google console steps as below, with the values for your address filled in. Do them, then paste the Client ID and secret, the Google address you will sign in with, and your setup code.</li>
-          <li>Sign in, add your mailboxes and connect Claude.</li>
+          <li>Sign in, add your mailboxes and connect your AI client.</li>
         </ul>
-        <p class="small muted" style="margin-top:1rem">Changing <code>SETUP_CODE</code> in Cloudflare later resets setup. You would enter the Google values again and add each mailbox again.</p>
+        <p class="small muted" style="margin-top:1rem">Changing <code>SETUP_CODE</code> in Cloudflare later resets setup. You would enter the Google values again, and the Microsoft app if you use one, and add each mailbox again.</p>
       </section>
 
       <section class="part" id="start">
@@ -204,14 +204,14 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
           <li>
             <div class="body">
               <h3>Paste the Client ID and secret</h3>
-              <p>Go back to the terminal. When the command asks, paste the Client ID, then the Client secret. It stores the secrets, checks that the server answers, then tells you how to connect your client.</p>
+              <p>Go back to the terminal. When the command asks, paste the Client ID, then the Client secret, and enter the Google address you will sign in with (the owner address). It stores the secrets, checks that the server answers, then tells you how to connect your client.</p>
             </div>
           </li>
 
           <li>
             <div class="body">
               <h3>Sign in and add your first mailbox</h3>
-              <p>Open your server address in a browser and sign in with your owner address. Only the owner address, or the addresses you set, can sign in. Then add an account.</p>
+              <p>Open your server address in a browser and sign in with your owner address. Only the owner address, or the addresses you set, can sign in. Then add an account. For the Settings tools, tick "Also ask Google for filter and send-as access" first.</p>
               <p>Google shows "Google hasn't verified this app". That is expected for your own app:</p>
               <ul>
                 <li>Choose Advanced, then continue.</li>
@@ -231,7 +231,7 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
 
           <li>
             <div class="body">
-              <h3>Connect Claude</h3>
+              <h3>Connect your AI client</h3>
               <p>The connector address is your server address with <code>/mcp</code> on the end.</p>
               <ul class="vals">
                 <li><span class="k">Connector address</span><code class="v">&lt;your address&gt;/mcp</code><button class="copy" type="button">Copy</button></li>
@@ -274,7 +274,7 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
               <p class="where">API permissions, Add a permission, Microsoft Graph, Delegated permissions.</p>
               <ul class="vals">
                 <li><span class="k">Permissions</span><code class="v">openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read</code><button class="copy" type="button">Copy</button></li>
-                <li><span class="k">Optional, for the Settings tools</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Settings tools and creating labels</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
               </ul>
               <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
             </div>
@@ -282,7 +282,7 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
           <li>
             <div class="body">
               <h3>Paste them on the accounts page and add mailboxes</h3>
-              <p>Sign in to your server, fill in Add a Microsoft account with the client ID and secret value, then choose Add a Microsoft account for each mailbox. The page shows these same steps with your exact redirect URI. <code>npx postie-mcp microsoft-steps --url &lt;your address&gt;</code> prints them too.</p>
+              <p>Sign in to your server, fill in Add a Microsoft account with the client ID and secret value, then choose Add a Microsoft account for each mailbox. If you added the optional permission, tick "Also ask Microsoft for inbox rule access" first. The page shows these same steps with your exact redirect URI. <code>npx postie-mcp microsoft-steps --url &lt;your address&gt;</code> prints them too.</p>
               <details>
                 <summary>How the tools map to Outlook</summary>
                 <p>Threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. <code>list_send_as</code> is Gmail only. Send stays off until you switch it on.</p>
@@ -295,8 +295,8 @@ https://www.googleapis.com/auth/gmail.compose</pre><button class="copy" type="bu
       <section class="part" id="later">
         <h2>Check it, then update later</h2>
         <dl class="board">
-          <div><dt>Check it</dt><dd>In Claude, ask for your accounts. Results say which account each came from.</dd></div>
-          <div><dt>Update later</dt><dd>Run <code>npx postie-mcp</code> again. It updates your copy and keeps your settings.</dd></div>
+          <div><dt>Check it</dt><dd>In a new chat, ask for your accounts. Results say which account each came from.</dd></div>
+          <div><dt>Update later</dt><dd>Update the same way you set up. With the command, run <code>npx postie-mcp@latest</code>, with the same <code>--name</code> if you gave one. With the button, bring the latest version of the <a href="https://github.com/darkiceinteractive/postie-mcp">repository</a> into your copy on GitHub, and Cloudflare redeploys it. Your settings and linked accounts stay.</dd></div>
           <div><dt>Stuck</dt><dd>Try <a href="help.html#troubleshooting">troubleshooting</a>. The common Google problems are there: <a href="help.html#t-weekly">sign-ins stop after a week</a>, <a href="help.html#t-publish">Publish app is greyed out</a> and <a href="help.html#t-redirect">redirect_uri_mismatch</a>.</dd></div>
         </dl>
         <div class="next">

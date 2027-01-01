@@ -1,4 +1,5 @@
 import { abortAllDurableObjects, reset, runDurableObjectAlarm } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { OWNER, fake, gmailMessage, installFake, useHandlers } from "./fake-google";
@@ -110,6 +111,28 @@ describe("events/poll", () => {
 
 describe("events/subscribe (webhook)", () => {
   const params = (over: Record<string, unknown> = {}) => ({ name: "email.received", arguments: {}, delivery: { mode: "webhook", url: HOOK, secret: SECRET }, ...over });
+
+  it("keeps a subscription on a server set up in the browser, where no secret holds the owner list", async () => {
+    const vars = env as unknown as Record<string, string | undefined>;
+    const names = ["OWNER_EMAILS", "TOKEN_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SETUP_CODE"];
+    const saved = Object.fromEntries(names.map((k) => [k, vars[k]]));
+    for (const k of names) delete vars[k];
+    vars.SETUP_CODE = "fake-setup-code-0001";
+    try {
+      expect(await stub().saveSetup({ code: vars.SETUP_CODE, ownerEmail: OWNER, clientId: "123456789-fakeclientid.apps.googleusercontent.com", clientSecret: "fake-client-secret-0001" }, false)).toEqual({ ok: true });
+      await seed("a@example.test");
+      expect(await stub().subscribeEvents(OWNER, params())).toHaveProperty("result");
+      addGmail("a@example.test", "m1", "New lead");
+      await runDurableObjectAlarm(stub());
+      expect(hook.received.slice(1).map((r) => JSON.parse(r.body).type ?? JSON.parse(r.body).eventId)).toEqual(["a@example.test/m1"]);
+      expect(await stub().listEventSubscriptions()).toHaveLength(1);
+    } finally {
+      for (const k of names) {
+        if (saved[k] === undefined) delete vars[k];
+        else vars[k] = saved[k];
+      }
+    }
+  });
 
   it("verifies the endpoint, then delivers signed events from the alarm", async () => {
     await seed("a@example.test");

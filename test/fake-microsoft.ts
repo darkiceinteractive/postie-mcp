@@ -15,6 +15,7 @@ export type FakeMsg = {
   from?: Addr;
   toRecipients?: Addr[];
   ccRecipients?: Addr[];
+  replyTo?: Addr[];
   receivedDateTime: string;
   internetMessageId?: string;
   body: { contentType: string; content: string };

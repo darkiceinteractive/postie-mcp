@@ -59,6 +59,8 @@ export const fake = {
   unauthorized: new Set<string>(),
   revoked: [] as string[],
   attachmentSize: 1200,
+  // MIME tree of every stored draft below its headers, as format=full returns it.
+  draftBody: {} as Record<string, unknown>,
   revokeFails: false,
   // Number of upcoming refresh requests to answer with a transient 500.
   tokenFailures: 0,
@@ -82,6 +84,7 @@ export const fake = {
     this.calls = [];
     this.revoked = [];
     this.attachmentSize = 1200;
+    this.draftBody = { mimeType: "text/plain", body: { data: enc("draft text"), size: 10 } };
   },
 };
 
@@ -163,14 +166,16 @@ const handlers = [
       const hit = threads.flat().find((x) => x.id === m![1]);
       return hit ? HttpResponse.json(hit) : HttpResponse.json({ error: { message: "not found" } }, { status: 404 });
     }
-    if (path === "labels") return HttpResponse.json({ labels: [{ id: "Label_7", name: "Clients", type: "user" }, { id: "INBOX", name: "INBOX", type: "system" }] });
+    if (path === "labels") return HttpResponse.json({ labels: [{ id: "Label_7", name: "Clients", type: "user" }, ...["INBOX", "UNREAD", "STARRED", "IMPORTANT", "SPAM", "TRASH", "SENT", "DRAFT"].map((id) => ({ id, name: id, type: "system" }))] });
     if (/^threads\/[^/]+\/(modify|trash|untrash)$/.test(path)) return HttpResponse.json({ id: "t1" });
     if (path === "drafts" && request.method === "POST") return HttpResponse.json({ id: "d1", message: { id: "m-d1", threadId: body?.message?.threadId ?? "t-new" } });
     if (path === "drafts/send") return HttpResponse.json({ id: "sent1", threadId: "t1" });
     if ((m = /^drafts\/([^/]+)$/.exec(path))) {
       if (request.method === "PUT") return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: body?.message?.threadId } });
       if (request.method === "DELETE") return HttpResponse.json({});
-      return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: "t1", payload: { headers: [{ name: "To", value: "bob@example.test" }, { name: "Subject", value: "Re: Hello" }, { name: "In-Reply-To", value: "<orig@example.test>" }, { name: "References", value: "<orig@example.test>" }] } } });
+      // format=metadata gives the headers only; the parts come with format=full.
+      const tree = url.searchParams.get("format") === "metadata" ? {} : fake.draftBody;
+      return HttpResponse.json({ id: m[1], message: { id: "m-d1", threadId: "t1", payload: { headers: [{ name: "To", value: "bob@example.test" }, { name: "Subject", value: "Re: Hello" }, { name: "In-Reply-To", value: "<orig@example.test>" }, { name: "References", value: "<orig@example.test>" }], ...tree } } });
     }
     if (path === "settings/filters") return HttpResponse.json({ filter: [] });
     return HttpResponse.json({ error: { message: `unhandled ${path}` } }, { status: 404 });
