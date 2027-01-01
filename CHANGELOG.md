@@ -35,6 +35,7 @@ All notable changes to Postie are listed here. The format follows [Keep a Change
 
 - A new README, updated setup guide and new screenshots.
 - Package description and keywords.
+- `ws` is pinned to 8.23.4 for development and tests, as 8.23.1 has known faults.
 
 ## [0.2.2] - 2026-12-18
 

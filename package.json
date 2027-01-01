@@ -61,6 +61,9 @@
     "vitest": "5.1.2",
     "workerd": "1.20261127.1"
   },
+  "overrides": {
+    "ws": "8.23.4"
+  },
   "cloudflare": {
     "bindings": {
       "SETUP_CODE": {
