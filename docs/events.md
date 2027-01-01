@@ -4,10 +4,10 @@ Postie can notify an MCP client about incoming mail, sent mail and changes to a 
 
 ## Short version
 
-- Postie offers `email.received` (new mail), `email.sent` (sent mail) and `calendar.changed` (a changed bounded calendar snapshot).
-- All three support polling and signed HTTPS webhooks on a deployed server. The local synthetic preview disables callbacks.
-- Check whether your client supports polling, webhooks or both. You can try both delivery methods in the MCP Inspector.
-- A client that can't receive events can ask instead. The `check_new_mail` tool returns what arrived since the last check, and a scheduled task can call it on a timer. See [Clients without events](#clients-without-events).
+- Postie offers `email.received` (new mail), `email.sent` (sent mail) and `calendar.changed` (something changed in a fixed window of one calendar).
+- A client can poll for them, or give Postie an `https` webhook address to post them to. Both need a deployed server, as the local preview has events switched off.
+- Claude Code can poll (in beta), and ChatGPT, OpenClaw and Hermes Agent take webhooks. The [official support matrix](https://modelcontextprotocol.io/extensions/client-matrix) has the current list. You can try both in the MCP Inspector.
+- Any other client can ask instead. The `check_new_mail` tool returns what arrived since the last check, and a scheduled task can call it on a timer. See [Clients without events](#clients-without-events).
 
 ## Calendar changes
 
@@ -65,13 +65,13 @@ Each event carries the account, the message and thread ids, sender, recipients, 
 
 The events cover Gmail, Microsoft and Zoho accounts. On a Zoho account, Postie reads the newest mail in the inbox (or the Sent folder) once a minute and remembers which messages it has already reported. A message sent to yourself shows up as two messages in Zoho, one in the inbox and one in Sent, each with its own id.
 
-An event only covers accounts whose Read and `search` switches are on and whose provider grant permits search. If an account is switched off or needs signing in again, its events wait for it to become available again, subject to the replay and listing limits below.
+An event only covers accounts whose Read and `search` switches are on and whose provider grant permits search. If an account is switched off or needs signing in again, its events wait, and mail from up to the last 7 days is sent once it's back, subject to the listing limits below. Polling for one account by name gives an error while that account is off.
 
 ## Delivery
 
 **Poll.** The client calls `events/poll` about once a minute (Postie suggests 60 seconds). The first poll starts from now, and nothing older is sent. Each answer carries a cursor for the next one. With more mailboxes than one call can check (11 fit by default), each poll takes the next ones in turn, and `hasMore` stays true until all of them have had a turn. Poll again at once while it is true. Webhooks do the same, one turn a minute.
 
-**Webhook.** The client calls `events/subscribe` with an HTTPS address and a `whsec_` signing secret. Postie checks a new address for the signed-in owner with a challenge, then checks for new mail every minute and signs each event using [Standard Webhooks](https://www.standardwebhooks.com/). A receiver might accept a post even if its acknowledgement is lost. Deduplicate retries using `webhook-id`. Subscriptions last a day by default. Renew by subscribing again. The cursor in a webhook body leaves out its list of reported messages when that list is long, so that bodies stay small. A poll from such a cursor can repeat up to five minutes of mail. Deduplicate by `eventId`.
+**Webhook.** The client calls `events/subscribe` with an HTTPS address and a `whsec_` signing secret. Postie checks a new address for the signed-in owner by posting a challenge that has to be echoed back, then checks for new mail every minute and signs each event using [Standard Webhooks](https://www.standardwebhooks.com/). Each post is tried up to 5 times. A receiver might accept a post even if its acknowledgement is lost. Deduplicate retries using `webhook-id`. Subscriptions last a day by default. Renew by subscribing again. The cursor in a webhook body leaves out its list of reported messages when that list is long, so that bodies stay small. A poll from such a cursor can repeat up to five minutes of mail. Deduplicate by `eventId`.
 
 **See and remove webhooks.** The accounts page lists every webhook. It shows what the webhook watches, the account, the host it sends to, when it was set up, when it expires, its state and its last error. It does not show the signing secret or the full address. Remove stops a webhook at once and sends the receiver no notice. An app that still has access can set it up again.
 
@@ -92,35 +92,36 @@ A webhook still ends if it reaches its expiry while it waits.
 
 **When an app loses access.** A webhook ends when the app that set it up has no sign-in left with you. If the app gives up its access, Postie sends no more mail events, posts a signed `terminated` notice within about a minute and deletes the webhook. If Cloudflare's store is slow to show that the sign-in is gone, this can take up to about half an hour. A subscribe call still under way at that moment is refused. If the sign-in expires by itself, Postie notices at a daily check, so it can take about a day. Signing the same app in again does not end its webhooks. A webhook set up before 0.3.0 is not tied to an app until that app renews it, so remove it on the accounts page if you no longer want it.
 
-Push delivery (`events/stream`) isn't offered, because a Cloudflare Worker request doesn't stay open.
+Postie delivers by poll and webhook. It doesn't offer push delivery (`events/stream`).
 
 Mail events are available on `/mcp`, `/mcp/all` and `/mcp/mail`. Each request requires the normal MCP sign-in. A cursor older than the replay window, or a burst beyond a provider listing limit, can miss mail and is marked as truncated; use search to recover it. A mailbox that stays quiet for more than seven days is not marked as truncated while Postie keeps checking it.
 
 ## Clients without events
 
-If your client can call tools but doesn't support the MCP Events extension, use `check_new_mail` to check for incoming or sent mail.
+For a client without events, Postie has an ordinary tool that does the same job by asking: `check_new_mail`. Any client that can call tools can use it. It covers mail only. For a calendar, ask for the events again.
 
-- The first call returns no mail, only a cursor that marks now.
+- The first call returns no mail, only a cursor that marks now, unless you set `since_minutes`.
 - Each later call takes the cursor from the call before. It returns what arrived since, oldest first, each message once, and a new cursor. With `kind` set to `sent` it does the same for sent mail.
 - Each message carries the account, the message and thread ids, the date, and the From, To and Subject lines. It never carries the body. From, To and Subject are marked as untrusted text, the same way `get_thread` marks a message body.
-- `account` is one account, or `all` (the default). Under `all`, an account that is switched off or needs signing in again is named in `errors`, and its mail is reported once it's back.
+- `account` is one account, or `all` (the default). Under `all`, an account that is switched off or needs signing in again is named in `errors`, and its mail from up to the last 7 days is reported once it's back.
 
-The limits:
+How it behaves:
 
-- This is polling by tool call. Nothing arrives by itself. The client learns about new mail only when you ask, or when a scheduled task calls the tool.
+- The client learns about new mail when you ask, or when a scheduled task calls the tool.
 - The client has to pass the cursor back. A chat keeps it in the conversation. A scheduled run that starts fresh has no cursor, so it sets `since_minutes` instead, to a little more than the time between runs. Mail near the edge of that window can then show up twice.
 - One call lists only so many new messages per account, fewer as you add accounts. When `has_more` is true, the client calls again with the new cursor.
-- With more accounts than one call can check (11 fit by default), each call takes the next ones in turn. `has_more` stays true until all of them have had a turn, so an empty answer with `has_more` set does not mean there is no new mail.
+- With more accounts than one call can check (11 fit by default, more if you raise [`SUBREQUEST_BUDGET`](cli.md#server-settings)), each call takes the next ones in turn. Webhook subscriptions share the same limit. `has_more` stays true until all of them have had a turn, so an empty answer with `has_more` set does not mean there is no new mail.
 - It answers to the Read switch and to its own `check_new_mail` switch on the accounts page.
 
 In a chat, ask "check for new mail", then ask again later in the same conversation.
 
-If your client supports scheduled tasks, you can try an hourly check.
+To run it on a timer, [connect Postie](clients.md) to a client that has scheduled tasks, confirm that the task can use the connector, and give it an instruction like this:
 
-1. [Connect Postie](setup.md#part-6-connect-a-client) and confirm that the scheduled task has access to the connector.
-2. Schedule a task such as "Every hour, call `check_new_mail` in Postie with `since_minutes` set to 70 and tell me about any new mail. Only report, don't draft or change anything."
+```text
+Every hour, call check_new_mail in Postie with since_minutes 70 and tell me about any new mail. Only report, don't draft or change anything.
+```
 
-This hasn't been tested with background runs yet. If a run says Postie isn't available, ask in the chat instead.
+If a run says Postie isn't available, ask in the chat instead.
 
 ## Try it
 
@@ -133,7 +134,17 @@ This hasn't been tested with background runs yet. If a run says Postie isn't ava
 
 For webhook delivery the Inspector needs a public address. Its README explains how to set one up with a tunnel.
 
-### Clients with webhook support
+### Claude Code
+
+Events are in public beta in Claude Code, from version 2.1.345, for a claude.ai sign-in on a Pro, Max or Ultra plan. Add Postie with `claude mcp add` (see the [client guide](clients.md#claude)), as connectors added on claude.ai don't get events yet. Then start a session with events turned on:
+
+```bash
+CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude
+```
+
+Ask which MCP events it can subscribe to, then name one, for example "Subscribe to email.received for work". The [Claude Code documentation](https://code.claude.com/docs/en/mcp#mcp-events) lists what else it needs.
+
+### ChatGPT and other clients with webhooks
 
 If your chat client supports MCP event subscriptions over HTTPS, add Postie as a custom connector and try this request.
 
@@ -143,12 +154,12 @@ Watch the email.received event from Postie for mail from my accountant. When one
 
 ## Help
 
-**My client missed an email that just arrived.** Check whether your client has an active event subscription. To check the last ten minutes without a cursor, call `check_new_mail` with `account` set to the mailbox alias and `since_minutes` set to `10`.
+**My AI didn't notice an email that just arrived.** The client may not support events, or isn't subscribed. Ask it to check, for example "check for new mail in work", which uses `check_new_mail`. To look back without a cursor, it can set `since_minutes`, for example to 10.
 
 **An event took a minute to arrive.** Postie checks for new mail once a minute, so a delay of up to about a minute is normal.
 
 **A webhook subscription fails with "did not echo the challenge".** The receiving address has to answer Postie's verification post with the challenge it was sent. Off-the-shelf Standard Webhooks receivers and the MCP Inspector do this.
 
-**A search on a Zoho account says it is refused.** Zoho's search doesn't match `OR` queries correctly, so Postie refuses them for Zoho accounts. Search for each part separately.
+**A search on a Zoho account says it is refused.** Zoho's search doesn't match `OR` queries and excluded words correctly, so Postie refuses them for Zoho accounts. Search for each part separately. See [how search differs](provider-coverage.md#search).
 
 **Search misses very recent mail on a Microsoft account.** Outlook search can take a few minutes to index new mail. Ask again shortly, or use `is:unread in:inbox`, which reads the folder directly.

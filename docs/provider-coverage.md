@@ -17,6 +17,32 @@ The combined connector adds two shared tools, `postie_status` and `find_person`,
 | Chat | Chat · 6 | Teams · 6 | Cliq · 6 |
 | **Total** | **82** | **81** | **72** |
 
+## Mail words on each provider
+
+One set of tools covers all three.
+
+| Postie | Gmail | Microsoft | Zoho |
+| --- | --- | --- | --- |
+| Thread | Thread | Conversation | Conversation |
+| Label | Label | Category | Tag |
+| Archive | Removes the Inbox label | Moves to the Archive folder | Moves to the Archive folder |
+| Star | Star | Flag | Important flag |
+| Filter | Filter | Inbox rule | Not available |
+
+`modify_labels` and `create_filter` cannot set Spam, Trash, Sent or Draft. Use `trash` and `untrash`. No tool marks or unmarks spam.
+
+`reply_draft` puts nobody on the draft whose address it cannot read or use, and names them in its `note`. Your other addresses can appear in Cc, because Postie cannot tell them from someone else's. While a draft is being sent, a second `send_draft` for it is refused.
+
+## Search
+
+`search` takes Gmail's query syntax on every account. Gmail answers it directly. For the others, Postie translates what it can and refuses the rest with what to write instead.
+
+- **Microsoft** uses Outlook search. `is:unread`, `is:read`, `is:starred`, `in:`, `label:`, `newer_than:`, `older_than:`, `newer:`, `older:`, `after:` and `before:` are applied as filters. Beside search words, up to 10 further pages of results are checked for them, and the result says when older mail was not checked. `OR` works between words, `from:`, `to:` and `subject:`, and is refused with those filters. Outlook can take a few minutes to index new mail. `is:unread in:inbox` reads the folder directly.
+- **Zoho** uses Zoho's search. A bare word is searched as text anywhere in the message. `OR`, excluded words, `bcc:` and two labels at once are refused, because Zoho matches them wrongly. Brackets are left out where they change nothing. With no other search words, `is:unread`, `is:starred`, `in:anywhere` and `include_spam_trash` list the Inbox and use Zoho's search for the other folders. Unread mail outside the Inbox comes from Zoho's new mail search, which may not list all of it. `is:read` looks only in the Inbox unless you add `in:`. An empty search reads only the Inbox, and says so.
+- **Both** treat a space, `-` and `_` in `label:` as the same, as Gmail does, and refuse a label that does not exist by name. A sign that stands alone, such as the `-` in `Review - Q3`, and a colon after an ordinary word are left out. Gmail operators they cannot apply, such as `is:important`, `category:`, `larger:` and `filename:`, are refused.
+
+On the free Workers plan, a search across all accounts returns fewer results for each account as you add more. Searching one account by name is unaffected.
+
 ## Microsoft
 
 - **Mail** supports reading, organising, drafts, sending and inbox rules. `list_send_as` is unavailable. [Microsoft Graph cannot enumerate the mailboxes the signed-in user can send from](https://learn.microsoft.com/en-us/graph/outlook-send-mail-from-other-user). An email alias alone cannot establish permission. In a search, `is:starred`, `label:`, and beside search words `is:unread`, `is:read` and dates, follow up to 10 further pages of results within the request limit, and the result says when older messages were not checked.
@@ -32,6 +58,7 @@ The combined connector adds two shared tools, `postie_status` and `find_person`,
 
 ## Google
 
+- **Mail** supports every mail tool. If Gmail does not return part of a very large message with the thread, `get_thread` says so in the message text and does not fetch it. `forward_draft` leaves the original's attachments off.
 - **Drive** includes shared drives. Filing into one needs the Share switch, as every member can see it. Drive gives no sharing list for items in a shared drive, or for files the account may not share, and `get_file` says so. An incomplete search is reported. Reading a Google Sheet as text returns the first sheet only.
 - **Docs** are read one tab at a time, with the other tabs listed. Items that are not text appear as placeholders such as `[image]`. `replace_document_text` refuses text that also appears in a date, person or link chip, or that runs across an image or another item that is not text.
 - **Slides**: text in shapes, tables and word art is read. Images, videos and charts are not, and the result says so.
@@ -48,5 +75,7 @@ The combined connector adds two shared tools, `postie_status` and `find_person`,
 - **Sheet** supports all six spreadsheet tools. The [Sheet API](https://www.zoho.com/sheet/help/api/v2/openapi-specification.html) interprets writes as CSV and can coerce values. Formula-like strings require explicit opt-in. Append requires `zoho_append_sheet_end=true` and an A1-based range of matching width because new rows start in column A after the last used row of the entire sheet. In an empty sheet the rows start at row 2, and the result gives the range that was filled. Numbers read back as text. The worksheet listing omits the workbook title.
 - **Show** supports [metadata and creation](https://www.zoho.com/show/doc/resources/presentation.html), [shape text and appending a slide](https://www.zoho.com/show/doc/resources/slides.html). Some text, notes and non-shape objects may be omitted. Appended text must exclude markup characters. Postie has no verified revision-safe equivalent to `replace_slide_text` or native file conversion for `export_presentation`.
 - **Cliq** supports spaces, messages, sending and [thread replies](https://www.zoho.com/cliq/help/restapi/v2/threads/). A reply requires a confirmed link between the thread and its parent chat. Missing evidence stops the send. Thread filtering is unavailable. Listing and reading spaces is checked live with a bot chat and a channel; reading a message is checked live in the bot chat only. Direct and guest chats are not yet checked live.
+
+Zoho limits how often an app can ask for a new access token and how many calls it can make. Postie keeps each token until it expires and waits briefly once if Zoho says to slow down, then reports the error.
 
 See [setup](setup.md) for scopes and regional restrictions. The [local checks](release.md) use synthetic providers. They exercise request construction, access controls, result handling, restart and refresh. Provider consent and behaviour still need separate acceptance with disposable accounts.

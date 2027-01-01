@@ -145,6 +145,7 @@
           <h3>What the command does</h3>
           <ol class="steps compact" style="margin-top:.9rem">
             <li><p>Checks your Cloudflare login.</p></li>
+            <li><p>Asks which areas to install. List the ones you want, such as <code>mail,calendar,files</code>, or type <code>all</code>. Enter means Mail only.</p></li>
             <li><p>Deploys a small server to your own Cloudflare account.</p></li>
             <li><p>Walks you through the Google steps.</p></li>
             <li><p>Stores the secrets.</p></li>
@@ -164,6 +165,11 @@
           <figcaption>Set the short name, default account and permissions on your <a href="using.html#accounts">accounts page</a>.</figcaption>
         </figure>
       </div>
+
+      <figure class="shot" style="max-width:56rem;margin-top:2rem">
+        <img src="assets/accounts.png" width="2560" height="1800" loading="lazy" decoding="async" alt="The accounts page with five linked Google, Microsoft and Zoho accounts, each with its short name, status, area icons, and Areas, Check and Remove.">
+        <figcaption>The accounts page, on your own server. The names and addresses shown are examples.</figcaption>
+      </figure>
     </div>
   </section>
 
@@ -182,7 +188,7 @@
               <tr><th class="rowhead" scope="row">Organise</th><td data-label="Allowed actions">Archive, mark read, star, label, trash.</td><td data-label="Note"></td></tr>
               <tr><th class="rowhead" scope="row">Draft</th><td data-label="Allowed actions">Write, reply and forward as drafts.</td><td data-label="Note"></td></tr>
               <tr><th class="rowhead" scope="row">Send</th><td data-label="Allowed actions">Send a draft.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
-              <tr><th class="rowhead" scope="row">Settings</th><td data-label="Allowed actions">Filters and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional Mail settings permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Settings</th><td data-label="Allowed actions">Gmail filters, Outlook inbox rules and send-as.</td><td data-label="Note"><span class="flag">Off by default.</span> Needs the optional Mail settings permission at the provider.</td></tr>
               <tr><th class="rowhead" scope="row">Calendar</th><td data-label="Allowed actions">List calendars and events, open an event, find free time.</td><td data-label="Note">Needs the optional Calendar permission at the provider.</td></tr>
               <tr><th class="rowhead" scope="row">Calendar changes</th><td data-label="Allowed actions">Create, change and delete events. Guests also need Invites.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
               <tr><th class="rowhead" scope="row">Invites</th><td data-label="Allowed actions">Events that have guests or that someone else organises, and answering invitations.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
@@ -196,6 +202,17 @@
               <tr><th class="rowhead" scope="row">Tasks</th><td data-label="Allowed actions">List task lists, list and read tasks.</td><td data-label="Note">Needs the optional Tasks permission at the provider.</td></tr>
               <tr><th class="rowhead" scope="row">Task changes</th><td data-label="Allowed actions">Create, update and complete tasks, create and rename task lists.</td><td data-label="Note"></td></tr>
               <tr><th class="rowhead" scope="row">Delete tasks</th><td data-label="Allowed actions">Delete a task or a task list.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Docs read</th><td data-label="Allowed actions">Read and export documents.</td><td data-label="Note">Needs the optional Docs permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Docs edit</th><td data-label="Allowed actions">Create documents and append text.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Docs replace</th><td data-label="Allowed actions">Replace text in documents.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Sheets</th><td data-label="Allowed actions">Read and export workbooks.</td><td data-label="Note">Needs the optional Sheets permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Sheet changes</th><td data-label="Allowed actions">Create workbooks and append rows.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Replace cells</th><td data-label="Allowed actions">Replace values in a rectangle.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Slides</th><td data-label="Allowed actions">Read and export presentations.</td><td data-label="Note">Needs the optional Slides permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Slide changes</th><td data-label="Allowed actions">Create presentations and append slides.</td><td data-label="Note"></td></tr>
+              <tr><th class="rowhead" scope="row">Replace slide text</th><td data-label="Allowed actions">Replace text on a selected slide.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
+              <tr><th class="rowhead" scope="row">Chat</th><td data-label="Allowed actions">Read chat spaces and messages.</td><td data-label="Note">Needs the optional Chat permission at the provider.</td></tr>
+              <tr><th class="rowhead" scope="row">Send chat messages</th><td data-label="Allowed actions">Post messages and replies.</td><td data-label="Note"><span class="flag">Off until you switch it on.</span></td></tr>
             </tbody>
           </table>
           <p class="small muted" style="margin-top:1rem">Individual tools can be switched on and off as well. The switches are enforced on the server.</p>
@@ -210,7 +227,7 @@
       <div class="cols">
         <div>
           <h3>Naming accounts</h3>
-          <p>Ask for one account by its short name, or search all linked accounts. Each result names the account it came from.</p>
+          <p>Ask for one account by its short name, or search up to 10 accounts at once. Each result names the account it came from.</p>
         </div>
         <div>
           <h3>Sending is separate</h3>
@@ -265,7 +282,7 @@
         </div>
       </div>
       <dl class="board">
-        <div><dt>Which accounts</dt><dd>Personal Gmail, Google Workspace, Outlook.com, Microsoft 365 and Zoho. Register a separate app for each provider you use.</dd></div>
+        <div><dt>Which accounts</dt><dd>Personal Gmail, Google Workspace, Outlook.com, Hotmail, Microsoft 365 and Zoho, mixed. Register a separate app for each provider you use. For some work accounts an administrator has to allow your app first.</dd></div>
         <div><dt>Docker</dt><dd>A Docker image is included for running it on your own machine instead of Cloudflare. It is experimental.</dd></div>
       </dl>
     </div>
@@ -273,16 +290,16 @@
 
   <section class="band" id="cost">
     <div class="wrap">
-      <h2>Cost and limits</h2>
-      <p class="lede">It is free. The free Cloudflare Workers plan covers normal use with a few accounts. The paid plan is US$5 a month and lifts the search limit below.</p>
+      <h2>Cost</h2>
+      <p class="lede">It is free. The free Cloudflare Workers plan covers normal use with a few accounts. The paid plan is US$5 a month and lets you raise the limit for fuller results when you search many accounts at once.</p>
       <table class="stack">
-        <caption>Limits, stated plainly</caption>
+        <caption>Good to know</caption>
         <thead><tr><th scope="col">Where</th><th scope="col">What you will see</th><th scope="col">What to do</th></tr></thead>
         <tbody>
           <tr>
             <th class="rowhead" scope="row" style="white-space:normal">Search across all accounts, free plan</th>
             <td data-label="What you will see">Fewer results per account as you add accounts. This is a platform limit of 50 outgoing calls per request.</td>
-            <td data-label="What to do">Search one account by name, which is unaffected, or use the paid plan.</td>
+            <td data-label="What to do">Search one account by name, which is unaffected, or use the paid plan and raise <code>SUBREQUEST_BUDGET</code>.</td>
           </tr>
           <tr>
             <th class="rowhead" scope="row" style="white-space:normal">Google has not verified the app</th>
@@ -304,16 +321,6 @@
     </div>
   </section>
 
-  <section class="band" id="better">
-    <div class="wrap margin">
-      <h2>Is there something better?</h2>
-      <div>
-        <p class="lede">If there is a more mature tool that already does this, I would like to know about it.</p>
-        <p>Open an issue at <a href="https://github.com/darkiceinteractive/postie-mcp/issues">https://github.com/darkiceinteractive/postie-mcp/issues</a> and point me at it.</p>
-      </div>
-    </div>
-  </section>
-
   <section class="band" id="contribute">
     <div class="wrap">
       <h2>Contribute and check</h2>
@@ -327,6 +334,7 @@
           <ul class="ruled">
             <li>The automated checks use synthetic providers. Live provider acceptance is separate.</li>
             <li>See the <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/handbook.md">handbook</a> and <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/provider-coverage.md">provider differences</a>.</li>
+            <li>For developers: <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/tools.md">every tool and its inputs</a>, <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/events.md">new mail events</a> and <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/architecture.md">how the code fits together</a>.</li>
           </ul>
         </div>
       </div>

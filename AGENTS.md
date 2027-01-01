@@ -1,6 +1,6 @@
 # Postie
 
-One MCP server for many Gmail, Microsoft (Outlook.com, Microsoft 365) and Zoho mail accounts. Runs on Cloudflare Workers, or on standalone `workerd` (see `workerd.capnp`, `Dockerfile`). Phase 1 only: Read, Organise, Draft, Accounts tools; Send and Settings are declared and default off.
+One MCP server for many Google, Microsoft (Outlook.com, Microsoft 365) and Zoho accounts, covering nine areas: Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. Runs on Cloudflare Workers, or on standalone `workerd` (see `workerd.capnp`, `Dockerfile`).
 
 ## Commands
 - `npm install`, `npx tsc --noEmit`, `npx vitest run`. Run all before calling anything done and quote the output.

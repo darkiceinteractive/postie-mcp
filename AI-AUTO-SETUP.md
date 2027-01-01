@@ -89,7 +89,7 @@ The person opens `<address>` and signs in.
 
 **When Google asks which account, they must pick the owner address they entered at setup.** Any other Google account gets "Not allowed". That sign-in only proves who they are. It doesn't link a mailbox.
 
-Then they choose **Add a Google account** for each mailbox. "Google hasn't verified this app" is expected, as it is their own app: Advanced, continue, and tick every permission. They give each mailbox a short name such as `personal` or `work`.
+Then for each mailbox they choose **Add an account**, then **Google**, and tick the areas they want on the Access step. "Google hasn't verified this app" is expected, as it is their own app: Advanced, continue, and tick every permission. They give each mailbox a short name such as `personal` or `work`.
 
 ## 6. Microsoft and Zoho mailboxes, if wanted
 
@@ -99,7 +99,7 @@ Then they choose **Add a Google account** for each mailbox. "Google hasn't verif
 npx postie-mcp microsoft-steps --url <address>
 ```
 
-Read the Entra steps out one at a time. They paste the client ID and the secret Value on their accounts page under **Add a Microsoft account**, then add each mailbox.
+Read the Entra steps out one at a time. If they want Word, Excel, PowerPoint or Teams, add the permissions from the [services table](https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md#services-and-permissions), as the steps leave out `Files.Read` and the Teams ones. They paste the client ID and the secret Value on their accounts page under **Add an account**, then **Microsoft**, then add each mailbox.
 
 ### Zoho
 
@@ -107,7 +107,7 @@ Read the Entra steps out one at a time. They paste the client ID and the secret 
 npx postie-mcp zoho-steps --url <address>
 ```
 
-Read the Zoho API Console steps out one at a time: add a Server-based Application client, set the homepage and the redirect URI `<address>/zoho/callback`, and if the mailboxes are in more than one Zoho data centre, turn on the other data centres in the client's Settings and tick "use the same OAuth credentials for all data centers". They paste the Client ID and Client Secret on their accounts page under **Add a Zoho account**, then add each mailbox. The mailbox's data centre is read from Zoho when they sign in. A data centre outside the list in the steps is refused.
+Read the Zoho API Console steps out one at a time: add a Server-based Application client, set the homepage and the redirect URI `<address>/zoho/callback`, and in the client's Settings tick "use the same OAuth credentials for all data centers" and turn on the US data centre (zoho.com) plus every region where you have mailboxes. This is needed every time, because sign-in always starts at zoho.com. They paste the Client ID and Client Secret on their accounts page under **Add an account**, then **Zoho**, then add each mailbox. The mailbox's data centre is read from Zoho when they sign in. A data centre outside the list in the steps is refused.
 
 Zoho supports sender address lookup with Settings enabled. Filters are unavailable and an edited draft gets a new ID. Review additional services after linking the account.
 
@@ -143,7 +143,7 @@ Call `list_accounts` and check the expected aliases. The smart and combined conn
 | Publish app is greyed out | Branding is incomplete. All 3 fields are needed. |
 | "Sign in again" after a week | The Google app is still in Testing. Publish it, then add the mailbox again. |
 | "Needs permissions" | A box was left unticked. Add the mailbox again and tick them all. |
-| Zoho says the redirect URI is invalid | The client is not a Server-based Application, or its redirect URI is not exactly `<address>/zoho/callback`. |
+| Zoho says the redirect URI is invalid, or the client isn't found | The client is not a Server-based Application, its redirect URI is not exactly `<address>/zoho/callback`, or the US data centre (zoho.com) is not turned on in its Settings. |
 | A work account is refused | Their administrator has to allow the Google or Entra app. Neither of you can work around it. |
 | "Cannot be read" | The server's `TOKEN_KEY` changed. Restore the previous key, or add the mailbox again. |
 | A tool is missing | Check the installed areas and connector address, then refresh discovery. For a refused call, check provider support, consent and account switches. |

@@ -76,7 +76,7 @@
           <li>The page shows the same Google console steps as below, with the values for your address filled in. Do them, then paste the Client ID and secret, the Google address you will sign in with, and your setup code.</li>
           <li>Sign in, add your mailboxes and <a href="using.html#connect">connect your MCP client</a>.</li>
         </ul>
-        <p class="small muted" style="margin-top:1rem">Changing <code>SETUP_CODE</code> in Cloudflare later resets setup. You would enter the Google values again and add each mailbox again.</p>
+        <p class="small muted" style="margin-top:1rem">Changing <code>SETUP_CODE</code> in Cloudflare later resets setup. You would enter the Google values again, and the Microsoft app if you use one, and add each mailbox again.</p>
       </section>
 
       <section class="part" id="start">
@@ -94,7 +94,8 @@
           <li>
             <div class="body">
               <h3>Run the command</h3>
-              <p>It checks your Cloudflare login, deploys a small server to your own Cloudflare account, then walks you through the Google steps. If you are not signed in to Cloudflare, sign in when it asks.</p>
+              <p>It checks your Cloudflare login, asks which areas to install, deploys a small server to your own Cloudflare account, then walks you through the Google steps. If you are not signed in to Cloudflare, sign in when it asks.</p>
+              <p>At the areas question, list the ones you want, such as <code>mail,calendar,files</code>, or type <code>all</code>. Pressing Enter installs Mail only.</p>
               <ul class="vals">
                 <li><span class="k">Command</span><code class="v">npx postie-mcp</code><button class="copy primary" type="button">Copy</button></li>
               </ul>
@@ -188,6 +189,7 @@ https://www.googleapis.com/auth/calendar.events</pre><button class="copy" type="
 https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy" type="button">Copy</button></li>
                 <li class="wide"><span class="k">Tasks (optional service)</span><code class="v">https://www.googleapis.com/auth/tasks</code><button class="copy" type="button">Copy</button></li>
               </ul>
+              <p class="hint">Docs, Sheets, Slides and Chat have their own scopes, listed in <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md#services-and-permissions">this table</a>.</p>
               <p class="hint">A "verification required" notice appears. For your own use you do not need to submit for verification.</p>
             </div>
           </li>
@@ -217,15 +219,15 @@ https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy
           <li>
             <div class="body">
               <h3>Paste the Client ID and secret</h3>
-              <p>Go back to the terminal. When the command asks, paste the Client ID, then the Client secret. It stores the secrets, checks that the server answers, then tells you how to connect your client.</p>
+              <p>Go back to the terminal. When the command asks, paste the Client ID, then the Client secret, and enter the Google address you will sign in with (the owner address). It stores the secrets, checks that the server answers, then tells you how to connect your client.</p>
             </div>
           </li>
 
           <li>
             <div class="body">
               <h3>Sign in and add your first mailbox</h3>
-              <p>Open your server address in a browser and sign in with your owner address. Only the owner address, or the addresses you set, can sign in. Then add an account.</p>
-              <p>If Google shows "Google hasn't verified this app", check the app and account before proceeding.</p>
+              <p>Open your server address in a browser and sign in with your owner address. Only the owner address, or the addresses you set, can sign in. Then choose Add an account, then Google. On the Access step, tick the areas you want for this mailbox, and Mail settings for the Settings tools.</p>
+              <p>If Google shows "Google hasn't verified this app", that is expected for your own app. Check the app and account, then choose Advanced and continue.</p>
               <ul>
                 <li>Continue only if you recognise the app you registered.</li>
                 <li>Review the permissions for the services you selected.</li>
@@ -287,20 +289,21 @@ https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy
               <p class="where">API permissions, Add a permission, Microsoft Graph, Delegated permissions.</p>
               <ul class="vals">
                 <li><span class="k">Permissions</span><code class="v">openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read</code><button class="copy" type="button">Copy</button></li>
-                <li><span class="k">Optional, for the Mail settings service</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
+                <li><span class="k">Optional, for the Mail settings service and creating labels</span><code class="v">MailboxSettings.ReadWrite</code><button class="copy" type="button">Copy</button></li>
                 <li><span class="k">Calendar (optional service)</span><code class="v">Calendars.Read Calendars.ReadWrite</code><button class="copy" type="button">Copy</button></li>
 
                 <li><span class="k">Files (optional service)</span><code class="v">Files.ReadWrite</code><button class="copy" type="button">Copy</button></li>
                 <li><span class="k">Contacts (optional service)</span><code class="v">Contacts.ReadWrite People.Read</code><button class="copy" type="button">Copy</button></li>
                 <li><span class="k">Tasks (optional service)</span><code class="v">Tasks.ReadWrite</code><button class="copy" type="button">Copy</button></li>
               </ul>
+              <p class="hint">Word, Excel, PowerPoint and Teams need more permissions. They are in <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/setup.md#services-and-permissions">this table</a>, and <code>microsoft-steps</code> leaves out <code>Files.Read</code> and the Teams ones.</p>
               <p class="hint">Personal accounts need no admin approval. A work organisation may require its administrator to approve the app first.</p>
             </div>
           </li>
           <li>
             <div class="body">
               <h3>Paste them on the accounts page and add mailboxes</h3>
-              <p>Sign in to your server, fill in Add a Microsoft account with the client ID and secret value, then choose Add a Microsoft account for each mailbox. The page shows these same steps with your exact redirect URI. <code>npx postie-mcp microsoft-steps --url &lt;your address&gt;</code> prints them too.</p>
+              <p>Sign in to your server, choose Add an account, then Microsoft. Paste the client ID and secret value, then add each mailbox the same way. If you added <code>MailboxSettings.ReadWrite</code>, also tick Mail settings when you choose what Postie may use. The page shows these same steps with your exact redirect URI. <code>npx postie-mcp microsoft-steps --url &lt;your address&gt;</code> prints them too.</p>
               <details>
                 <summary>How the tools map to Outlook</summary>
                 <p>Threads are Outlook conversations, labels are categories, archive moves mail to the Archive folder, star is a flag, and filters are inbox rules. <code>list_send_as</code> is not available for Microsoft accounts. Send stays off until you switch it on.</p>
@@ -327,14 +330,14 @@ https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy
           </li>
           <li>
             <div class="body">
-              <h3>Other data centres</h3>
-              <p>If your mailboxes are not all in the same Zoho data centre, open the client's Settings tab, turn on the other data centres, and tick "use the same OAuth credentials for all data centers". Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</p>
+              <h3>Data centres</h3>
+              <p>Open the client's Settings tab, tick "use the same OAuth credentials for all data centers" and turn on the US data centre (zoho.com) plus every region where you have mailboxes. Do this even if all your mailboxes are in one region, because sign-in always starts at zoho.com. Supported: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE.</p>
             </div>
           </li>
           <li>
             <div class="body">
               <h3>Paste the ID and secret and add mailboxes</h3>
-              <p>Copy the Client ID and Client Secret into Add a Zoho account on your server. Choose Add a Zoho account for each mailbox and review the requested permissions. <code>npx postie-mcp zoho-steps --url &lt;your address&gt;</code> prints the steps for your server.</p>
+              <p>On your server, choose Add an account, then Zoho, and paste the Client ID and Client Secret. Add each mailbox the same way and review the requested permissions. <code>npx postie-mcp zoho-steps --url &lt;your address&gt;</code> prints the steps for your server.</p>
               <details>
                 <summary>How the tools map to Zoho</summary>
                 <p>Threads are Zoho conversations and labels are Zoho tags. Archive moves mail to the Archive folder. Star marks mail as important. Postie can list configured senders but does not support Zoho filters. Editing a draft gives it a new ID. Sending a draft sends a copy and then removes the draft. If the outcome is unclear, check Sent before trying again. A draft with an image inside the text has to be finished in Zoho Mail. Send stays off until you switch it on.</p>
@@ -348,7 +351,7 @@ https://www.googleapis.com/auth/contacts.other.readonly</pre><button class="copy
         <h2>Check it, then update later</h2>
         <dl class="board">
           <div><dt>Check it</dt><dd>Ask your client to list the linked accounts. Confirm that the short names match the accounts page.</dd></div>
-          <div><dt>Update later</dt><dd>Follow the <a href="using.html#update">update steps for your installation</a>. When asked for areas, include every one you want to keep.</dd></div>
+          <div><dt>Update later</dt><dd>Follow the <a href="using.html#update">update steps for your installation</a>. When asked for areas, include every one you want to keep. Your settings and linked accounts stay.</dd></div>
           <div><dt>Stuck</dt><dd>Try <a href="help.html#troubleshooting">troubleshooting</a>. The common Google problems are there: <a href="help.html#t-weekly">sign-ins stop after a week</a>, <a href="help.html#t-publish">Publish app is greyed out</a> and <a href="help.html#t-redirect">redirect_uri_mismatch</a>.</dd></div>
         </dl>
         <div class="next">

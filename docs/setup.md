@@ -1,25 +1,29 @@
 # Set up Postie
 
-This walkthrough starts with Mail. The [handbook](handbook.md) covers the nine areas, provider differences, troubleshooting and updates. The Deploy button and unversioned installer follow the public project and package respectively.
+This is the full walkthrough for getting your Google, Microsoft and Zoho accounts into your AI client through one connector. It starts with Mail, and you can add the other areas as you go. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order. The [handbook](handbook.md) covers how to use the nine areas afterwards.
 
 <p align="center"><img src="images/postie-mailbox.jpg" alt="The Postie mailbox with its flag up, and eight air tubes delivering an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble" width="700"></p>
 
 ## What you end up with
 
 - A small server running in your own Cloudflare account, at an address ending in `.workers.dev`.
-- An accounts page at that address, where you add mailboxes and choose what your MCP client may do in each one.
-- A single connector that covers all the mailboxes you add, now and later.
+- An accounts page at that address, where you add accounts and choose what your AI may do in each one.
+- One connector that covers every account you add, now and later.
 
 ## Before you start
 
 - A Cloudflare account. It is free to create at [dash.cloudflare.com/sign-up](https://dash.cloudflare.com/sign-up) and the free Workers plan is enough for a few mailboxes.
-- A GitHub account, for the Deploy button.
-- A Google account to own a free Google Cloud project. This is needed even if most of your mailboxes are Microsoft or Zoho, as you sign in to your server with a Google address.
+- A GitHub account for the Deploy button, or Node.js 22.12 or newer for the command.
+- A Google account to own a free Google Cloud project. This is needed even if most of your accounts are Microsoft or Zoho, as you sign in to your server with a Google address.
 - About half an hour.
 
 Wherever you see `<your address>`, use the address of your server, for example `https://postie.<your-subdomain>.workers.dev`.
 
 ## Part 1: Deploy it
+
+Use the button or the command. Both put the same server in your own Cloudflare account.
+
+### With the button
 
 No terminal needed.
 
@@ -27,29 +31,45 @@ No terminal needed.
 
    <img src="images/deploy-button.png" alt="The Deploy to Cloudflare button" width="300">
 
-2. Sign in to Cloudflare and GitHub when asked. Cloudflare copies the repository into your GitHub account and deploys it to your Cloudflare account.
+2. Sign in to Cloudflare and GitHub when asked. Cloudflare copies the repository into your GitHub account, creates what the server needs (a Worker, a Durable Object for your settings and encrypted tokens, and a KV namespace for client sign-ins) and deploys it to your Cloudflare account.
 3. The form asks for one value, `SETUP_CODE`. Make up a passphrase of 12 characters or more and keep it, as you type it once in Part 3. Leave the other fields as they are.
 
    <img src="images/deploy-form.png" alt="The Cloudflare form, with the project name, the KV namespace and the SETUP_CODE field" width="450">
 
-4. Choose **Deploy**. When it finishes, open your server address. It ends in `.workers.dev`.
+4. Choose **Deploy**. When it finishes, open your server address. It ends in `.workers.dev`. All nine areas are available on it, and each account gets only the permissions you allow.
 
-If you would rather use a terminal, `npx postie-mcp` does the same job and walks you through the rest. It needs Node.js 22.12 or newer.
+### With the command
+
+```bash
+npx postie-mcp
+```
+
+It will:
+
+1. Check you're signed in to Cloudflare, and offer to sign you in.
+2. Ask which areas to install. Press Enter for Mail only, list the ones you want, such as `mail,calendar,files`, or type `all`.
+3. Show what it will deploy and, after your yes, deploy the server and print its address.
+4. Walk you through the Google console steps in Part 2, with your exact values for those areas.
+5. Ask for the Google Client ID and secret and your owner address, and store them as Worker secrets.
+6. Check the server is answering.
+7. Show you how to connect your AI client, then open the accounts page.
+
+Follow it through Part 2, then carry on from step 2 of Part 3. To have a coding agent run it for you, use the prompt in the [README](../README.md#quick-start). Every command is in the [command reference](cli.md).
 
 ## Part 2: The Google console
 
-Your server's first page shows these steps with the exact values for your address, each with a Copy button. Do them in this order, as Google will not let you skip ahead.
+These steps are shown with the exact values for your address: on your server's first page if you used the button, each with a Copy button, or in the terminal if you used the command. Do them in this order, as Google will not let you skip ahead.
 
 <img src="images/setup-light.png" alt="The first-run setup page, with numbered Google console steps and Copy buttons" width="600">
 
-1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. For Calendar, Files, Contacts or Tasks, enable the Google Calendar API, Google Drive API, People API or Tasks API respectively in the same project.
+1. **Create a project and turn on the Gmail API.** In the [Google Cloud console](https://console.cloud.google.com/), create a project, then go to APIs and Services, Library, find the Gmail API and choose Enable. For Calendar, Files, Contacts or Tasks, enable the Google Calendar API, Google Drive API, People API or Tasks API respectively in the same project. Docs, Sheets, Slides and Chat each have their own API too, and Docs, Sheets and Slides need the Drive API for exports.
 2. **Get started with Google Auth Platform.** Give the app any plain name, set the audience to External, and use your own email address for the support and contact emails.
 3. **Fill in Branding.** Set all 3 of these, as Google will not let you publish the app without them:
    - Application home page: `<your address>`
    - Privacy policy link: `<your address>/privacy`
    - Authorised domain: `<your-subdomain>.workers.dev`
 4. **Publish the app.** Under Audience choose Publish app, then Confirm. The status should read "In production". If it is left in Testing, Google expires every sign-in after 7 days.
-5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list from the setup page. Add the optional `https://www.googleapis.com/auth/drive` scope too if you want the Files service. A "verification required" notice appears. For your own use you do not need to submit for verification.
+5. **Add the scopes.** Under Data Access choose Add or remove scopes and paste the list you were shown. Add the optional ones for what you plan to use: for example `https://www.googleapis.com/auth/gmail.settings.basic` for the Settings switch (filters and send-as), or `https://www.googleapis.com/auth/drive` for Files. The table under [Services and permissions](#services-and-permissions) has them all. A "verification required" notice appears. For your own use you do not need to submit for verification.
 6. **Create the client.** Under Clients choose Create client, set the type to Web application, and add 2 authorised redirect URIs:
    - `<your address>/login/callback`
    - `<your address>/google/callback`
@@ -60,8 +80,8 @@ Your server's first page shows these steps with the exact values for your addres
 
 1. Go back to your server address. Paste the Client ID and secret, the Google address you will sign in with (the owner address), and your setup code.
 2. Sign in with the owner address.
-3. Choose **Add an account**, then **Google**, pick what Postie may use, and sign in to the mailbox. Google shows "Google hasn't verified this app", which is expected as it is your own app. Choose Advanced, then continue, and tick every permission.
-4. Give the mailbox a short name, such as `personal` or `work`. Use this name to select the mailbox in your client.
+3. Choose **Add an account**, then **Google**. On the **Access** step, tick what Postie may use besides Mail. Tick **Mail settings** there if you want the Settings switch. Then sign in to the mailbox. Google shows "Google hasn't verified this app", which is expected as it is your own app. Choose Advanced, then continue, and tick every permission.
+4. Give the mailbox a short name, such as `personal` or `work`. This is the name you use when you talk to your AI.
 5. Repeat for each Gmail or Google Workspace mailbox.
 
 <picture>
@@ -73,7 +93,7 @@ Each mailbox has its own switches:
 
 | Switch | What it allows | Default |
 |---|---|---|
-| Read | Search, open threads, attachments, labels | on |
+| Read | Search, check for new mail, open threads, attachments, labels | on |
 | Organise | Archive, mark read, star, label, trash | on |
 | Draft | Write, reply and forward as drafts | on |
 | Send | Send a draft you have reviewed | off |
@@ -104,6 +124,10 @@ Files, File changes and Share need the Files service below. Without it an accoun
 The three contact switches work only once the account has been given the Contacts service, and the three task switches only once it has been given the Tasks service (see below). Without it, contact tools are refused with a message that says which permission is missing.
 
 On Zoho accounts, Settings allows sender address lookup. Filters are unavailable.
+
+To create filters or rules, and for all Settings tools on Google, Postie also needs the **Mail settings** permission below. On Microsoft, creating a new label needs it too.
+
+Choose **Areas** on an account to manage its permissions and switches and to turn single tools on or off. **Show all switches** puts every account side by side. The [tool reference](tools.md) says what each tool does.
 
 Mail leaves only as a draft that is then sent, and only for mailboxes where you switched Send on.
 
@@ -137,7 +161,7 @@ Files requires the full Files grant for reads as well as changes. A read-only pe
 The "other" and People permissions are only used to find people you have written to but not saved. Read-only contacts permissions (`contacts.readonly`, `Contacts.Read`) are enough for searching and reading, but not for changes. Read-only task permissions (`tasks.readonly`, `Tasks.Read`) are enough for listing and reading tasks, but not for changes. You can give a service in two ways:
 
 - Tick it on the **Access** step of **Add an account** before you sign in. For Zoho, link the account first so Postie can check which services are available in that data centre.
-- On an existing mailbox, open its **Permissions** panel and press **Allow** next to the service. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
+- On an existing mailbox, choose **Areas**, pick the area and press **Allow**. You sign in again to that same mailbox, and it keeps every permission it already had, its name and its switches.
 
 To ask for several services at once, use **Request permissions** beside the row of area icons on the account.
 
@@ -157,14 +181,16 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
 2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
-3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, `Contacts.ReadWrite People.Read` for Contacts, and `Tasks.ReadWrite` for Tasks.
+3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, which creating inbox rules and new labels needs, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, `Contacts.ReadWrite People.Read` for Contacts, and `Tasks.ReadWrite` for Tasks. The table under [Services and permissions](#services-and-permissions) has the ones for Word, Excel, PowerPoint and Teams.
 4. On your accounts page, choose **Add an account**, then **Microsoft**. The steps walk through the app setup above and end with a form for the client ID and secret value. Then add each mailbox the same way.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
 
+Entra client secrets expire, after 24 months at most. Add a new one on the accounts page before then, under **Provider apps**. To keep the app as server secrets instead, set [`MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`](cli.md#server-settings). `npx postie-mcp microsoft-steps --url <your address>` prints these steps with your values filled in, but it leaves out `Files.Read` and the Teams permissions, so add those from the table under [Services and permissions](#services-and-permissions).
+
 ## Part 5: Zoho mailboxes (optional)
 
-Zoho Mail mailboxes sit next to your Gmail and Outlook accounts in the same connector. You register one client in the Zoho API Console, once.
+Zoho Mail mailboxes, personal and organisation, sit next to your Gmail and Outlook accounts in the same connector. You register one client in the Zoho API Console, once.
 
 1. In the [Zoho API Console](https://api-console.zoho.com/), choose Add Client, then Server-based Applications. Use any plain name and set:
    - Homepage URL: `<your address>`
@@ -205,20 +231,32 @@ WorkDrive lists **My Folders** when one team is available. For multiple teams, s
 - `forward_draft` makes a new draft that quotes the original and carries its attachments. Files over 1,000,000 bytes are left off and named.
 - Zoho adds `X-Mailer: Zoho Mail` and `User-Agent: Zoho Mail` headers to mail sent from a Zoho account. Postie can't remove them.
 
-`npx postie-mcp zoho-steps --url <your address>` prints these steps with your values filled in.
+`npx postie-mcp zoho-steps --url <your address>` prints these steps with your values filled in. To keep the client as server secrets instead of saving it on the accounts page, set [`ZOHO_CLIENT_ID` and `ZOHO_CLIENT_SECRET`](cli.md#server-settings).
 
-## Part 6: Connect a client
+## Part 6: Connect your AI client
 
-The combined connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button. Postie also offers `/mcp/smart` for discovery and individual addresses such as `/mcp/sheets`. These share a single authorisation across the installation. See [the tool reference](tools.md) for each address.
+The combined connector address is your server address with `/mcp` on the end. The accounts page shows it with a Copy button. Postie also offers `/mcp/smart` for discovery and individual addresses such as `/mcp/sheets`. These share a single authorisation across the installation. The [client guide](clients.md#choose-an-address) lists them.
 
-**Web and desktop apps**
+**claude.ai and Claude Desktop**
 
-1. Open your app's connector or MCP settings.
-2. Add a custom connector or remote MCP server using HTTP.
-3. Name it `Postie`, paste the connector address and save it.
-4. Connect and sign in with the owner address.
+1. Open Customize, then Connectors.
+2. Choose Add, then Add custom connector.
+3. Enter the connector address and choose Continue. Check the name, then choose Add.
+4. Choose Connect and sign in with the owner address.
 
-**Command line clients and app-specific steps**
+**Claude Code**
+
+```bash
+claude mcp add --transport http --scope user postie <your address>/mcp
+```
+
+Then run `/mcp` in Claude Code and authenticate with the owner address.
+
+**ChatGPT, Codex, Gemini and others**
+
+The steps for each one are in the [client guide](clients.md). In any other app, open its connector or MCP settings and add a remote MCP server over HTTP with the connector address.
+
+**Let the installer find them**
 
 `npx postie-mcp connect --url <your address>` checks for supported command line clients and, on a Mac, apps in the Applications folder. It prints connection instructions and leaves your client settings unchanged.
 
@@ -232,8 +270,9 @@ Start a new chat and ask:
 - "What came in today across all my inboxes?"
 - "Find the invoice from Acme in work."
 - "Draft a reply to that from personal."
+- "What's in my work calendar tomorrow?", if you allowed Calendar.
 
-Results say which account each message came from. To add another mailbox later, open your server address and add it. The existing connector picks it up automatically.
+Results say which account each message came from. To add another account later, open your server address and add it. It is available straight away and there is nothing to change in your AI client.
 
 ## If something goes wrong
 
@@ -248,18 +287,29 @@ Results say which account each message came from. To add another mailbox later, 
 | A work account is refused | The organisation's administrator has to allow your Google or Entra app. |
 | Zoho says the redirect URI is invalid | The client must be a Server-based Application, and its redirect URI must be exactly `<your address>/zoho/callback`. |
 | A Zoho mailbox is refused as unsupported | Its data centre isn't one of the eight listed in Part 5. |
-| A tool is missing or refused | Check the connector area, then the group, tool and provider permissions. Switch changes apply on the next call. |
+| A tool is missing | Check that its area is installed and that the connector address covers it. |
+| A tool is refused | Check its group, the tool itself and the provider permission on the accounts page. Switch changes apply on the next call. |
 
-More in the [README](../README.md#help). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.
+More in [troubleshooting](troubleshooting.md). Still stuck? [Open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml) with what you did and what you saw, and leave out email addresses, tokens and secrets.
 
 ## Updating later
 
-If you set the server up in the browser, sync your copy of the repository on GitHub and Cloudflare redeploys it. Your settings and linked mailboxes stay. `npx postie-mcp` and `npx postie-mcp secrets` stop on such a server without setting any secret, because the server keeps its own token key.
+Update the same way you set up. Your settings and linked accounts stay either way. Coming from 0.2, read [what changes](../CHANGELOG.md#upgrading-from-02) first.
 
-For a command-line installation, run `npx postie-mcp@latest` and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. The guided setup and `deploy --yes` stop before deploying if they cannot check for an existing server, and on a server that was set up in the browser.
+If you used the command, run `npx postie-mcp@latest`, with the same `--name` if you gave one, and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. The guided setup and `deploy --yes` stop before deploying if they cannot check for an existing server.
+
+If you used the button, bring the latest version of this repository into your copy on GitHub, and Cloudflare redeploys it. Don't run the command against this server. It keeps its own encryption key, and the installer stops without setting any secret rather than replace it.
 
 Variables you set in the Cloudflare dashboard, such as `PUBLIC_URL` or `SUBREQUEST_BUDGET`, are kept when the server is redeployed. If `POSTIE_AREAS` holds a list of areas, an area added by a later version stays off until you add it to the list.
 
 ### Replacing the token key
 
 `TOKEN_KEY` encrypts every saved sign-in. Leave it alone unless you have a reason to replace it. `npx postie-mcp secrets --rotate-token-key` sets a new one. On a server set up in the browser it needs `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `OWNER_EMAILS` in the environment. Afterwards you must link every account again. Microsoft and Zoho app details saved on the accounts page and webhook signing secrets can no longer be read, so enter the details again and have each app subscribe again.
+
+Changing `SETUP_CODE` in Cloudflare on a server set up in the browser resets setup in the same way: you enter the Google values again and add each account again.
+
+## Next
+
+- [Add the skills](../README.md#skills) for triage, replies, calendars, files, receipts and a morning digest.
+- [Use the nine areas](handbook.md).
+- [Set up new mail and calendar events](events.md).

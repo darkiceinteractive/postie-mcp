@@ -12,13 +12,13 @@ Standalone `workerd` reads the same settings from the server environment at star
 
 Use a dedicated test server. The command-line wizard sets Worker secrets. For browser setup instead, choose a setup code of at least 12 characters and open your server’s setup page. Register a Google web client with your server address followed by `/login/callback` and `/google/callback`. The scheme, host and path must match exactly. Enter the owner address and credentials through the chosen setup method. Sign in with that owner address even if your linked account will be Microsoft or Zoho.
 
-Enable the relevant APIs in the same Google project. Gmail handles mail, People handles contacts and Drive handles files and some exports. Calendar, Tasks, Docs, Sheets, Slides and Chat each have their own API. Add a Google account and review the permissions requested. Use a distinct alias such as `work` for each account. Never paste a client secret in a chat or issue.
+Enable the relevant APIs in the same Google project. Gmail handles mail, People handles contacts and Drive handles files and some exports. Calendar, Tasks, Docs, Sheets, Slides and Chat each have their own API. Choose Add an account, then Google, and review the permissions requested. Use a distinct alias such as `work` for each account. Never paste a client secret in a chat or issue.
 
 ## Link Microsoft or Zoho
 
-For Microsoft, register a web application in Entra with the callback `/microsoft/callback` on your server. Configure delegated permissions for the selected areas. Under Add a Microsoft account, enter the application ID and secret value, then sign in to the intended account. Work or school accounts can require administrator approval.
+For Microsoft, register a web application in Entra with the callback `/microsoft/callback` on your server. Configure delegated permissions for the selected areas. On the accounts page, choose Add an account, then Microsoft, enter the application ID and secret value, then sign in to the intended account. Work or school accounts can require administrator approval.
 
-For Zoho, register a server-based application in the Zoho API Console with `/zoho/callback` on your server. If you use multiple data centres, enable those regions with the same credentials. Enter the client details on the accounts page. Link the account first, then choose Allow for each additional service available in that region. Even without the Mail area, linking needs account and folder read permissions.
+For Zoho, register a server-based application in the Zoho API Console with `/zoho/callback` on your server. In the client's Settings, tick "use the same OAuth credentials for all data centers" and turn on the US data centre (zoho.com) plus every region where you have mailboxes, because sign-in always starts at zoho.com. Enter the client details on the accounts page. Link the account first, then choose Allow for each additional service available in that region. Even without the Mail area, linking needs account and folder read permissions.
 
 ## Choose a connector
 

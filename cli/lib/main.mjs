@@ -43,7 +43,7 @@ const OPTIONS = {
 
 /** The --help text. `bin` is the package name. */
 export function helpText(bin) {
-  return `${bin}: set up your own Gmail, Microsoft and Zoho mail MCP server on Cloudflare Workers
+  return `${bin}: set up your own MCP server for Google, Microsoft and Zoho accounts on Cloudflare Workers
 
 Usage:
   ${bin} [setup]              guided setup (deploy, Google sign-in, secrets, verify, connect)
@@ -55,8 +55,8 @@ Commands:
   deploy [--areas LIST] [--yes] [--allow-replace]
                               show the plan; with approval run wrangler deploy
   google-steps --url URL [--areas LIST]   Google Cloud console steps for the selected areas
-  microsoft-steps --url URL   Microsoft Entra steps and exact values for URL (optional, for Microsoft mailboxes)
-  zoho-steps --url URL        Zoho API console steps and exact values for URL (optional, for Zoho mailboxes)
+  microsoft-steps --url URL   Microsoft Entra steps and exact values for URL (optional, for Microsoft accounts)
+  zoho-steps --url URL        Zoho API console steps and exact values for URL (optional, for Zoho accounts)
   secrets [--stdin] [--rotate-token-key]
                               set secrets; values from GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
                               OWNER_EMAILS (and optional TOKEN_KEY) in the environment, or a JSON object on stdin

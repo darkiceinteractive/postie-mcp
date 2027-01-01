@@ -2,9 +2,9 @@
 
 All notable changes to Postie are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2027-01-01
 
-The automated checks use synthetic providers. Live provider acceptance is separate.
+Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2, read [upgrading from 0.2](#upgrading-from-02) before you update.
 
 ### Added
 
@@ -18,22 +18,25 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - The accounts page lists every webhook, with its account, the host it sends to, its expiry, state and last error, and a Remove button.
 - Files in Google shared drives can be searched, listed, opened, exported and changed. An incomplete search says so.
 - Search results mark a conversation that holds an unsent draft with `has_draft`.
-- Skills for copying document text and sheet values between providers and for one-way calendar copies.
+- 21 more skills, 27 in all, for calendars, people, files, documents, tasks and setup checks, including skills for copying document text and sheet values between providers and for one-way calendar copies.
+- Guides for [AI clients](docs/clients.md), [commands and settings](docs/cli.md) and [troubleshooting](docs/troubleshooting.md), a [handbook](docs/handbook.md) for the nine areas and a [tool reference](docs/tools.md) made from the code.
+- Steps for receiving new mail [events](docs/events.md#claude-code) in Claude Code.
 - A connect, disconnect and permission matrix, `npm run test:matrix`, that gates every build, and a rehearsal of the upgrade from 0.2.2 and back, `npm run test:upgrade`.
 
 ### Changed
 
 - Postie has a new logo, a mailbox in the shape of a P with its flag up, in the app, the site and the README.
+- A new README, updated setup guide and new screenshots.
 - Outlook restores drafts to Drafts and received mail to Inbox. If Outlook omits draft status, the thread stays in Deleted Items.
 - Standalone installations now honour all documented environment settings, including Microsoft credentials and the request budget.
 - Calendar changes start off for new accounts. Saved choices are kept.
 - File reads, workbook reads and exports need their own area grant when the provider permission is shared. Check the account switches after linking. A single Microsoft grant can fully cover several areas.
-
 - `tools/list` no longer hides tools that are switched off. The list stays stable and the call is refused instead.
 - Every tool refuses an argument it does not list, and names it. It used to ignore the argument and report success.
-- Replies: `reply_draft` picks the recipients the same way on Gmail, Outlook and Zoho. If the latest message is your own, the reply goes to the people you wrote to. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. Messages in Spam or Trash are passed over and the result says so. A message that names nobody to reply to is refused.
+- Replies: `reply_draft` picks the recipients the same way on Gmail, Outlook and Zoho. If the latest message is your own, the reply goes to the people you wrote to. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. Your account's own address is left out unless the thread is a note to yourself. With `reply_all`, another address of yours can be in Cc. Messages in Spam or Trash are passed over and the result says so. A Reply-To that names only you is ignored. A message that names nobody to reply to is refused, and so is a thread where your messages went only to Bcc addresses.
 - Drafts: `update_draft` refuses a Gmail draft with attached or inline files instead of removing them. On Zoho, `update_draft` and `send_draft` refuse a draft with an image inside the text. On Gmail and Zoho, a draft with a recipient that cannot be read is refused instead of losing that person, unless you give a new list in its place.
 - Labels: `modify_labels` and `create_filter` can no longer set Spam, Trash, Sent or Draft.
+- Filters: on a Microsoft account, `create_filter` refuses `INBOX`, `UNREAD` and `STARRED` as the label, instead of saving an inbox rule that did nothing.
 - Search: Outlook and Zoho refuse Gmail operators they cannot apply, such as `larger:` and `filename:`, instead of returning nothing. `newer:` and `older:` now work there. A label that does not exist is refused by name.
 - Search: a query over 2,000 characters is refused on every provider.
 - Search: Outlook also takes its own `body:`, `attachment:`, `participants:`, `recipients:`, `importance:` and `kind:`.
@@ -62,11 +65,11 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - `events/poll`, webhooks and `check_new_mail` work through any number of mailboxes in turn. They used to stop at 12 or more (#44).
 - A revoked or expired sign-in asks for a new sign-in, and a missing permission asks for that permission only, while the other areas keep working (#74).
 - `reply_draft` on Gmail works in very long threads and in threads with a malformed message id.
-- Replies: a follow-up to mail sent from a send-as alias goes to the recipient, not back to you. Reply all leaves out your plus addresses, lists each person once and works on mail to a group or to undisclosed recipients. An Outlook reply draft whose recipients cannot be set is deleted.
+- Replies: a follow-up to mail sent from a send-as alias goes to the recipient, not back to you. Reply all leaves out your plus addresses, lists each person once and works on mail to a group or to undisclosed recipients. An Outlook reply draft whose recipients cannot be set is deleted, or the error says it is still in Drafts.
 - Replies: everyone in an address list with semicolons, loose quotes or loose brackets is kept, and anyone who has to be left out is named in the note. An old address in a comment behind a name is not taken for a person. On Zoho Mail the reply goes to the Reply-To address when the sender set one.
 - Sending: a second `send_draft` call while the first is running no longer sends the mail twice, and a Zoho draft that was sent but could not be deleted cannot be sent again. When the answer to a send is lost, the result says the mail may have been sent and to check Sent.
 - Forwarding: Outlook and Zoho list the attachments carried onto the draft, and Gmail says when the quoted text is incomplete.
-- Gmail: a message with a plain footer, or with text split around a file, is read in full. The text of an attached email is no longer shown as the sender's own. A message too large to return says so instead of reading as empty.
+- Gmail: a message with a plain footer, or with text split around a file, is read in full. The text of an attached email is no longer shown as the sender's own. A line in square brackets says when an attached email is not shown or a part was too large to return, so such a message no longer reads as empty.
 - HTML mail reads correctly on Gmail and Zoho, with table cells kept apart and symbols such as pound and euro signs decoded. Very large HTML messages and address lists built to be slow no longer stall.
 - Zoho Mail: quoted text is kept when reading, forwarding and sending, and plain text with an address in angle brackets is no longer treated as HTML.
 - Search: an unsent draft is no longer shown as the latest message, and a Gmail thread deleted during a search no longer fails the whole search.
@@ -88,10 +91,12 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - Accounts: a revoked sign-in is noticed everywhere, and an account that recovers works again on the next call. Google and Microsoft sign-in errors name the cause.
 - Accounts: after `TOKEN_KEY` changes, accounts show "Cannot be read" and say what to do. Restoring the old key brings them back. A key of the wrong length shows a page that explains it.
 - Accounts: removing, linking or choosing a default account is no longer undone by a late answer from the provider.
+- Webhooks: a subscription no longer ends at once on a server that was set up in the browser.
+- Webhooks: on a server that was set up in the browser, subscriptions are now kept while `SETUP_CODE` is wrong, and carry on once it is put right.
 - Webhooks: one that waits for a switch, a sign-in or the Mail area says so and carries on by itself, and mail already queued is held and delivered later instead of being dropped. A calendar webhook ends with a notice when its account is removed or replaced.
 - Webhooks: a mailbox with no new mail for a week is no longer reported as having skipped mail, and a message moved back to the inbox is not normally reported as new again. Renaming an account no longer drops an event that is waiting for a retry.
 - Webhooks: messages stay small on busy Outlook accounts, so receivers with a 100 KB limit accept them. An app can subscribe again after `TOKEN_KEY` changes.
-- Updates keep the variables set in the Cloudflare dashboard, such as `PUBLIC_URL`.
+- Installer: updates keep the variables set in the Cloudflare dashboard, such as `PUBLIC_URL`.
 - Self-hosting: a server behind an HTTPS proxy accepts the sign-ins it issues, and the Docker image builds on arm64.
 - Installer: on Windows, a list of areas is passed on correctly when wrangler runs through npx.
 
@@ -102,12 +107,14 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 - Attendee text that could be read as two different addresses is refused, so a crafted entry cannot invite someone while Invites is off.
 - Private host names written with a trailing dot are refused as webhook addresses.
 - Tighter checks on account identity and event subscriptions.
-- Tighter checks on the headers of outgoing Gmail drafts. Control and line separator characters are refused, header values have a length limit, addresses are parsed in linear time and long lines are folded. A display name that only looks like an encoded word is quoted, so it cannot hide a second recipient.
+- Tighter checks on the headers of outgoing Gmail drafts. Control and line separator characters are refused, header values have a length limit, addresses are parsed in linear time and long lines are folded. An address with two dots in a row, or a dot just before the @, is refused. A display name that only looks like an encoded word is quoted, so it cannot hide a second recipient.
 
 ### Upgrading from 0.2
 
+- Linked accounts, switches and connectors on `/mcp` carry on. Update the same way you installed, with the same `--name` if you gave one. See [updating](docs/cli.md#updating).
 - With the installer, include every area you want to keep. Areas you leave out are switched off. The wizard offers Mail only unless you say otherwise.
-- A server with no `POSTIE_AREAS` setting, such as one deployed from the GitHub copy, offers all areas. Each area still needs its provider permission and account switches.
+- A server with no `POSTIE_AREAS` setting, such as one deployed from the GitHub copy, offers all areas. Each area still needs its provider permission and account switches, so an account linked on 0.2 keeps working for mail and gets nothing more until you choose Allow.
+- `/mcp` now lists every tool of the installed areas, switched on or not. To keep the list short, connect to an area address such as `/mcp/mail` instead.
 - If you set the server up with the deploy button, update it by syncing your copy of the project on GitHub. `npx postie-mcp` stops on that server without changing it.
 - If you tried the preview on a separate Worker, pass `--name` with that Worker's name to keep updating it.
 - A saved prompt or script that passes an argument a tool does not list now gets an error that names the argument. Remove it.
@@ -123,23 +130,31 @@ The automated checks use synthetic providers. Live provider acceptance is separa
 
 ### Fixed
 
-- When a Google and a Microsoft account share an email address, the address alone now asks for an alias. `list_accounts` returns only accounts that allow lookup. See the [maintenance notes](docs/maintenance-0.2.2.md).
-- Outlook search reports when more results are available, colliding message IDs no longer repeat in a multi-account mail poll, and discovery and Gmail search responses are smaller.
+- When a Google and a Microsoft account share an email address, the address alone now asks for the short name. The default account still works.
+- `list_accounts` returns only the accounts that allow lookup.
+- Outlook search reports when more results are available, including in Junk and Deleted Items.
+- Checking for new mail keeps mailboxes separate when their message ids overlap.
 
 ### Changed
 
-- Stable npm releases need manual approval by the owner.
+- Tool discovery is about 80% smaller for clients that accept gzip.
+- Gmail search asks Google for fewer fields.
 
 ## [0.2.1] - 2026-12-12
 
 ### Changed
 
 - Licence changed to AGPL-3.0-only. Releases up to and including 0.1.1 stay under MIT.
-- npm releases are published from GitHub releases with trusted publishing.
+- npm releases are published from GitHub with provenance.
 
 ## [0.2.0] - 2026-12-12
 
 ### Added
 
-- `check_new_mail` for clients that cannot receive events, MCP Events for new and sent mail, and mail skills.
-- `connect` lists every supported client on the machine with its command or steps.
+- `check_new_mail` for clients that don't receive events, and MCP events for new and sent mail.
+- Six mail skills.
+- `connect` lists every supported AI client on the machine with its command or steps.
+
+[0.3.0]: https://github.com/darkiceinteractive/postie-mcp/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/darkiceinteractive/postie-mcp/releases/tag/v0.2.2
+[0.2.1]: https://github.com/darkiceinteractive/postie-mcp/releases/tag/v0.2.1

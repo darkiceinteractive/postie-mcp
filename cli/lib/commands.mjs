@@ -70,7 +70,7 @@ export function cmdMicrosoftSteps(ctx, args) {
   const all = [...steps.map((s) => ({ ...s, who: "human" })),
     { n: steps.length + 1, who: "human", title: "Paste the client ID and secret value on the accounts page",
       console: `${url}/`,
-      detail: "Sign in as the owner, then fill in Add a Microsoft account. To keep them as server secrets instead, set MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET " +
+      detail: "Sign in as the owner, then choose Add an account, then Microsoft, and fill in the form. To keep them as server secrets instead, set MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET " +
         "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
   return [{ ok: true, url, redirect_uri: redirect, scopes: [...MICROSOFT_SCOPES], optional_scopes: [...MICROSOFT_OPTIONAL_SCOPES, ...MICROSOFT_CONTACTS_SCOPES, ...MICROSOFT_TASKS_SCOPES], calendar_scopes: [...MICROSOFT_CALENDAR_SCOPES], files_scopes: [...MICROSOFT_FILES_SCOPES], steps: all,
     human_only_steps: all.map((s) => s.n),
@@ -84,7 +84,7 @@ export function cmdZohoSteps(ctx, args) {
   const all = [...steps.map((s) => ({ ...s, who: "human" })),
     { n: steps.length + 1, who: "human", title: "Paste the client ID and secret on the accounts page",
       console: `${url}/`,
-      detail: "Sign in as the owner, then fill in Add a Zoho account. To keep them as server secrets instead, set ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET " +
+      detail: "Sign in as the owner, then choose Add an account, then Zoho, and fill in the form. To keep them as server secrets instead, set ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET " +
         "with `wrangler secret put`. Never paste them into chat or a file in a repository." }];
   return [{ ok: true, url, redirect_uri: redirect, scopes: [...ZOHO_SCOPES], optional_scopes: [...ZOHO_OPTIONAL_SCOPES], steps: all,
     human_only_steps: all.map((s) => s.n),

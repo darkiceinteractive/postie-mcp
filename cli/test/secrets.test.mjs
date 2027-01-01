@@ -171,7 +171,7 @@ test("--rotate-token-key replaces the key of a browser setup and says accounts m
     const r = await call(["secrets", "--rotate-token-key"], { runner, env });
     assert.equal(r.code, 0);
     assert.equal(r.json.secrets.TOKEN_KEY, "rotated");
-    assert.match(r.json.next_action, /linked again/);
+    assert.match(r.json.next_action, /every linked account must be linked again/);
     assert.ok(names(runner).includes("TOKEN_KEY"));
   }
 });

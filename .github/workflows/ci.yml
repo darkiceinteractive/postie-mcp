@@ -53,6 +53,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - run: npm audit --omit=dev --audit-level=high
       - run: npm ci
       - run: npx wrangler types
       - run: npx tsc --noEmit

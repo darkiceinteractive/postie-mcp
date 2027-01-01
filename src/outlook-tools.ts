@@ -842,6 +842,9 @@ export async function createFilter(ctx: ToolCtx, a: { from?: string; to?: string
   // Gmail's free text query is only approximated: it becomes a body or subject contains condition.
   if (a.query) conditions.bodyOrSubjectContains = [plain("query", a.query)];
   if (!Object.keys(conditions).length) throw new ToolError("Give at least one of from, to, subject, query.");
+  // A rule cannot set these, and without a category to assign it would be saved doing nothing.
+  if (a.add_label && SYSTEM.includes(a.add_label.toUpperCase()))
+    throw new ToolError(`${a.add_label} cannot be set by an inbox rule on a Microsoft account. Use a category name, or archive or mark_read.`);
   const actions: Record<string, unknown> = {};
   if (a.add_label) actions.assignCategories = await knownCategories(g, [a.add_label]);
   if (a.archive) {

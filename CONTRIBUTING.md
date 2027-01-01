@@ -12,7 +12,7 @@ npm install
 npm run check
 ```
 
-That runs the type check, the server tests and the installer tests. Everything runs against a fake Google in `test/fake-google.ts` and a fake Microsoft Graph in `test/fake-microsoft.ts` and a fake Zoho in `test/fake-zoho.ts`, so you don't need a Google project, a Microsoft app, a Zoho client or a mailbox.
+That runs the type check, the server tests, the install-link tests, the installer tests and, if Chrome is installed, the account page tests. Everything runs against a fake Google in `test/fake-google.ts`, a fake Microsoft Graph in `test/fake-microsoft.ts` and a fake Zoho in `test/fake-zoho.ts`, so you don't need a Google project, a Microsoft app, a Zoho client or a mailbox.
 
 To see the account page without deploying:
 
@@ -30,7 +30,7 @@ node test/ui/stub-server.mjs
 - `install-link/`: a small separate Worker that serves `AI-AUTO-SETUP.md` to coding agents and counts fetches by source.
 - `plugins/postie-skills/`: the skills for Claude, packed into `skills-zips/` with `npm run build:skills`.
 - `site/`: the product page and guide.
-- `docs/`: the setup guide, events and architecture.
+- `docs/`: the guides. A change to a command or a setting also changes its page there. `docs/tools.md` and `public/help.html` are made from the code and `docs/handbook.md`, so run `npm run build:help` instead of editing them.
 - `test/`: server tests. `test/ui/`: account page tests in headless Chrome. `cli/test/`: installer tests.
 
 ## Rules
@@ -52,7 +52,6 @@ Postie is licensed under the AGPL-3.0 and is owned by Dark Ice Interactive Pty L
 
 Sign off each commit with `git commit -s` to confirm this. Pull requests without a sign-off can't be merged.
 
-## Ideas that would help
+## Where to start
 
-- Other mail providers.
-- Testing the Docker path and writing it up.
+Issues marked [help wanted](https://github.com/darkiceinteractive/postie-mcp/labels/help%20wanted) are ready for someone to pick up. Support for other mail providers, and testing the Docker path and writing it up, are also welcome.

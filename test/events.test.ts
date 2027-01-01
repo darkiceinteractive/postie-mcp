@@ -1,6 +1,7 @@
 import { abortAllDurableObjects, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
 import { HttpResponse, http } from "msw";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { OWNER, fake, gmailMessage, installFake, useHandlers } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "./fake-microsoft";
 import { seed, stub } from "./helpers";
@@ -196,6 +197,94 @@ describe("events/subscribe (webhook)", () => {
     const body = JSON.parse(hook.received[0].body);
     const cursor = JSON.parse(atob(body.cursor.replace(/-/g, "+").replace(/_/g, "/")));
     expect(cursor.a[a.sub]).toBeUndefined();
+  });
+
+  it("keeps a subscription on a server set up in the browser, where no secret holds the owner list", async () => {
+    const vars = env as unknown as Record<string, string | undefined>;
+    const names = ["OWNER_EMAILS", "TOKEN_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SETUP_CODE"];
+    const saved = Object.fromEntries(names.map((k) => [k, vars[k]]));
+    for (const k of names) delete vars[k];
+    vars.SETUP_CODE = "fake-setup-code-0001";
+    try {
+      expect(await stub().saveSetup({ code: vars.SETUP_CODE, ownerEmail: OWNER, clientId: "123456789-fakeclientid.apps.googleusercontent.com", clientSecret: "fake-client-secret-0001" }, false)).toEqual({ ok: true });
+      await seed("a@example.test");
+      expect(await stub().subscribeEvents(OWNER, params())).toHaveProperty("result");
+      addGmail("a@example.test", "m1", "New lead");
+      await runDurableObjectAlarm(stub());
+      expect(hook.received.slice(1).map((r) => JSON.parse(r.body).type ?? JSON.parse(r.body).eventId)).toEqual(["a@example.test/m1"]);
+      expect(await stub().listEventSubscriptions()).toHaveLength(1);
+    } finally {
+      for (const k of names) {
+        if (saved[k] === undefined) delete vars[k];
+        else vars[k] = saved[k];
+      }
+    }
+  });
+
+  it.each([["mistyped", "fake-setup-code-0002"], ["removed", undefined]])("keeps a browser-setup subscription while the setup code is %s, and delivers once it is back", async (_, wrong) => {
+    const vars = env as unknown as Record<string, string | undefined>;
+    const names = ["OWNER_EMAILS", "TOKEN_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SETUP_CODE"];
+    const saved = Object.fromEntries(names.map((k) => [k, vars[k]]));
+    for (const k of names) delete vars[k];
+    const code = "fake-setup-code-0001";
+    vars.SETUP_CODE = code;
+    try {
+      expect(await stub().saveSetup({ code, ownerEmail: OWNER, clientId: "123456789-fakeclientid.apps.googleusercontent.com", clientSecret: "fake-client-secret-0001" }, false)).toEqual({ ok: true });
+      await seed("a@example.test");
+      expect(await stub().subscribeEvents(OWNER, params())).toHaveProperty("result");
+      addGmail("a@example.test", "m1", "New lead");
+      vars.SETUP_CODE = wrong;
+      // A restart drops the decrypted setup held in memory, as changing a secret does.
+      await abortAllDurableObjects();
+      await runDurableObjectAlarm(stub());
+      expect(hook.received).toHaveLength(1);
+      expect(await stub().listEventSubscriptions()).toHaveLength(1);
+      vars.SETUP_CODE = code;
+      await abortAllDurableObjects();
+      expect(await runDurableObjectAlarm(stub())).toBe(true);
+      expect(hook.received.slice(1).map((r) => JSON.parse(r.body).eventId)).toEqual(["a@example.test/m1"]);
+    } finally {
+      for (const k of names) {
+        if (saved[k] === undefined) delete vars[k];
+        else vars[k] = saved[k];
+      }
+    }
+  });
+
+  it("does not end a subscription whose receiver failed just before the setup was shut for over a day", async () => {
+    const vars = env as unknown as Record<string, string | undefined>;
+    const names = ["OWNER_EMAILS", "TOKEN_KEY", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SETUP_CODE"];
+    const saved = Object.fromEntries(names.map((k) => [k, vars[k]]));
+    for (const k of names) delete vars[k];
+    const code = "fake-setup-code-0001";
+    vars.SETUP_CODE = code;
+    const now = Date.now();
+    vi.useFakeTimers({ now, toFake: ["Date"] });
+    try {
+      await stub().saveSetup({ code, ownerEmail: OWNER, clientId: "123456789-fakeclientid.apps.googleusercontent.com", clientSecret: "fake-client-secret-0001" }, false);
+      await seed("a@example.test");
+      expect(await stub().subscribeEvents(OWNER, params({ ttlMs: null }))).toHaveProperty("result");
+      addGmail("a@example.test", "m1", "New lead");
+      hook.status = 500;
+      await stub().runEvents();
+      hook.status = 200;
+      vars.SETUP_CODE = "fake-setup-code-0002";
+      for (const hours of [0.02, 10, 25.9]) {
+        vi.setSystemTime(now + hours * 3_600_000);
+        await stub().runEvents();
+      }
+      vars.SETUP_CODE = code;
+      vi.setSystemTime(now + 26 * 3_600_000);
+      await stub().runEvents();
+      expect(hook.received.slice(1).map((r) => JSON.parse(r.body).eventId)).toEqual(["a@example.test/m1", "a@example.test/m1"]);
+      expect(await stub().listEventSubscriptions()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      for (const k of names) {
+        if (saved[k] === undefined) delete vars[k];
+        else vars[k] = saved[k];
+      }
+    }
   });
 
   it("verifies the endpoint, then delivers signed events from the alarm", async () => {

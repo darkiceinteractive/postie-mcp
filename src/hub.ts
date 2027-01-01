@@ -2120,6 +2120,11 @@ export class Hub extends DurableObject<Env> {
     const setup = this.setupRow()?.iv;
     const setupCurrent = () => this.setupRow()?.iv === setup;
     const env = await this.live();
+    // With a stored setup that cannot be read the owner list is empty, which would end every subscription.
+    if (setup && !env.OWNER_EMAILS) {
+      for (const s of this.subRows()) this.stopFailing(s);
+      return;
+    }
     const owners = ownerEmails(env);
     const budget: Budget = { left: subrequestBudget(env) - 2 };
     const { TOKEN_KEY } = env;

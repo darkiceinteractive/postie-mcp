@@ -15,7 +15,7 @@
       "url": "https://{server_address}/mcp",
       "variables": {
         "server_address": {
-          "description": "Host name of your own Postie deployment, without https:// or a path",
+          "description": "Host name of your own Postie server, without https:// or a path, for example postie.your-name.workers.dev",
           "isRequired": true
         }
       }

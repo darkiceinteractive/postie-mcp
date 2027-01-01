@@ -477,6 +477,17 @@ describe("mail tools on a Microsoft account", () => {
       actions: { assignCategories: ["Clients"], moveToFolder: FOLDER_IDS.archive, markAsRead: true },
     });
   });
+
+  it.each(["INBOX", "starred", "UNREAD"])("create_filter refuses add_label %s, which an inbox rule cannot set", async (add_label) => {
+    const acct = await seedMs("pat@contoso.test");
+    await stub().setSwitch(acct.sub, { group: "settings" }, true);
+    for (const extra of [{}, { archive: true }]) {
+      const r = await call("create_filter", { account: "pat", from: "news@example.test", add_label, ...extra });
+      expect(r.ok).toBe(false);
+      expect(r.text).toMatch(/cannot be set by an inbox rule/);
+    }
+    expect(graphCalls().some((c) => c.path === "mailFolders/inbox/messageRules" && c.method === "POST")).toBe(false);
+  });
 });
 
 describe("review follow-ups", () => {

@@ -62,7 +62,7 @@
           <div><dt>Organise</dt><dd>Archive, mark read, star, label, trash.</dd></div>
           <div><dt>Draft</dt><dd>Write, reply and forward as drafts.</dd></div>
           <div><dt>Send</dt><dd>Send a draft. <span class="flag">Off until you switch it on.</span></dd></div>
-          <div><dt>Settings</dt><dd>Filters and send-as. <span class="flag">Off by default.</span> This one needs the Mail settings service, an optional permission at the provider.</dd></div>
+          <div><dt>Settings</dt><dd>Gmail filters, Outlook inbox rules and send-as. <span class="flag">Off by default.</span> This one needs the Mail settings service, an optional permission at the provider.</dd></div>
           <div><dt>Calendar</dt><dd>Read calendars and events. To create, edit or delete events, turn on Calendar changes. It starts off on new accounts. Events with guests, events someone else organises and answers to invitations need Invites, which is off by default.</dd></div>
           <div><dt>Files</dt><dd>Search, list, open and read files in Google Drive, OneDrive or Zoho WorkDrive. Needs the Files service.</dd></div>
           <div><dt>File changes</dt><dd>Create folders, upload, rename, move or trash files where supported.</dd></div>
@@ -73,6 +73,17 @@
           <div><dt>Tasks</dt><dd>List task lists, list and read tasks. Needs the Tasks service, an optional permission at the provider.</dd></div>
           <div><dt>Task changes</dt><dd>Create, update and complete tasks, create and rename task lists.</dd></div>
           <div><dt>Delete tasks</dt><dd>Delete a task or a task list. <span class="flag">Off until you switch it on.</span></dd></div>
+          <div><dt>Docs read</dt><dd>Read and export documents. Needs the optional Docs permission at the provider.</dd></div>
+          <div><dt>Docs edit</dt><dd>Create documents and append text.</dd></div>
+          <div><dt>Docs replace</dt><dd>Replace text in documents. <span class="flag">Off until you switch it on.</span></dd></div>
+          <div><dt>Sheets</dt><dd>Read and export workbooks. Needs the optional Sheets permission at the provider.</dd></div>
+          <div><dt>Sheet changes</dt><dd>Create workbooks and append rows.</dd></div>
+          <div><dt>Replace cells</dt><dd>Replace values in a rectangle. <span class="flag">Off until you switch it on.</span></dd></div>
+          <div><dt>Slides</dt><dd>Read and export presentations. Needs the optional Slides permission at the provider.</dd></div>
+          <div><dt>Slide changes</dt><dd>Create presentations and append slides.</dd></div>
+          <div><dt>Replace slide text</dt><dd>Replace text on a selected slide. <span class="flag">Off until you switch it on.</span></dd></div>
+          <div><dt>Chat</dt><dd>Read chat spaces and messages. Needs the optional Chat permission at the provider.</dd></div>
+          <div><dt>Send chat messages</dt><dd>Post messages and replies. <span class="flag">Off until you switch it on.</span></dd></div>
         </dl>
         <p>Individual tools can be switched on and off too. The switches are enforced on the server.</p>
         <div class="attn">
@@ -90,7 +101,7 @@
   <section class="band" id="requests">
     <div class="wrap">
       <h2>Example requests</h2>
-      <p class="lede">Use a short name to choose an account or ask explicitly to search all accounts. Each result names its source.</p>
+      <p class="lede">Use a short name to choose an account or ask explicitly to search all accounts, up to 10 at once. Each result names its source.</p>
       <table class="stack">
         <caption>Examples, assuming accounts named home and work</caption>
         <thead><tr><th scope="col">You ask</th><th scope="col">Group it uses</th></tr></thead>
@@ -120,8 +131,8 @@
         <p>Clients that support prompts or slash commands show these.</p>
         <dl class="board">
           <div><dt class="mono">accounts</dt><dd>List your linked accounts and the link to manage them.</dd></div>
-          <div><dt class="mono">inbox</dt><dd>Unread mail across every linked account.</dd></div>
-          <div><dt class="mono">find</dt><dd>Search every linked account at once.</dd></div>
+          <div><dt class="mono">inbox</dt><dd>Unread mail across up to 10 linked accounts.</dd></div>
+          <div><dt class="mono">find</dt><dd>Search up to 10 linked accounts at once.</dd></div>
           <div><dt class="mono">add-account</dt><dd>Get the link to add another account.</dd></div>
         </dl>
       </div>
@@ -167,6 +178,12 @@
             </ul>
           </dd>
         </div>
+        <div>
+          <dt>ChatGPT and others</dt>
+          <dd>
+            <p>The <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/docs/clients.md">client guide</a> has the steps for ChatGPT, Gemini CLI, OpenCode, Qwen Code, Kimi Code and more.</p>
+          </dd>
+        </div>
       </dl>
     </div>
   </section>
@@ -175,7 +192,7 @@
     <div class="wrap margin">
       <h2>Updating</h2>
       <div>
-        <p class="lede">The current npm release is 0.3.0. To update a command-line installation, run <code>npx postie-mcp@latest</code> in the same Cloudflare account and confirm the existing Worker name. Include every area you want to keep, as areas you leave out are switched off. Keep your keys and settings.</p>
+        <p class="lede">The current npm release is 0.3.0. To update a command-line installation, run <code>npx postie-mcp@latest</code> in the same Cloudflare account and confirm the existing Worker name, or pass it with <code>--name</code>. Include every area you want to keep, as areas you leave out are switched off. Keep your keys. Your settings and linked accounts stay.</p>
         <p>If you used the deploy button, sync your copy of the project on GitHub and Cloudflare redeploys it. <code>npx postie-mcp</code> stops on that server without changing it, because the server keeps its own token key. The <a href="https://github.com/darkiceinteractive/postie-mcp/blob/main/CHANGELOG.md">changelog</a> lists what changed.</p>
         <div class="next">
           <p>Something not working? <a href="help.html#troubleshooting">Troubleshooting</a></p>

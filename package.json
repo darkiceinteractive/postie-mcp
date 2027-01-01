@@ -1,7 +1,7 @@
 {
   "name": "postie-mcp",
   "version": "0.3.0",
-  "description": "Links your Google, Microsoft and Zoho accounts to your AI through one self-hosted MCP connector: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. What each provider supports differs.",
+  "description": "Links your Google, Microsoft and Zoho accounts to your AI through one self-hosted MCP connector: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. What each provider supports differs. By Dark Ice Interactive.",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -17,7 +17,13 @@
     "drive",
     "contacts",
     "onedrive",
-    "zoho"
+    "zoho",
+    "multi-account",
+    "self-hosted",
+    "ai-agents",
+    "claude",
+    "chatgpt",
+    "codex"
   ],
   "homepage": "https://github.com/darkiceinteractive/postie-mcp#readme",
   "bugs": {
@@ -79,6 +85,9 @@
     "typescript": "7.0.2",
     "vitest": "5.1.2",
     "workerd": "1.20261127.1"
+  },
+  "overrides": {
+    "ws": "8.23.4"
   },
   "cloudflare": {
     "bindings": {

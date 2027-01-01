@@ -24,10 +24,10 @@ export function zohoSteps(url) {
     { n: 2, title: "Fill in the client details",
       values: { "Client Name": "Postie", "Homepage URL": url, "Authorized Redirect URIs": redirect },
       detail: "Create the client and copy the Client ID and Client Secret." },
-    { n: 3, title: "Turn on the other data centres and use the same credentials for all",
-      values: { Setting: "In the client's Settings tab, enable your other data centres and tick Use the same OAuth credentials for all data centers" },
+    { n: 3, title: "Turn on the data centres and use the same credentials for all",
+      values: { Setting: "In the client's Settings tab, tick Use the same OAuth credentials for all data centers, and turn on the US data centre (zoho.com) plus every region where you have mailboxes" },
       detail: "Postie sends every sign-in to the US page first, and Zoho then moves it to the mailbox's own data centre (US, EU, IN, AU, JP, CA, SA, AE). " +
-        "Without this a mailbox outside the US fails to link." },
+        "Do this even if all your mailboxes are in one region. Without it a mailbox outside the US fails to link." },
     { n: 4, title: "Know the scopes Postie asks for",
       values: { Scopes: [...ZOHO_SCOPES] },
       detail: "Zoho has no scope list to fill in: Postie asks for them when you add a mailbox, and the sign-in screen shows them." },

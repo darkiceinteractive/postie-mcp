@@ -82,7 +82,7 @@ function escapeList(list: string): string {
     })
     .join(",");
 }
-const bare = (s: string) => (/<([^<>]+)>/.exec(s)?.[1] ?? s).trim();
+const bare = (s: string) => (/<([^<>]+)>\s*$/.exec(s)?.[1] ?? s).trim();
 const nameOf = (s: string) => (/^(.*?)\s*<[^<>]+>$/.exec(s)?.[1] ?? "").replace(/"/g, "").trim();
 
 /** A message as the fake stores it. `from`, `to` and `cc` take "Name <a@b>" or "a@b", comma separated. */
