@@ -2,13 +2,12 @@
 
 All notable changes to Postie are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.2.3] - Unreleased
+## [0.2.3] - 2027-01-01
 
 ### Fixed
 
 - Outlook restores drafts to Drafts and received mail to Inbox. If Outlook omits draft status, the thread stays in Deleted Items.
 - Standalone installations now honour all documented environment settings, including Microsoft credentials and the request budget.
-
 - `update_draft` refuses a Gmail draft with an attached or inline file instead of dropping the file.
 - `reply_draft` passes over messages in Spam, Junk, Trash and Deleted Items, and says so.
 - `reply_draft` picks recipients by the same rules for Gmail and Outlook. After your own last message it answers the people you sent it to, and it never adds the account's address unless the thread is only a note to yourself. Mail that a website form sent from your own address is answered at the visitor's Reply-To address. When that cannot be told from mail you sent, the result names whoever is not on the reply. With `reply_all`, another address of yours can be in Cc.
@@ -66,6 +65,6 @@ All notable changes to Postie are listed here. The format follows [Keep a Change
 - Six mail skills.
 - `connect` lists every supported AI client on the machine with its command or steps.
 
-[0.2.3]: https://github.com/darkiceinteractive/postie-mcp/compare/v0.2.2...main
+[0.2.3]: https://github.com/darkiceinteractive/postie-mcp/releases/tag/v0.2.3
 [0.2.2]: https://github.com/darkiceinteractive/postie-mcp/releases/tag/v0.2.2
 [0.2.1]: https://github.com/darkiceinteractive/postie-mcp/releases/tag/v0.2.1
