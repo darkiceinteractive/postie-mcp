@@ -124,7 +124,7 @@ Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2, re
 - Outlook searches that use Gmail operators such as `larger:` or `filename:` are refused. Leave the operator out.
 - A webhook on one account carries on, unless its name now means another account. In that case it ends and the app must subscribe again. Mail that was waiting for delivery during the upgrade arrives as a `gap` notice.
 - A webhook set up on 0.2 is tied to its app only once the app renews it. Check the list on the accounts page and remove any you do not know.
-- Before you go back to 0.2.2, remove your Zoho accounts. 0.2.2 takes them for Google accounts and would send their tokens to Google. See [how to roll back](docs/release.md#rollback).
+- Before you go back to 0.2.2 or 0.2.3, remove your Zoho accounts. Both take them for Google accounts and would send their tokens to Google. See [how to roll back](docs/release.md#rollback).
 
 ## [0.2.3] - 2027-01-01
 
