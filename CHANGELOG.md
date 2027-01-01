@@ -48,7 +48,7 @@ Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2, re
 - Saving the setup page again is refused if the owner list leaves out the owner who is signed in.
 - An MCP request over 4 MiB is refused with HTTP 413.
 - Long reads can report progress before the final result.
-- Every pull request now passes one required check that covers types, tests with coverage floors, the installer on Linux, macOS and Windows, the interface, the package, a self-hosted start, a performance budget and workflow lint. A release is staged only from a commit whose CI passed. An optional nightly run checks a separate test server.
+- Every pull request now passes one required check that covers types, tests with coverage floors, the installer on Linux, macOS and Windows, the interface, the package, a self-hosted start, a performance budget and workflow lint. A release is published only from a commit whose CI passed. An optional nightly run checks a separate test server.
 
 ### Fixed
 

@@ -16,7 +16,7 @@ const owner = {
   GITHUB_ACTOR_ID: "123", GITHUB_ACTOR: "owner", GITHUB_TRIGGERING_ACTOR: "owner",
 };
 
-test("a numbered GitHub alpha is staged on the alpha channel", () => {
+test("a numbered GitHub alpha is published on the alpha channel", () => {
   const refs = [];
   const git = (...args) => {
     assert.equal(args[0], "rev-parse");
@@ -50,14 +50,14 @@ test("a matching stable release retains the stable channel", () => {
   assert.throws(() => verifiedChannel(pkg("1.12.0"), { ...stable, POSTIE_ALPHA_1_SHA: head }, offMain), /outside main/);
 });
 
-test("a missing or conflicting GitHub prerelease flag stops staging", () => {
+test("a missing or conflicting GitHub prerelease flag stops the release", () => {
   for (const flag of ["true", "", undefined]) assert.throws(() => releaseChannel(pkg("0.3.0"), "v0.3.0", flag));
   for (const flag of ["false", "", undefined]) {
     assert.throws(() => releaseChannel(pkg("0.3.0-alpha.1"), "v0.3.0-alpha.1", flag));
   }
 });
 
-test("a mismatched tag or package never stages", () => {
+test("a mismatched tag or package is never published", () => {
   for (const env of [{ ...alpha, GITHUB_SHA: other }, { ...alpha, GITHUB_REF: "refs/heads/main" }]) {
     assert.throws(() => verifiedChannel(alphaPkg, env, () => head), /must agree/);
   }

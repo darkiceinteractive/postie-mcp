@@ -2,7 +2,7 @@ export function verifyStableRelease(pkg, env, git) {
   if (env.GITHUB_REPOSITORY !== "darkiceinteractive/postie-mcp" ||
       !env.POSTIE_RELEASE_OWNER_ID || env.GITHUB_ACTOR_ID !== env.POSTIE_RELEASE_OWNER_ID ||
       !env.GITHUB_ACTOR || env.GITHUB_TRIGGERING_ACTOR !== env.GITHUB_ACTOR) {
-    throw new Error("Only the configured owner can stage this release");
+    throw new Error("Only the configured owner can publish this release");
   }
   const stable = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
   if (pkg.name !== "postie-mcp" || typeof pkg.version !== "string" || !stable.test(pkg.version) ||

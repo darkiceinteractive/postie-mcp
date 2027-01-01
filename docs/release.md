@@ -2,11 +2,11 @@
 
 ## Local checks
 
-Use a clean checkout with Chrome or Chromium and no real provider configuration. Run `npm ci` once, then `npm run check:release`. The command stops on a failure, including a missing browser or stale help. It never stages a package, publishes to npm, deploys a Worker or connects to a real provider account.
+Use a clean checkout with Chrome or Chromium and no real provider configuration. Run `npm ci` once, then `npm run check:release`. The command stops on a failure, including a missing browser or stale help. It never publishes to npm, deploys a Worker or connects to a real provider account.
 
 Run `npm run build:help` after changing the version, tool catalogue or [handbook](handbook.md). Review both [the tool reference](tools.md) and the packaged `public/help.html`. The release check compares them to their sources. Keep `help.html`, `help.css` and `help.js` together for offline use.
 
-After the release check, run `npm run coverage`. It reports Worker statements, branches, functions and lines across `src/**/*.ts` in `coverage/index.html` and `coverage/coverage-summary.json`. The installer uses a separate Node coverage report printed in the terminal. The install-link Worker has its own report in `install-link/coverage/`. Browser tests in the release check exercise the interface separately. CI and release verification both stop on high or critical runtime advisories or a failed audit. Resolve the advisory or restore the registry connection before staging. Check all severities with `npm audit` and `npm audit --omit=dev`. Record failed or skipped tests, and keep provider acceptance separate.
+After the release check, run `npm run coverage`. It reports Worker statements, branches, functions and lines across `src/**/*.ts` in `coverage/index.html` and `coverage/coverage-summary.json`. The installer uses a separate Node coverage report printed in the terminal. The install-link Worker has its own report in `install-link/coverage/`. Browser tests in the release check exercise the interface separately. CI and release verification both stop on high or critical runtime advisories or a failed audit. Resolve the advisory or restore the registry connection before publishing. Check all severities with `npm audit` and `npm audit --omit=dev`. Record failed or skipped tests, and keep provider acceptance separate.
 
 | Command | What a pass means |
 | --- | --- |
@@ -16,7 +16,7 @@ After the release check, run `npm run coverage`. It reports Worker statements, b
 | `npm run test:transport` | An isolated demo passes health and HTTP checks on loopback ports 18791 and 18792. The interactive preview on 8791 and 8792 can stay open. |
 | `npm run check:release` | Full check, self-hosted build, then the package test with `--transport`. The HTTP tests start the Worker from the fresh npm installation and verify the MCP server version. |
 
-Two more checks run in CI and before staging, outside `check:release`:
+Two more checks run in CI and before publishing, outside `check:release`:
 
 | Command | What a pass means |
 | --- | --- |
@@ -70,22 +70,32 @@ Before proposing a stable release, use an isolated Worker and dedicated accounts
 Set up the following controls before the first release with this workflow.
 
 1. Protect the main branch, review changes to the workflows and restrict creation, movement and deletion of `v*` tags to the owner. Set the repository Actions variable `POSTIE_RELEASE_OWNER_ID` to the owner's numeric GitHub user ID.
-2. Limit the GitHub environment `npm` to `v*` tags. Set the owner as the only required reviewer. Allow the owner to review their own release and disable administrator bypass. See [environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
-3. Keep one npm maintainer with two-factor authentication. Limit the [trusted publisher](https://docs.npmjs.com/trusted-publishers/) to this repository, `release.yml` and environment `npm`. Allow staging alone. Disable direct publication, dist-tag changes and token publishing, and check for other publishers or maintainers.
+2. Limit the GitHub environment `npm` to `v*` tags. Once the tag rule of step 1 is active, give it no required reviewer, because publishing the GitHub release is the approval. To be asked once more before npm, make the owner a required reviewer. The run then waits for that click and nothing else changes. See [environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
+3. Keep one npm maintainer with two-factor authentication. Limit the [trusted publisher](https://docs.npmjs.com/trusted-publishers/) to this repository, `release.yml` and environment `npm`, and allow `npm publish`. Under Publishing access, disallow tokens, which the workflow does not use. Check for other publishers or maintainers.
+
+Whoever can create a `v*` tag can publish to npm, because GitHub runs the workflow that is in the tagged commit. Without the tag rule that includes every installed GitHub App that can write to the repository. Protect the owner's GitHub account and its tokens as well as the npm account.
 
 For each release, update the package and lockfile together. The Worker and installer use the package version. Review any corresponding plugin changes and run the full checks. Stable releases require a reviewed commit on main.
 
-| Intent | Package version | GitHub release | npm after approval |
+| Intent | Package version | GitHub release | npm tag |
 | --- | --- | --- | --- |
 | Stable | `0.3.0` | `v0.3.0` with pre-release disabled | `latest` |
 
-The tag must match the package version and release type. A mismatch or unsupported suffix fails before staging.
+The tag must match the package version and release type. A mismatch or unsupported suffix fails before anything is published. If only the pre-release box was wrong, delete the GitHub release, keep the tag and publish the release again. Release one version at a time, because a third run replaces one that is still waiting.
 
-The workflow has one other path, used once for `0.3.0-alpha.1`: a GitHub prerelease from the tip of `release/0.3.0-alpha.1`, approved by commit in the repository variable `POSTIE_ALPHA_1_SHA` and staged under the npm tag `alpha`. It refuses any other alpha version. A new alpha needs a separate review of that rule. Never point `latest` at an alpha.
+The workflow has one other path, used once for `0.3.0-alpha.1`: a GitHub prerelease from the tip of `release/0.3.0-alpha.1`, approved by commit in the repository variable `POSTIE_ALPHA_1_SHA` and published under the npm tag `alpha`. It refuses any other alpha version. A new alpha needs a separate review of that rule. Never point `latest` at an alpha.
 
-The [workflow](../.github/workflows/release.yml) checks the actor and re-run initiator, then requires a CI run of the tagged commit whose `check` job passed. It then checks the tag, release source and package identity. The validation job also runs the performance budget and the local live runner proof, and staging cannot start unless all of it passed. The validation job has no publishing credentials. Review its result and approve the protected environment. A separate job repacks the same commit with lifecycle scripts disabled and compares its SHA-512 digest with the tested package before staging. No npm token is stored in the repository.
+Publishing the GitHub release starts the [workflow](../.github/workflows/release.yml), which has 3 jobs and asks no one:
 
-Review the staged package, version, source and integrity on npm. Only [approving the stage with two-factor authentication](https://docs.npmjs.com/staged-publishing/) makes this version public on npm. Reject a mismatch. Before retrying a failed job check for an existing stage or published version. After approval, verify the registry version and compare its integrity with the tested digest. Updating an individual Worker remains a separate operation.
+1. **verify** checks the actor and who started the run again, and waits up to 25 minutes for a CI run of the tagged commit whose `check` job passed. It then checks the tag, release source and package identity, and runs the full release check, the performance budget and the local live runner proof. It has no publishing credentials.
+2. **publish** packs the same commit again with lifecycle scripts disabled, stops if its SHA-512 digest is not that of the tested package, and publishes it with provenance. It refuses a stable version that is not newer than npm's `latest`, so a fix to an older line cannot take `latest` back. No npm token is stored in the repository.
+3. **confirm** waits up to 30 minutes until npm gives out that digest under the right tag, because npm scans a new package first. That usually takes about 5 minutes. The job then installs the package in an empty folder and runs it.
+
+A green run means that the version is public and that npm gives out the tested package. If a job fails for a reason outside the code, such as a network fault, choose Re-run all jobs and not only the failed ones. That is safe at any point: a version that npm already has is accepted when it is the same package, and stops the run when it is not. A fault in the code needs a new commit, so follow [Rollback](#rollback) first.
+
+A red run can still have published the version. `npm view postie-mcp@0.3.0 version` prints it when it is public. If npm refuses a version that is not public, or confirm never sees it, a staged copy from before may hold the number: find it with `npm stage list postie-mcp`, reject it with `npm stage reject <stage-id>` and choose Re-run all jobs.
+
+Updating an individual Worker remains a separate operation.
 
 ## Release order
 
@@ -98,17 +108,16 @@ The Deploy button copies the default branch, and the install link serves `AI-AUT
    npx wrangler deploy --domain <your-hostname> --var SOURCE_URL:https://raw.githubusercontent.com/darkiceinteractive/postie-mcp/v0.2.2/AI-AUTO-SETUP.md
    ```
 
-3. Merge the pull request. The Deploy button now builds `0.3.0` from source, with the guides that match it. `npx postie-mcp` is still `0.2.2` until step 6, so finish the next steps in one sitting.
-4. Wait for CI on the merge commit to pass, as the release workflow refuses a commit without a passing `check` job. Then create the tag `v0.3.0` on that commit and publish the GitHub release with pre-release disabled.
-5. Review the validation job, then approve the `npm` environment.
-6. Approve the staged package on npm. Check that `npm view postie-mcp dist-tags` shows `0.3.0` as `latest`, that the integrity matches the tested digest and that `npx postie-mcp@0.3.0 --version` answers.
-7. Point the install link back at main by running `npx wrangler deploy --domain <your-hostname>` in `install-link/`. After 5 minutes, check that `/install.md` shows the new instructions.
+3. Merge the pull request. The Deploy button now builds `0.3.0` from source, with the guides that match it. `npx postie-mcp` is still `0.2.2` until step 5, so finish the next steps in one sitting.
+4. Create the tag `v0.3.0` on the merge commit and publish the GitHub release with pre-release disabled. There is no need to wait for CI, as the workflow does. This is the last approval.
+5. Watch the run until its 3 jobs are green. `npm view postie-mcp dist-tags` then shows `0.3.0` as `latest`.
+6. Point the install link back at main by running `npx wrangler deploy --domain <your-hostname>` in `install-link/`. After 5 minutes, check that `/install.md` shows the new instructions.
 
 ## Rollback
 
-Before npm approval, reject the staged package on npm, delete the GitHub release, and revert the merge on main with a pull request. Leave the install link on the previous tag until main is reverted.
+Before the publish job has started, cancel the workflow run, delete the GitHub release and its `v*` tag, and revert the merge on main with a pull request. While the tag exists, a new release with the same name builds the old commit again. Leave the install link on the previous tag until main is reverted.
 
-After npm approval a version number cannot be used again.
+Once the publish job has started, wait until the run ends and look on npm. A public version number cannot be used again.
 
 1. Point the install link at the previous tag, as in step 2 above.
 2. Move `latest` back and mark the bad version. Both need the owner's two-factor code.

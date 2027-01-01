@@ -1,12 +1,12 @@
 # CI
 
-Three workflows. [CI](../.github/workflows/ci.yml) runs on every pull request and on pushes to main. [Stage npm release](../.github/workflows/release.yml) runs when the owner publishes a GitHub release, see [release](release.md). [Nightly live checks](../.github/workflows/live.yml) runs on a schedule.
+Three workflows. [CI](../.github/workflows/ci.yml) runs on every pull request and on pushes to main. [Publish npm release](../.github/workflows/release.yml) runs when the owner publishes a GitHub release, see [release](release.md). [Nightly live checks](../.github/workflows/live.yml) runs on a schedule.
 
 ## The gate
 
 The branch ruleset requires one status, `check`. That job needs every other job in CI and fails unless each one succeeded, so a failed, cancelled or skipped job blocks the merge. Add every new job to its `needs` list.
 
-A newer push to a pull request cancels the run that is still going. A run on main is never cancelled, because [the release workflow](release.md#owner-release) requires a passing `check` job for the exact commit it stages.
+A newer push to a pull request cancels the run that is still going. A run on main is never cancelled, because [the release workflow](release.md#owner-release) requires a passing `check` job for the exact commit it publishes.
 
 ## What each job proves
 
@@ -17,7 +17,7 @@ Run `npm ci` once before the local commands.
 | commit sign-offs | Every commit in the pull request has a `Signed-off-by` line. On a push to main it does nothing. | `git log main..HEAD` |
 | types and help pages | The source and tests type check, and the tool reference and help page match their sources. | `npx wrangler types && npx tsc --noEmit && npm run check:help` |
 | worker tests and coverage | All Worker tests and connector journeys pass against fake providers, and coverage is at or above the thresholds in `vitest.config.ts`. The report is the `worker-coverage` artifact. | `npx vitest run --coverage` |
-| installer tests | The command line installer passes its tests on Linux, macOS and Windows with Node 22 and 24. | `npm run test:cli` |
+| installer tests | The command line installer passes its tests on Linux, macOS and Windows with Node 22 and 24. On Linux and macOS the release script also publishes to a registry inside the test. | `npm run test:cli` |
 | interface tests | The account pages work in headless Chrome, including the accessibility checks and the local preview. The job fails if no browser is found. | `npm run test:ui` |
 | install link tests | The install link Worker type checks and passes its tests. | `npm run test:link` |
 | package and transport check | The npm package holds the expected files, installs cleanly, and the installed Worker answers over HTTP on loopback. | `POSTIE_FETCH_DEPENDENCIES=1 npm run test:package -- --transport` |
