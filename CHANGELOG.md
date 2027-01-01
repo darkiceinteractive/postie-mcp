@@ -6,7 +6,7 @@ All notable changes to Postie are listed here. The format follows [Keep a Change
 
 ### Fixed
 
-- Outlook restores drafts to Drafts and received mail to Inbox. If Outlook omits draft status, the thread stays in Deleted Items.
+- Outlook restores drafts to Drafts and all other mail to the Inbox. If Outlook omits draft status, the thread stays in Deleted Items.
 - Standalone installations now honour all documented environment settings, including Microsoft credentials and the request budget.
 - `update_draft` refuses a Gmail draft with an attached or inline file instead of dropping the file.
 - `reply_draft` passes over messages in Spam, Junk, Trash and Deleted Items, and says so.
