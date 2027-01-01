@@ -99,16 +99,16 @@ Updating an individual Worker remains a separate operation.
 
 ## Release order
 
-The Deploy button copies the default branch, and the install link serves `AI-AUTO-SETUP.md` from main. Both change at the merge. npm changes later, because a stable release must be a commit that is already on main. Hold the install link on the previous release until npm has the new one, so that nobody following it gets instructions for commands their package does not have. The examples go from `0.2.2` to `0.3.0`.
+The Deploy button copies the default branch, and the install link serves `AI-AUTO-SETUP.md` from main. Both change at the merge. npm changes later, because a stable release must be a commit that is already on main. Hold the install link on the previous release until npm has the new one, so that nobody following it gets instructions for commands their package does not have. The examples go from `0.2.3` to `0.3.0`.
 
 1. On the release branch, set the release date in `CHANGELOG.md`, run `npm run check:release` and `npm run perf`, and finish live acceptance. The `check` status on the pull request must be green.
 2. Before merging, deploy the install link from a checkout of main, pointed at the previous tag. Run this in `install-link/`:
 
    ```sh
-   npx wrangler deploy --domain <your-hostname> --var SOURCE_URL:https://raw.githubusercontent.com/darkiceinteractive/postie-mcp/v0.2.2/AI-AUTO-SETUP.md
+   npx wrangler deploy --domain <your-hostname> --var SOURCE_URL:https://raw.githubusercontent.com/darkiceinteractive/postie-mcp/v0.2.3/AI-AUTO-SETUP.md
    ```
 
-3. Merge the pull request. The Deploy button now builds `0.3.0` from source, with the guides that match it. `npx postie-mcp` is still `0.2.2` until step 5, so finish the next steps in one sitting.
+3. Merge the pull request. The Deploy button now builds `0.3.0` from source, with the guides that match it. `npx postie-mcp` is still `0.2.3` until step 5, so finish the next steps in one sitting.
 4. Create the tag `v0.3.0` on the merge commit and publish the GitHub release with pre-release disabled. There is no need to wait for CI, as the workflow does. This is the last approval.
 5. Watch the run until its 3 jobs are green. `npm view postie-mcp dist-tags` then shows `0.3.0` as `latest`.
 6. Point the install link back at main by running `npx wrangler deploy --domain <your-hostname>` in `install-link/`. After 5 minutes, check that `/install.md` shows the new instructions.
@@ -123,16 +123,15 @@ Once the publish job has started, wait until the run ends and look on npm. A pub
 2. Move `latest` back and mark the bad version. Both need the owner's two-factor code.
 
    ```sh
-   npm dist-tag add postie-mcp@0.2.2 latest
-   npm deprecate postie-mcp@0.3.0 "Use 0.2.2 until the next release."
+   npm dist-tag add postie-mcp@0.2.3 latest
+   npm deprecate postie-mcp@0.3.0 "Use 0.2.3 until the next release."
    ```
 
 3. Revert the merge on main with a pull request, so that the Deploy button copies the previous code.
 4. Fix forward under a new version number, such as `0.3.1`.
 
-A server that was already upgraded stays as it is until its owner deploys again, for example with `npx postie-mcp@0.2.2 deploy` and the same areas. [`npm run test:upgrade`](live-tests.md#upgrade-and-rollback-rehearsal) goes back to `0.2.2` on data written by `0.3.0`, with fake providers. Rehearse it on the test installation before advising it, and tell owners this first:
+A server that was already upgraded stays as it is until its owner deploys again, for example with `npx postie-mcp@0.2.3 deploy --yes`, and the same `--name` if it has one. `0.2.3` has no `--areas`. [`npm run test:upgrade -- v0.2.3`](live-tests.md#upgrade-and-rollback-rehearsal) goes back to `0.2.3` on data written by `0.3.0`, with fake providers. It exits 1 with 0 failures, because it still expects a fault of `0.2.2` that `0.2.3` does not have. The 7 known faults it lists are covered by the points below. Rehearse it on the test installation before advising it, and tell owners this first:
 
-- `0.2.2` takes a Zoho account for a Google one, so Check or Remove there sends its token to Google. Remove Zoho accounts before going back.
-- `0.2.2` has no area addresses. Only connectors on `/mcp` keep working.
-- Calendar webhooks get nothing more, and no notice says so. On a server set up in the browser, mail webhooks end.
-- `0.2.2` does not keep variables set in the Cloudflare dashboard when it is deployed. Note them down first.
+- `0.2.3` takes a Zoho account for a Google one, so Check or Remove there sends its token to Google. Remove Zoho accounts before going back.
+- `0.2.3` has no area addresses. Only connectors on `/mcp` keep working.
+- Calendar webhooks get nothing more, and no notice says so.
