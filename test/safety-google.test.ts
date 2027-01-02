@@ -135,7 +135,7 @@ describe("forward_draft", () => {
   it("does not promise that no provider carries attachments", () => {
     const { description } = TOOL_BY_NAME.get("forward_draft")!;
     expect(description).toContain("Gmail drafts leave the original's attachments off");
-    expect(description).toContain("Outlook drafts carry them");
+    expect(description).toContain("Outlook and Zoho Mail drafts carry them");
   });
 });
 
@@ -170,7 +170,7 @@ describe("the text of a received message", () => {
     ["a text part with an empty list of parts", { ...plain("Hello in text"), parts: [] }, "Hello in text"],
     ["a multipart that has a filename", multi("mixed", { ...multi("alternative", plain("Hello in text"), html("<p>Hello in HTML</p>")), filename: "message" }, plain("footer")), "Hello in text\n\nfooter"],
     ["an alternative with no text before an HTML one", multi("alternative", multi("related", image), multi("mixed", html("<p>Hello in HTML</p>"), file("q.pdf"))), "Hello in HTML"],
-    ["HTML with a style and a script", html("<STYLE>p{}</style ><b>x</b></Style>A<script>if (a<b) '<style>'</script>B<br >C <a href=x>D</a><style>p{}</style>"), "AB\nC D"],
+    ["HTML with a style and a script", html("<STYLE>p{}</style ><b>x</b></Style>A<script>if (a<b) '<style>'</script>B<br >C <a href=x>D</a><style>p{}</style>"), "xAB\nC D"],
   ])("reads %s", async (_what, payload, expected) => {
     expect(await body(payload)).toBe(expected);
   });

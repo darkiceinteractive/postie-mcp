@@ -28,17 +28,24 @@ export function findChrome() {
 }
 
 // Chrome picks its own debugging port (0) and reports it in DevToolsActivePort, so parallel runs cannot collide.
-export async function launchChrome(chromePath) {
+export async function launchChrome(chromePath, waitMs = 30_000) {
   const profile = await mkdtemp(join(tmpdir(), "ui-chrome-"));
   const proc = spawn(
     chromePath,
     ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
-    { stdio: "ignore" },
+    { stdio: ["ignore", "ignore", "pipe"] },
   );
   let exited = false;
-  proc.once("exit", () => (exited = true));
+  let ending = `no debugging port after ${waitMs / 1000} s`;
+  proc.once("exit", (code, signal) => {
+    exited = true;
+    ending = `it exited with ${signal ?? code}`;
+  });
+  let output = "";
+  proc.stderr.setEncoding("utf8").on("data", (text) => (output = (output + text).slice(-4000)));
+  const outputEnd = new Promise((r) => proc.stderr.once("close", r));
   let port;
-  for (let i = 0; i < 120 && !port; i++) {
+  for (let i = 0; i < waitMs / 250 && !port; i++) {
     if (exited) break;
     try {
       port = Number((await readFile(join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]);
@@ -52,11 +59,14 @@ export async function launchChrome(chromePath) {
       proc.kill();
       await Promise.race([done, sleep(3000)]);
     }
+    proc.stderr.destroy();
     await rm(profile, { recursive: true, force: true }).catch(() => {});
   };
   if (!port) {
+    const reason = ending;
+    if (exited) await Promise.race([outputEnd, sleep(1000)]);
     await close();
-    throw new Error("Chrome did not start");
+    throw new Error(`Chrome did not start: ${reason}\n${output.trim() || "It printed nothing."}`);
   }
   return { port, close };
 }

@@ -1,11 +1,12 @@
 // Builds the raw RFC 5322 message that Gmail drafts are created from. Outlook drafts do not use this file.
 // Only the headers in ALLOWED_HEADERS are written: no X- headers and no generator names.
-// Every header value is checked for control characters, so CR or LF can never start a new header.
+// Every header value is checked for length and control characters, so CR or LF can never start a new header.
+// Header lines are ASCII, folded at spaces to 78 characters where possible and never longer than 998.
 // Bodies are base64, so body text cannot add a header either.
 
 import { toB64, toB64Url } from "./crypto";
 
-/** Thrown for an invalid or over-long address, or a header value with a control character. The message is safe to show the client. */
+/** Thrown for an invalid address, or a header value that is too long or holds a character that is not allowed. The message is safe to show the client. */
 export class MimeError extends Error {}
 
 /** The parts of one outgoing message. buildMessage checks every header value; address lists take plain or `Name <address>` forms. */
@@ -39,15 +40,43 @@ export const ALLOWED_HEADERS = [
 const enc = new TextEncoder();
 
 const MAX_ADDRESS = 998;
+// Room for the References chain of a few hundred messages.
+const MAX_HEADER_VALUE = 16_384;
+const MAX_LINE = 998;
 
-/** Rejects an over-long value, then every control character, including CR and LF. This is the guard against header injection. */
-function checkValue(name: string, value: string, max = Infinity): string {
+/** Rejects over-long values, then every C0 and C1 control character (CR and LF among them) and the Unicode line separators. */
+function checkValue(name: string, value: string, max = MAX_HEADER_VALUE): string {
   if (value.length > max) throw new MimeError(`${name} is too long (limit ${max} characters)`);
-  if (/[\x00-\x1f\x7f]/.test(value)) throw new MimeError(`${name} contains a control character`);
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)) throw new MimeError(`${name} contains a control character`);
   return value;
 }
 
 const isAscii = (s: string) => /^[\x20-\x7e]*$/.test(s);
+
+/**
+ * Returns the header folded before runs of spaces, so unfolding gives the value back and no line is only whitespace.
+ * Encoded words hold no space, so they are never split. Null when some line would still pass the hard limit.
+ */
+function fold(name: string, value: string): string | null {
+  const [first, ...rest] = value.split(/(?<! ) (?= *[^ ])/);
+  const lines: string[] = [];
+  let line = `${name}:`;
+  for (const token of [first, ...rest]) {
+    if (line.length + token.length >= 78 && token.trim()) {
+      lines.push(line);
+      line = "";
+    }
+    line += ` ${token}`;
+  }
+  lines.push(line);
+  return lines.some((l) => l.length > MAX_LINE) ? null : lines.join("\r\n");
+}
+
+function headerLine(name: string, value: string): string {
+  const folded = fold(name, value);
+  if (folded === null) throw new MimeError(`${name} is too long to fit on one line and has no space to fold at`);
+  return folded;
+}
 
 /**
  * Encodes non-ASCII text as RFC 2047 words. A word holds at most 36 bytes and never splits a character,
@@ -64,7 +93,7 @@ function encodedWords(text: string): string {
     } else current = next;
   }
   if (current) words.push(current);
-  return words.map((w) => `=?UTF-8?B?${toB64(enc.encode(w))}?=`).join("\r\n ");
+  return words.map((w) => `=?UTF-8?B?${toB64(enc.encode(w))}?=`).join(" ");
 }
 
 // RFC 5322 specials are refused, as unquoted they start a group, a comment or another address. The local part is a dot-atom.
@@ -101,7 +130,27 @@ function encodeAddress(raw: string): string {
 
 function addressList(name: string, list: string[] | undefined): string | null {
   if (!list || list.length === 0) return null;
-  return `${name}: ${list.map(encodeAddress).join(", ")}`;
+  return headerLine(name, list.map(encodeAddress).join(", "));
+}
+
+/** Space between message ids carries no meaning, so runs of it collapse to one. Ids that touch get one, as a place to fold. */
+function messageIds(name: string, value: string): string {
+  if (!isAscii(checkValue(name, value))) throw new MimeError(`${name} must be plain ASCII`);
+  return headerLine(name, value.replace(/></g, "> <").replace(/ +/g, " ").trim());
+}
+
+/**
+ * The message ids of received headers, made safe to send back. Ids that cannot be sent are dropped. When the rest does
+ * not fit in one header, the first id and the newest ones are kept, as mail programs thread on those.
+ */
+export function threadIds(received: string): string | undefined {
+  const ids = (received.replace(/\r?\n(?=[ \t])/g, "").match(/<[^<>]*>|[^\s<>,]+/g) ?? []).filter((id) => /^<[^<>\s]+>$/.test(id) && isAscii(id) && id.length < MAX_LINE);
+  if (!ids.length) return undefined;
+  const [first, ...rest] = ids;
+  let room = MAX_HEADER_VALUE - first.length;
+  let from = rest.length;
+  while (from > 0 && rest[from - 1].length < room) room -= rest[--from].length + 1;
+  return [first, ...rest.slice(from)].join(" ");
 }
 
 function wrap76(b64: string): string {
@@ -114,14 +163,15 @@ function wrap76(b64: string): string {
  */
 export function buildMessage(f: MessageFields): string {
   const lines: (string | null)[] = [];
-  if (f.from) lines.push(`From: ${encodeAddress(f.from)}`);
+  if (f.from) lines.push(headerLine("From", encodeAddress(f.from)));
   lines.push(addressList("To", f.to), addressList("Cc", f.cc), addressList("Bcc", f.bcc));
   if (f.subject !== undefined) {
     const subject = checkValue("Subject", f.subject);
-    lines.push(`Subject: ${isAscii(subject) ? subject : encodedWords(subject)}`);
+    // An ASCII subject with no space to fold at is encoded, which lets it span lines.
+    lines.push((isAscii(subject) ? fold("Subject", subject) : null) ?? headerLine("Subject", encodedWords(subject)));
   }
-  if (f.inReplyTo) lines.push(`In-Reply-To: ${checkValue("In-Reply-To", f.inReplyTo)}`);
-  if (f.references) lines.push(`References: ${checkValue("References", f.references)}`);
+  if (f.inReplyTo) lines.push(messageIds("In-Reply-To", f.inReplyTo));
+  if (f.references) lines.push(messageIds("References", f.references));
   lines.push("MIME-Version: 1.0");
   const header = (extra: string[]) => [...lines, ...extra].filter((l): l is string => l !== null).join("\r\n");
   if (f.html === undefined) return `${header(part("plain"))}\r\n\r\n${encodeBody(f.body)}\r\n`;

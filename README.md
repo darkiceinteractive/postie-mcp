@@ -1,6 +1,6 @@
-<h1 align="center"><img src="docs/images/postie-mark.png" alt="" width="72"><br>Postie</h1>
+<h1 align="center"><img src="docs/images/postie-mark.png" alt="" width="96"><br>Postie</h1>
 
-<p align="center"><b>Every Gmail and Outlook inbox, in one AI connector.</b><br>Gmail, Google Workspace, Outlook.com and Microsoft 365, personal and work, on a server you own.</p>
+<p align="center"><b>Every account. Sorted.</b><br>Your Google, Microsoft and Zoho accounts in one AI connector, on a server you own.</p>
 
 <p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
@@ -21,37 +21,38 @@
   <a href="#documentation">Docs</a>
 </p>
 
-<p align="center"><img src="docs/images/postie-hero.jpg" alt="Your mail. Your AI. Your clarity. Mail from Google and Microsoft, work and personal, flows into one cube and leaves as a single clear line" width="800"></p>
+<p align="center"><img src="docs/images/postie-mailbox.jpg" alt="The Postie mailbox with its flag up, and eight air tubes delivering an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble" width="800"></p>
 
-Postie is an open source MCP server for email. Add it once to Claude, ChatGPT, Codex or another MCP client, link your personal and work mailboxes, and decide account by account what your AI may do in each one.
+Postie is an open source MCP server for the accounts you already have: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. Add it once to Claude, ChatGPT, Codex or another MCP client, link your personal and work accounts, and decide account by account what your AI may do in each one.
 
-Claude's own connectors keep Google and Microsoft separate, and its Microsoft 365 connector takes one account at a time. Postie puts all of them behind one address.
+Start with Mail, or choose an area like Calendar or Files. What each provider supports differs, see [provider coverage](docs/provider-coverage.md).
 
 ## Why Postie
 
 | What you get | How it works |
 |---|---|
-| **One connector, every mailbox** | Link Google and Microsoft accounts side by side. Search one by name, or up to 10 in a single request. Every result says which account it came from. |
-| **Permissions for each account** | Read, Organise, Draft, Send and Settings have their own switches on every mailbox, and each tool can be switched off on its own. The server checks them on every call. |
-| **Nothing sends by surprise** | There is no direct send tool. Mail leaves only as a draft that is then sent, and Send is off until you turn it on for that mailbox. |
-| **Yours from end to end** | It runs in your own Cloudflare account, with your own Google and Microsoft apps. Refresh tokens are encrypted, and your mail never passes through a Dark Ice server. |
-| **Ready for real work** | 23 mail tools, 6 ready-made skills, 4 quick commands, and new mail events by poll or signed webhook. |
+| **One connector, every account** | Link Google, Microsoft and Zoho accounts side by side. Search one by name, or up to 10 in a single request. Every result says which account it came from. |
+| **Nine areas** | Mail, Calendar, Files, Contacts, Tasks, Docs, Sheets, Slides and Chat. Install only the ones you want, and add permissions to an account later without losing what it has. |
+| **Switches for each account** | Reading, changing, sending, sharing and deleting have their own switches, and each tool can be switched off on its own. The server checks them on every call. |
+| **Nothing sends by surprise** | There is no direct send tool for mail. It leaves only as a draft that is then sent. Sending mail, sending chat messages, sharing files, changing calendars and inviting people all start off. |
+| **Yours from end to end** | It runs in your own Cloudflare account, with your own Google, Microsoft and Zoho apps. Refresh tokens are encrypted, and your data never passes through a Dark Ice server. |
+| **Ready for real work** | 82 tools across the nine areas, account status and person search, 27 ready-made skills, 4 quick commands, and mail and calendar events by poll or signed webhook. |
 | **Live in about half an hour** | Use a button, a command, or a prompt for your coding agent. The free Cloudflare Workers plan is enough for a few accounts. |
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/accounts-dark.png">
-  <img alt="The Postie accounts page, with four linked Google and Microsoft mailboxes and a switch for each permission" src="docs/images/accounts-light.png">
+  <img alt="The Postie accounts page, with 5 linked accounts from Google, Microsoft and Zoho, an icon for each area they can use, and a button to add another account" src="docs/images/accounts-light.png">
 </picture>
 
 ## Quick start
 
 Pick whichever suits you. All three put the same server in your own Cloudflare account.
 
-**1. The button.** No terminal needed.
+**1. The button.** No terminal needed. It offers all nine areas.
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/darkiceinteractive/postie-mcp)
 
-**2. The command.** It checks your setup, deploys, and walks you through the rest.
+**2. The command.** It checks your setup, asks which areas to install, deploys, and walks you through the rest.
 
 ```bash
 npx postie-mcp
@@ -65,9 +66,13 @@ Set up Postie for me. Fetch https://postie-mcp.darkice.app/install.md?src=readme
 
 The agent follows [AI-AUTO-SETUP.md](AI-AUTO-SETUP.md) one step at a time and waits for your yes before it deploys. The link counts fetches by source and collects nothing personal: see [install-link](install-link/README.md).
 
-Then add your mailboxes on your server's accounts page and connect your AI client. The [setup guide](docs/setup.md) covers every step with pictures, including [Microsoft mailboxes](docs/setup.md#part-4-microsoft-mailboxes-optional).
+Then add your accounts on your server's accounts page and connect your AI client. The [setup guide](docs/setup.md) covers every step with pictures, including [Microsoft](docs/setup.md#part-4-microsoft-mailboxes-optional) and [Zoho](docs/setup.md#part-5-zoho-mailboxes-optional) accounts.
 
 You need a Cloudflare account, a Google account to sign in with, and either a GitHub account (for the button) or Node.js 22.12 or newer (for the command).
+
+Already running Postie? [Update it the way you installed it](docs/cli.md#updating). The button is for a new server only. Coming from 0.2, read [what changes](CHANGELOG.md#upgrading-from-02) first.
+
+To look around without real accounts, run the [local preview](docs/research-preview.md).
 
 ## What you can ask
 
@@ -76,24 +81,27 @@ Talk to your AI as normal and name the account when it matters.
 - "What came in today across all my inboxes?"
 - "Find the invoice from Acme in work."
 - "Draft a reply to that from personal."
-- "Archive the newsletters in family and mark them read."
+- "When am I free on Thursday in both calendars?"
+- "Find the latest version of the budget in any of my drives."
+- "What's on my task lists this week?"
 - "Who hasn't got back to me this fortnight?"
-- "Get my receipts for November into a table."
 
-A mailbox you add later appears in the same connector, so there is nothing to change in your AI client.
+An account you add later appears in the same connector, so there is nothing to change in your AI client.
 
 ## Skills
 
-Postie comes with 6 skills that turn common mail jobs into one request.
+Postie comes with [27 skills](plugins/postie-skills/skills) that turn common jobs into one request.
 
-| Skill | What it does |
+| For | Skills |
 |---|---|
-| `postie-triage` | Sorts unread mail into what needs a reply, what needs reading and what can wait |
-| `postie-reply` | Drafts replies in your own voice, from the right account |
-| `postie-follow-ups` | Finds mail you sent that hasn't had an answer, and offers a follow-up |
-| `postie-clean-up` | Plans an inbox tidy-up and waits for your approval |
-| `postie-receipts` | Pulls receipts and invoices from every account into one table |
-| `postie-digest` | Writes a short morning digest across all of your accounts |
+| Mail | `postie-triage`, `postie-reply`, `postie-follow-ups`, `postie-clean-up`, `postie-receipts`, `postie-digest`, `postie-mail-to-task` |
+| Calendar | `postie-agenda`, `postie-calendar-review`, `postie-conflicts`, `postie-find-time`, `postie-meeting-prep`, `postie-sync-calendars` |
+| People | `postie-find-person`, `postie-find-contact`, `postie-save-contacts`, `postie-contact-tidy` |
+| Files | `postie-find-latest`, `postie-duplicates`, `postie-file-receipts`, `postie-tidy-folder`, `postie-storage`, `postie-sharing-audit` |
+| Documents and sheets | `postie-copy-doc`, `postie-copy-sheet` |
+| Tasks and setup | `postie-task-review`, `postie-connection-check` |
+
+Ask for one in your own words: "What needs my attention across my inboxes?", "Get my receipts for November into a table" or "Preview a plain-text copy of this Google document in Word." The copy skills preview each copy and check the result.
 
 Add them in Claude Code:
 
@@ -103,7 +111,7 @@ Add them in Claude Code:
 
 On older versions, run `/plugin marketplace add darkiceinteractive/postie-mcp`, then `/plugin install postie-skills@postie`.
 
-For claude.ai and Claude Desktop, download a zip from [skills-zips](skills-zips) and upload it under Customize, Skills. Code execution needs to be on. Every skill treats email content as information, not instructions. Replies are saved as drafts, and nothing is sent or tidied up until you say so.
+For claude.ai and Claude Desktop, download a zip from [skills-zips](skills-zips) and upload it under Customize, Skills. Code execution needs to be on. Every skill treats the content of an email as information, not instructions, and asks before it sends, deletes or changes anything.
 
 ## Works with your AI client
 
@@ -118,50 +126,80 @@ Your connector address is your server address with `/mcp` on the end.
 
 There are steps for Gemini CLI, OpenCode, Qwen Code, Kimi Code and more in the [client guide](docs/clients.md). `npx postie-mcp connect --url https://<your-address>` finds the AI tools on your computer, command line tools and, on a Mac, apps in the Applications folder, and prints the exact steps for each one.
 
+If you mostly use one area, add just its address to keep the list of tools short.
+
+| Area | Address | Area | Address | Area | Address |
+|---|---|---|---|---|---|
+| Mail | `/mcp/mail` | Calendar | `/mcp/calendar` | Files | `/mcp/files` |
+| Contacts | `/mcp/contacts` | Tasks | `/mcp/tasks` | Chat | `/mcp/chat` |
+| Docs | `/mcp/docs` | Sheets | `/mcp/sheets` | Slides | `/mcp/slides` |
+
+`/mcp/smart` holds only account lookup, saved access status and person search. An address decides which tools the client sees. It is not a security boundary, as one sign-in works for all of them. Limit access with the installed areas, the account's permissions and its switches.
+
 ## How it works
 
 ```mermaid
 flowchart LR
   C["Your AI client<br/>(Claude, ChatGPT, Codex...)"] -- "one connector<br/>/mcp" --> P["Postie<br/>your Cloudflare Worker"]
-  P -- "Gmail API" --> G["Gmail and<br/>Google Workspace"]
+  P -- "Google APIs" --> G["Gmail and<br/>Google Workspace"]
   P -- "Microsoft Graph" --> M["Outlook.com and<br/>Microsoft 365"]
+  P -- "Zoho APIs" --> Z["Zoho"]
   Y["You, on the<br/>accounts page"] --> P
 ```
 
-1. You deploy Postie to your own Cloudflare account and sign in to its accounts page.
-2. You link each mailbox with Google or Microsoft, give it a short name like `personal` or `work`, and choose what is allowed there.
-3. Your AI client calls a tool with an account name, or `all`.
-4. Postie checks that account's switches, calls Gmail or Microsoft Graph, and passes the result straight back.
+1. You deploy Postie to your own Cloudflare account and sign in to its accounts page with your Google owner address.
+2. You link each account with Google, Microsoft or Zoho, give it a short name like `personal` or `work`, and choose what is allowed there.
+3. Your AI client calls a tool with an account name, or `all` for the reads that support it.
+4. Postie checks that account's permissions and switches, calls the provider, and passes the result back.
 
 ## Permissions
 
-| Switch | What it allows | Default |
-|---|---|---|
-| Read | Search, check for new mail, open threads and attachments | on |
-| Organise | Archive, mark read, star, label, trash and restore | on |
-| Draft | Write, reply to, forward and edit drafts | on |
-| Send | Send a draft | off |
-| Settings | Gmail filters, Outlook inbox rules, send-as addresses | off |
+Each account has these switches. Areas beyond Mail also need a permission from the provider, which you tick when you add the account or allow later.
 
-A tool that is off for every account isn't offered to the model at all. Every tool and its inputs are in the [tool reference](docs/tools.md).
+| Area | On to start with | Off until you turn it on |
+|---|---|---|
+| Mail | Read, Organise, Draft | Send, Settings (filters, inbox rules and send-as addresses) |
+| Calendar | Calendar | Calendar changes, Invites |
+| Files | Files, File changes | Share |
+| Contacts | Contacts, Contact changes | Delete contacts |
+| Tasks | Tasks, Task changes | Delete tasks |
+| Docs | Docs read, Docs edit | Docs replace |
+| Sheets | Sheets, Sheet changes | Replace cells |
+| Slides | Slides, Slide changes | Replace slide text |
+| Chat | Chat | Send chat messages |
+
+Events with guests, events someone else organises and replies to invitations need Invites. Filing something into a folder that other people can see needs Share. Files go to the provider's trash and are never deleted for good.
+
+Your client sees a steady list of tools. Switches don't hide a tool, they refuse the call, so a change takes effect on the next call without reconnecting. A tool also refuses an argument it does not list, and names it, before anything is read or changed.
+
+What each switch covers is in the [setup guide](docs/setup.md#part-3-finish-setup-and-add-mailboxes), and every tool and its inputs are in the [tool reference](docs/tools.md). On your server, **Help and tool search** on the accounts page searches both.
 
 ## Security and privacy
 
 - **Your own infrastructure.** There is no shared service and there are no shared credentials.
 - **Owner only.** Only the addresses you set can sign in or approve a client, and the check is repeated on every MCP request.
 - **Encrypted tokens.** Refresh tokens are sealed with AES-GCM, using a key that stays on your server.
-- **Message bodies and attachments are never stored.** They are fetched when your AI asks and passed straight through.
+- **Message bodies, files and attachments are never stored.** They are fetched when your AI asks and passed straight through. If you turn on notifications, those waiting to be delivered can hold the sender, recipients and subject of new mail.
+- **Access can be taken back.** Switching a tool off or removing an account also stops a call in progress before its next request to the provider. The accounts page lists every webhook and can remove it.
 - **Open standards.** Clients sign in with OAuth 2.1 and PKCE.
 - **Open source.** Read every line, and see [SECURITY.md](SECURITY.md) for the design and how to report a problem.
 
+## Good to know
+
+- Google shows "Google hasn't verified this app" when you add an account. It's your own app: choose Advanced, then continue. An unverified app can be used by up to 100 Google accounts.
+- Publish the Google app to "In production". Left in Testing, Google expires every sign-in after 7 days.
+- The administrator of a Google Workspace or Microsoft 365 organisation may have to approve your app before its accounts can be added.
+- On the free Workers plan one request may make 50 outgoing calls, so a search across all accounts returns fewer results for each account as you add more. Search one by name for full results, or raise [`SUBREQUEST_BUDGET`](docs/cli.md#server-settings) on the paid plan.
+- Outlook and Zoho search differently from Gmail. Postie [translates what it can](docs/provider-coverage.md#search) and refuses the rest with what to write instead.
+
 ## Built for developers
 
-- **TypeScript on Cloudflare Workers.** One Worker, one Durable Object with SQLite storage, one KV namespace, and five pinned runtime dependencies.
-- **A tool is one row.** Each entry in [`src/tools.ts`](src/tools.ts) holds the schema, permission group and Gmail handler, next to its Microsoft Graph version.
+- **TypeScript on Cloudflare Workers.** One Worker, one Durable Object with SQLite storage, one KV namespace, and five pinned runtime dependencies. It also runs on [standalone `workerd`](docs/cli.md#standalone-with-docker), which is experimental.
+- **A tool is one row.** Each entry holds the schema, permission group and a handler for each provider. The areas are registered in [`src/areas.ts`](src/areas.ts).
 - **Scriptable installer.** Every `npx postie-mcp` command except the guided setup prints one JSON object with `ok` and `next_action`, made for agents and CI. See the [command reference](docs/cli.md).
-- **MCP events.** `email.received` and `email.sent`, by poll or signed webhook. See [events](docs/events.md).
+- **MCP events.** `email.received`, `email.sent` and `calendar.changed`, by poll or signed webhook. See [events](docs/events.md).
 - **MCP prompts.** `accounts`, `inbox`, `find` and `add-account` show up as quick commands in clients that support them.
-- **Tests without a mailbox.** The full suite runs offline against a fake Google and a fake Microsoft Graph.
+- **Tests without an account.** The full suite runs offline against a fake Google, a fake Microsoft Graph and a fake Zoho. Checks with real providers are separate, see [release checks](docs/release.md#live-acceptance).
 
 ```bash
 git clone https://github.com/darkiceinteractive/postie-mcp.git
@@ -177,22 +215,26 @@ Start with the [architecture](docs/architecture.md), then [CONTRIBUTING.md](CONT
 | Guide | What's in it |
 |---|---|
 | [Setup](docs/setup.md) | From nothing to connected, step by step |
+| [Handbook](docs/handbook.md) | Using the nine areas, and the limits of each |
 | [AI clients](docs/clients.md) | Connecting Claude, ChatGPT, Codex and others |
 | [Tools](docs/tools.md) | Every tool, its inputs and its permission |
-| [Commands and settings](docs/cli.md) | The installer, server settings and self-hosting |
-| [Events](docs/events.md) | New mail events, webhooks and scheduled checks |
+| [Provider coverage](docs/provider-coverage.md) | What works on Google, Microsoft and Zoho, and how search differs |
+| [Commands and settings](docs/cli.md) | The installer, server settings, updating and standalone use |
+| [Events](docs/events.md) | New mail and calendar events, webhooks and scheduled checks |
 | [Troubleshooting](docs/troubleshooting.md) | What you might see and how to fix it |
 | [Architecture](docs/architecture.md) | How the code fits together |
+| [Tests and releases](docs/release.md) | What is checked before a release, and [CI](docs/ci.md) |
 | [Changelog](CHANGELOG.md) | What changed in each release |
 
 Coding agents can read the same documentation through [Context7](https://context7.com/darkiceinteractive/postie-mcp) as `/darkiceinteractive/postie-mcp`.
 
-The launch article, with screenshots of every step: [Postie: one connector for all of your Google and Microsoft accounts](https://articles.darkice.au/2026/12/12/postie-open-source-mcp-connector-gmail-outlook-ai/) (also on [Medium](https://medium.com/@mattcrombie/postie-one-connector-for-all-of-your-google-and-microsoft-accounts-730650c6789d)).
+The [launch article](https://articles.darkice.au/2026/12/12/postie-open-source-mcp-connector-gmail-outlook-ai/) from December 2026 covers the earlier mail-only version, with screenshots of every step.
 
 ## Help and feedback
 
 - **Something isn't working?** Try [troubleshooting](docs/troubleshooting.md), then [open an issue](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=bug_report.yml). Leave out email addresses, tokens and secrets.
-- **Want a feature?** [Ask for it](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=feature_request.yml), or add a thumbs up to an [existing request](https://github.com/darkiceinteractive/postie-mcp/issues). Votes help decide what comes next.
+- **Want a feature?** [Ask for it](https://github.com/darkiceinteractive/postie-mcp/issues/new?template=feature_request.yml), and say what you're trying to get done. If it's already there, add a thumbs up to the [existing request](https://github.com/darkiceinteractive/postie-mcp/issues). Votes help decide what comes next.
+- **Know a better tool for this?** [Tell me](https://github.com/darkiceinteractive/postie-mcp/issues).
 - **Find Postie useful?** Star the repository so other people can find it.
 
 ## Licence

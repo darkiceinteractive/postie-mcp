@@ -1,0 +1,113 @@
+name: Nightly live checks
+
+# Runs test/live against a separate test server with disposable accounts. See docs/live-tests.md and docs/ci.md.
+# Never triggered by pull requests.
+on:
+  schedule:
+    - cron: "17 16 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: live-checks
+  # A run that is cut short cannot remove its test items.
+  cancel-in-progress: false
+
+# Create the environment "live" and limit it to the default branch before adding any secret to it. An environment that a
+# workflow names but nobody created has no protection, so a workflow on any branch could read the secrets.
+jobs:
+  configuration:
+    name: live configuration
+    # Off until the owner sets the repository variable, so that a night without live checks shows as skipped, not as passed.
+    if: github.event_name != 'schedule' || vars.LIVE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: live
+    steps:
+      - name: Require the settings
+        env:
+          LIVE_URL: ${{ secrets.LIVE_URL }}
+          LIVE_CLIENT_ID: ${{ secrets.LIVE_CLIENT_ID }}
+          LIVE_REFRESH_TOKEN: ${{ secrets.LIVE_REFRESH_TOKEN }}
+          LIVE_ALLOWED_HOSTS: ${{ secrets.LIVE_ALLOWED_HOSTS }}
+          LIVE_ALLOWED_ADDRESSES: ${{ secrets.LIVE_ALLOWED_ADDRESSES }}
+        run: |
+          missing=()
+          for name in LIVE_URL LIVE_CLIENT_ID LIVE_REFRESH_TOKEN LIVE_ALLOWED_HOSTS LIVE_ALLOWED_ADDRESSES; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error title=Live checks not configured::No live check ran. Missing secrets in the live environment: ${missing[*]}. See docs/ci.md."
+            exit 1
+          fi
+
+  live:
+    name: live checks
+    needs: configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: live
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Run the live checks
+        env:
+          LIVE_URL: ${{ secrets.LIVE_URL }}
+          LIVE_CLIENT_ID: ${{ secrets.LIVE_CLIENT_ID }}
+          LIVE_REFRESH_TOKEN: ${{ secrets.LIVE_REFRESH_TOKEN }}
+          LIVE_ALLOWED_HOSTS: ${{ secrets.LIVE_ALLOWED_HOSTS }}
+          LIVE_ALLOWED_ADDRESSES: ${{ secrets.LIVE_ALLOWED_ADDRESSES }}
+          LIVE_DENIED_HOSTS: ${{ secrets.LIVE_DENIED_HOSTS }}
+          LIVE_EXPECT_VERSION: ${{ secrets.LIVE_EXPECT_VERSION }}
+        run: |
+          status=0
+          set -o pipefail
+          node test/live/run.mjs --report live-report.json 2>&1 | tee live-summary.txt || status=$?
+          {
+            echo "## Live checks"
+            echo
+            echo '```text'
+            cat live-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: live-report
+          path: live-report.json
+          if-no-files-found: warn
+
+  report-failure:
+    name: open or update the failure issue
+    needs: [configuration, live]
+    # A job that hits its time limit can count as cancelled, which failure() leaves out.
+    if: ${{ always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Keep one rolling issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: Nightly live checks failing
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          body="The nightly live checks failed or did not finish on $(date -u +%Y-%m-%d). See the summary and the live-report artifact of $RUN_URL"
+          # Only an issue this workflow opened, so that nobody else's issue with the same title is picked up.
+          number="$(gh issue list --state open --author "app/github-actions" --limit 100 --json number,title --jq 'map(select(.title == env.TITLE))[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$TITLE" --body "$body"
+          fi

@@ -4,6 +4,8 @@ import { buildMessage, isAddrSpec } from "../src/mime";
 import * as outlook from "../src/outlook-tools";
 import { mailboxes, named } from "../src/tool-common";
 import { TOOL_BY_NAME, type ToolCtx } from "../src/tools";
+import * as zoho from "../src/zoho-tools";
+import { ZohoError } from "../src/zoho-client";
 import { strictAddresses } from "./strict-addresses";
 
 const ME = "owner@example.test";
@@ -54,6 +56,26 @@ async function graph(messages: OutlookMail[], folders: Partial<typeof MS> = MS):
   return r;
 }
 
+type ZohoMail = { from?: string; to?: string; cc?: string; folder?: string };
+const ZF = { inbox: "1", archive: "2", spam: "3", trash: "4", sent: "5", drafts: "6" };
+async function zohoReply(messages: ZohoMail[], header: unknown = { headerContent: { From: ["x"] } }) {
+  const calls: string[] = [];
+  let posted: any;
+  const request = async (_service: string, method: string, path: string, opts?: { body?: any }) => {
+    calls.push(`${method} ${path}`);
+    if (method === "POST") return (posted = opts!.body), { messageId: "999" };
+    if (path.endsWith("/header")) {
+      if (header instanceof Error) throw header;
+      return header;
+    }
+    return messages.map((m, i) => ({ messageId: String(900 + i), folderId: m.folder ?? "1", threadId: "7", receivedTime: String(1000 + i), fromAddress: m.from, toAddress: m.to ?? "Not Provided", ccAddress: m.cc ?? "Not Provided" }));
+  };
+  const ctx = { alias: "a", email: ME, provider: "zoho", zoho: { folders: ZF, request } } as unknown as ToolCtx;
+  const r = (await zoho.replyDraft(ctx, { thread_id: "7", body: "ok", reply_all: true })) as Reply;
+  expect([posted.toAddress, posted.ccAddress ?? ""]).toEqual([r.to.join(","), r.cc.join(",")]);
+  return { ...r, calls };
+}
+
 const LISTS: [what: string, list: string, read: string[], named: RegExp[]][] = [
   ["semicolons between people", "Jo <jo@x.test>; Mary <mary@y.test>", ["jo@x.test", "mary@y.test"], []],
   ["semicolons between bare addresses", "jo@x.test; mary@y.test;", ["jo@x.test", "mary@y.test"], []],
@@ -95,6 +117,14 @@ const LISTS: [what: string, list: string, read: string[], named: RegExp[]][] = [
 describe("a Cc list in a received mail", () => {
   it.each(LISTS)("gives everyone or names them on Gmail: %s", async (_what, list, read, named) => {
     const r = await gmail([{ headers: received({ Cc: list }) }]);
+    expect(r).toMatchObject({ to: ["bob@x.test"], cc: read });
+    for (const text of named) expect(r.note).toMatch(text);
+    if (!named.length) expect(r.note).toBeUndefined();
+  });
+
+  it.each(LISTS)("gives everyone or names them on Zoho Mail: %s", async (_what, list, read, named) => {
+    const escaped = list.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    const r = await zohoReply([{ from: "bob@x.test", to: `&lt;${ME}&gt;`, cc: escaped }]);
     expect(r).toMatchObject({ to: ["bob@x.test"], cc: read });
     for (const text of named) expect(r.note).toMatch(text);
     if (!named.length) expect(r.note).toBeUndefined();
@@ -169,13 +199,13 @@ describe("a sender whose name has a loose quote or bracket", () => {
 describe("a draft that is changed on Gmail", () => {
   const draft = (over: Record<string, string>): Headers => Object.entries({ From: ME, To: "bob@x.test", Subject: "Plan", ...over });
 
-  it("keeps people whose name has a loose quote or bracket, and everyone after them", async () => {
+  it("keeps names with a loose quote or bracket, and everyone after them", async () => {
     const line = await gmailUpdate(draft({ To: 'Bob :( <bob@x.test>, 5" Nails <jo@x.test>, mary@y.test', Cc: "Carol (CJ) <carol@x.test>; dan@y.test" }));
-    expect(strictAddresses(line("To"))).toEqual(["bob@x.test", "jo@x.test", "mary@y.test"]);
+    expect(line("To")).toBe('"Bob :(" <bob@x.test>, "5\\" Nails" <jo@x.test>, mary@y.test');
     expect(strictAddresses(line("Cc"))).toEqual(["carol@x.test", "dan@y.test"]);
   });
 
-  it("keeps a person with an old address in a comment", async () => {
+  it("keeps a name with an old address in a comment", async () => {
     const line = await gmailUpdate(draft({ To: "Bob (was bob@old.test, now here) <bob@x.test>" }));
     expect(strictAddresses(line("To"))).toEqual(["bob@x.test"]);
   });
@@ -189,6 +219,41 @@ describe("a draft that is changed on Gmail", () => {
     await expect(gmailUpdate(draft({}), part("attachment"))).rejects.toThrow(/attached or inline file/);
     await expect(gmailUpdate(draft({}), part(' Attachment; size="3"'))).rejects.toThrow(/attached or inline file/);
     await expect(gmailUpdate(draft({}), part("inline"))).resolves.toBeDefined();
+  });
+});
+
+describe("a Zoho draft with a recipient that cannot be read", () => {
+  it.each(["updateDraft", "sendDraft"] as const)("is refused by %s", async (tool) => {
+    const request = vi.fn(async (_s: string, _m: string, path: string) => (path.endsWith("/details") ? { toAddress: "&lt;jo@x.test&gt; Mary &lt;mary@y.test&gt;" } : path.endsWith("/header") ? { headerContent: {} } : {}));
+    const ctx = { alias: "a", email: ME, provider: "zoho", zoho: { folders: ZF, request } } as unknown as ToolCtx;
+    await expect(zoho[tool](ctx, { draft_id: "6_1", body: "x" })).rejects.toThrow(/This draft has a recipient that cannot be read: "<jo@x\.test>"/);
+    expect(request.mock.calls.every((c) => c[1] === "GET")).toBe(true);
+  });
+});
+
+describe("a Zoho draft that is given new recipients", () => {
+  const unread = "&lt;jo@x.test&gt; Mary &lt;mary@y.test&gt;";
+  async function update(details: object, change: object, bcc?: string) {
+    let posted: any;
+    const request = async (_s: string, method: string, path: string, opts?: { body?: any }) => {
+      if (path.endsWith("/details")) return details;
+      if (path.endsWith("/header")) return { headerContent: bcc ? { Bcc: [bcc] } : {} };
+      if (method === "POST") return (posted = opts!.body), { messageId: "2" };
+      return {};
+    };
+    const ctx = { alias: "a", email: ME, provider: "zoho", zoho: { folders: ZF, request } } as unknown as ToolCtx;
+    await zoho.updateDraft(ctx, { draft_id: "6_1", body: "x", ...change });
+    return posted;
+  }
+
+  it("does not need the ones that are replaced", async () => {
+    expect((await update({ toAddress: unread, ccAddress: "dan@y.test" }, { to: ["new@x.test"] }))).toMatchObject({ toAddress: "new@x.test", ccAddress: "dan@y.test" });
+    expect((await update({ toAddress: "bob@x.test", ccAddress: unread }, { cc: ["new@x.test"] }))).toMatchObject({ toAddress: "bob@x.test", ccAddress: "new@x.test" });
+    expect((await update({ toAddress: "bob@x.test" }, { bcc: ["new@x.test"] }, "<jo@x.test> Mary <mary@y.test>"))).toMatchObject({ bccAddress: "new@x.test" });
+  });
+
+  it("is refused when another list cannot be read", async () => {
+    await expect(update({ toAddress: "bob@x.test", ccAddress: unread }, { to: ["new@x.test"] })).rejects.toThrow(/cannot be read: "<jo@x\.test>"/);
   });
 });
 
@@ -235,6 +300,36 @@ describe("an Outlook recipient without an address", () => {
   });
 });
 
+describe("the reply address of a Zoho mail", () => {
+  const mail = [{ from: "noreply@shop.test", to: `&lt;${ME}&gt;` }];
+  it.each([
+    ["a list", { "Reply-To": ["Help <help@shop.test>"], From: ["x"] }, ["help@shop.test"]],
+    ["several values and another case", { "reply-to": ["Help <help@shop.test>", "\r\n\tJo\r\n\t<jo@shop.test>"], From: ["x"] }, ["help@shop.test", "jo@shop.test"]],
+    ["escaped brackets, as in a listing", { "Reply-To": ["Help &lt;help@shop.test&gt;"], From: ["x"] }, ["help@shop.test"]],
+    ["no reply address", { From: ["x"] }, ["noreply@shop.test"]],
+  ])("comes from the headers of the message that is answered: %s", async (_what, headerContent, to) => {
+    const r = await zohoReply(mail, { headerContent });
+    expect(r.to).toEqual(to);
+    expect(r.note).toBeUndefined();
+    expect(r.calls).toEqual(["GET messages/view", "GET folders/1/messages/900/header", "POST messages/900"]);
+  });
+
+  it.each([["a refusal", new ZohoError(403, "no")], ["a lost answer", new TypeError("lost")], ["an empty answer", {}], ["no headers", { headerContent: {} }]])("falls back to the sender and says so after %s", async (_what, header) => {
+    const r = await zohoReply(mail, header);
+    expect(r.to).toEqual(["noreply@shop.test"]);
+    expect(r.note).toMatch(/reply address.*could not be checked/i);
+  });
+
+  it("is read once for the owner's own mail", async () => {
+    expect((await zohoReply([{ from: ME, to: "&lt;bob@x.test&gt;", folder: "5" }])).calls).toHaveLength(3);
+  });
+
+  it("is read for a few notes to self at most", async () => {
+    const note = { from: ME, to: ME, folder: "1" };
+    expect((await zohoReply(Array.from({ length: 30 }, () => note))).calls.length).toBeLessThanOrEqual(8);
+  });
+});
+
 describe("text built to be slow to read", () => {
   // Well above what linear work needs, and far below the seconds that quadratic work takes.
   const LIMIT = 1500;
@@ -251,6 +346,9 @@ describe("text built to be slow to read", () => {
     ["semicolons", "g:;(x)".repeat(n / 4)], ["addresses in a comment", `(${"a@b,".repeat(n)})`], ["addresses in loose quotes", `a"${"a@b,".repeat(n)}"a`], ["words", "aa ".repeat(n / 2)],
   ];
   it.each(HEADERS)("reads a Gmail header of %s", (_what, Cc) => quick(() => gmail([{ headers: received({ Cc }) }])));
+  it.each([["spaces", `a${" ".repeat(n)}b`], ["quotes", '"'.repeat(n)]])("reads a Zoho address field of %s", (_what, to) =>
+    quick(() => zoho.getThread({ alias: "a", email: ME, provider: "zoho", zoho: { folders: ZF, request: async (_s: string, _m: string, p: string) => (p === "messages/view" ? [{ messageId: "9", folderId: "1", threadId: "7", receivedTime: "1", toAddress: to }] : { content: "x" }) } } as unknown as ToolCtx, { thread_id: "7", max_body_chars: 8000 })));
+
   it.each([`a${'"'.repeat(n)}b@x.test`, `a${"()".repeat(n)}b@x.test`, `a${" ".repeat(n)}b@x.test`, `a${" ".repeat(n)}<b@x.test>`])("refuses an address of that size", (value) =>
     quick(async () => {
       expect(() => buildMessage({ to: [value], body: "" })).toThrow();

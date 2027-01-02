@@ -77,7 +77,7 @@ test("child processes get the environment without the secret inputs, and keep th
   }
   assert.ok("GOOGLE_CLIENT_SECRET" in env, "the caller's own environment object is not modified");
   const d = makeRunner();
-  await call(["deploy", "--yes"], { runner: d, env });
+  await call(["deploy", "--areas", "mail", "--yes"], { runner: d, env });
   assert.ok(d.calls.every((c) => !("GOOGLE_CLIENT_SECRET" in c.env)));
 });
 
@@ -95,7 +95,7 @@ test("an unexpected error in a JSON command is one redacted JSON object on stdou
   const boom = async () => {
     throw new Error("wrangler exploded near csecret-test-5678");
   };
-  for (const argv of [["deploy", "--yes"], ["check"], ["secrets"]]) {
+  for (const argv of [["deploy", "--areas", "mail", "--yes"], ["check"], ["secrets"]]) {
     const r = await call(argv, { runner: boom, env: SECRET_ENV });
     assert.equal(r.code, 1, argv.join(" "));
     assert.equal(r.err, "");
@@ -117,8 +117,16 @@ test("google-steps: exact values for the URL", async () => {
   assert.equal(r.json.authorized_domain, "me.workers.dev");
   assert.equal(r.json.gcloud.can_create_consent_screen, false);
   assert.ok(r.json.human_only_steps.length > 0);
+  assert.deepEqual(r.json.files_scopes, ["https://www.googleapis.com/auth/drive"]);
   const text = JSON.stringify(r.json);
   for (const s of ["In production", "External", "https://x.me.workers.dev/privacy", "Web application", "Branding"]) assert.ok(text.includes(s), s);
+  assert.deepEqual(r.json.calendar_scopes, ["https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/calendar.events"]);
+  assert.ok(text.includes("calendar-json.googleapis.com"));
+  assert.ok(text.includes("Google Drive API"));
+  assert.ok(text.includes("People API"));
+  assert.ok(text.includes("auth/contacts.other.readonly"));
+  assert.ok(text.includes("Tasks API"));
+  assert.ok(text.includes("auth/tasks"));
 });
 
 test("microsoft-steps: exact values for the URL", async () => {
@@ -126,10 +134,27 @@ test("microsoft-steps: exact values for the URL", async () => {
   assert.equal(r.code, 0);
   assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/microsoft/callback");
   for (const s of ["offline_access", "Mail.ReadWrite", "Mail.Send", "MailboxSettings.Read"]) assert.ok(r.json.scopes.includes(s), s);
-  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite"]);
+  assert.deepEqual(r.json.optional_scopes, ["MailboxSettings.ReadWrite", "Contacts.ReadWrite", "People.Read", "Tasks.ReadWrite"]);
+  assert.deepEqual(r.json.calendar_scopes, ["Calendars.Read", "Calendars.ReadWrite"]);
+  assert.deepEqual(r.json.files_scopes, ["Files.ReadWrite"]);
   const text = JSON.stringify(r.json);
   for (const s of ["personal Microsoft accounts", "Web", "Certificates and secrets", "Value", "MICROSOFT_CLIENT_ID"]) assert.ok(text.includes(s), s);
   assert.equal((await call(["microsoft-steps", "--url", "http://example.com"])).code, 1);
+});
+
+test("zoho-steps: exact values for the URL", async () => {
+  const r = await call(["zoho-steps", "--url", "https://x.me.workers.dev/"]);
+  assert.equal(r.code, 0);
+  assert.equal(r.json.redirect_uri, "https://x.me.workers.dev/zoho/callback");
+  assert.equal(r.json.scopes.length, 8);
+  for (const s of ["ZohoMail.accounts.READ", "ZohoMail.messages.CREATE", "ZohoMail.messages.DELETE"]) assert.ok(r.json.scopes.includes(s), s);
+  assert.deepEqual(r.json.optional_scopes, []);
+  assert.deepEqual(r.json.human_only_steps, r.json.steps.map((s) => s.n));
+  const text = JSON.stringify(r.json);
+  for (const s of ["Server-based Applications", "api-console.zoho.com", "https://x.me.workers.dev", "same OAuth credentials for all data centers", "ZOHO_CLIENT_ID"]) assert.ok(text.includes(s), s);
+  assert.ok(!text.includes("accounts-server"));
+  assert.equal((await call(["zoho-steps", "--url", "http://example.com"])).code, 1);
+  assert.equal((await call(["zoho-steps"])).code, 2);
 });
 
 test("google-steps: bad URL is exit 1 with next_action", async () => {
@@ -141,7 +166,7 @@ test("google-steps: bad URL is exit 1 with next_action", async () => {
 
 test("deploy without --yes prints the plan and runs nothing", async () => {
   const runner = makeRunner();
-  const r = await call(["deploy"], { runner });
+  const r = await call(["deploy", "--areas", "mail"], { runner });
   assert.equal(r.code, 1);
   assert.equal(r.json.ran, false);
   assert.ok(r.json.will_do.length);
@@ -150,7 +175,7 @@ test("deploy without --yes prints the plan and runs nothing", async () => {
 
 test("deploy --yes runs wrangler deploy in the project dir and returns the URL", async () => {
   const runner = makeRunner();
-  const r = await call(["deploy", "--yes"], { runner });
+  const r = await call(["deploy", "--areas", "mail", "--yes"], { runner });
   assert.equal(r.code, 0);
   assert.equal(r.json.url, WORKER_URL);
   const d = runner.wrangler("deploy");
@@ -158,9 +183,65 @@ test("deploy --yes runs wrangler deploy in the project dir and returns the URL",
   assert.equal(d[0].cwd, "/proj");
 });
 
+const missingWorker = { code: 1, stdout: "", stderr: '\u2718 [ERROR] Worker "gmail-accounts" not found.\n\n  If this is a new Worker, run `wrangler deploy` first to create it.' };
+// What wrangler 4.171.0 prints when nobody is logged in.
+const LOGGED_OUT = "\u2718 [ERROR] In a non-interactive environment, it's necessary to set a CLOUDFLARE_API_TOKEN environment variable for wrangler to work. Please go to https://developers.cloudflare.com/fundamentals/api/get-started/create-token/ for instructions on how to create an api token, and assign its value to CLOUDFLARE_API_TOKEN.\n\n";
+
+test("deploy --yes on a first install or over a server the installer set up runs without questions and touches no secret", async () => {
+  const first = makeRunner();
+  const runner = async (cmd, o) => (cmd[1] === "secret" ? missingWorker : first(cmd, o));
+  let r = await call(["deploy", "--areas", "mail", "--yes"], { runner });
+  assert.equal(r.code, 0, r.raw);
+  assert.equal(first.wrangler("deploy").length, 1);
+
+  for (const existing of [["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"], ["SETUP_CODE", "TOKEN_KEY"], []]) {
+    const again = makeRunner({ existing });
+    r = await call(["deploy", "--areas", "mail", "--yes"], { runner: again });
+    assert.equal(r.code, 0, r.raw);
+    assert.equal(again.wrangler("deploy").length, 1);
+    assert.equal(again.puts.length, 0);
+  }
+});
+
+test("deploy --yes stops over a server that was set up in the browser", async () => {
+  const runner = makeRunner({ existing: ["SETUP_CODE"] });
+  const r = await call(["deploy", "--areas", "mail", "--yes"], { runner });
+  assert.equal(r.code, 1);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.ran, false);
+  assert.match(r.json.error, /set up in the browser/);
+  assert.match(r.json.next_action, /sync your GitHub copy/);
+  assert.equal(runner.wrangler("deploy").length, 0);
+});
+
+test("deploy --yes stops when it cannot tell whether a server exists", async () => {
+  const cases = [
+    [{ code: 1, stdout: "", stderr: LOGGED_OUT }, /non-interactive environment/],
+    [{ code: 1, stdout: "", stderr: "\u2718 [ERROR] internal error [code: 10001]" }, /internal error/],
+    [{ code: 124, stdout: "", stderr: "wrangler: timed out after 600s" }, /timed out/],
+    [{ code: 0, stdout: "not a list", stderr: "" }, /could not read the output/],
+  ];
+  for (const [answer, error] of cases) {
+    const inner = makeRunner();
+    const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: async (cmd, o) => (cmd[1] === "secret" ? answer : inner(cmd, o)) });
+    assert.equal(r.code, 1);
+    assert.equal(r.json.ran, false);
+    assert.match(r.json.error, /^Nothing was deployed/);
+    assert.match(r.json.error, error);
+    assert.ok(r.json.next_action);
+    assert.equal(inner.wrangler("deploy").length, 0);
+  }
+});
+
+test("secrets when nobody is logged in shows wrangler's whole message", async () => {
+  const r = await call(["secrets"], { env: SECRET_ENV, runner: async (cmd) => (cmd[1] === "secret" ? { code: 1, stdout: "", stderr: LOGGED_OUT } : { code: 0, stdout: "", stderr: "" }) });
+  assert.equal(r.code, 1);
+  assert.match(r.json.error, /^could not list existing secrets: In a non-interactive environment, .*https:\/\/developers\.cloudflare\.com\/fundamentals\/.*CLOUDFLARE_API_TOKEN\.$/);
+});
+
 test("deploy failure names the next action and redacts secrets", async () => {
-  const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "auth failed for csecret-test-5678" } : { code: 0, stdout: "", stderr: "" });
-  const r = await call(["deploy", "--yes"], { runner: leaky, env: SECRET_ENV });
+  const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "auth failed for csecret-test-5678" } : { code: 0, stdout: cmd[1] === "secret" ? "[]" : "", stderr: "" });
+  const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: leaky, env: SECRET_ENV });
   assert.equal(r.code, 1);
   assert.ok(!r.raw.includes("csecret-test-5678"));
   assert.match(r.json.error, /\[redacted\]/);
@@ -169,7 +250,7 @@ test("deploy failure names the next action and redacts secrets", async () => {
 
 test("--name reaches deploy, secret list and secret put, and no other call is renamed", async () => {
   const runner = makeRunner();
-  await call(["deploy", "--yes", "--name", "my-hub"], { runner });
+  await call(["deploy", "--areas", "mail", "--yes", "--name", "my-hub"], { runner });
   await call(["secrets", "--name", "my-hub"], { runner, env: SECRET_ENV });
   await call(["check", "--name", "my-hub"], { runner });
   const named = runner.calls.filter((c) => ["deploy", "secret"].includes(c.cmd[1]));
@@ -184,7 +265,7 @@ test("--name reaches deploy, secret list and secret put, and no other call is re
 
 test("without --name no --name is passed", async () => {
   const runner = makeRunner();
-  await call(["deploy", "--yes"], { runner });
+  await call(["deploy", "--areas", "mail", "--yes"], { runner });
   assert.ok(runner.calls.every((c) => !c.cmd.includes("--name")));
 });
 
@@ -285,7 +366,7 @@ test("usage errors exit 2: a JSON command prints exactly one JSON object on stdo
 });
 
 test("--help on a JSON command is one JSON object with the help text; top-level --help and --version stay plain text", async () => {
-  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "secrets", "verify", "doctor", "connect"]) {
+  for (const command of ["check", "deploy", "google-steps", "microsoft-steps", "zoho-steps", "secrets", "verify", "doctor", "connect"]) {
     const r = await call([command, "--help"]);
     assert.equal(r.code, 0, command);
     assert.deepEqual([r.json.command, r.json.ok], [command, true]);
@@ -309,19 +390,19 @@ test("deploy plan and deploy failure hint carry the same KV namespace wording", 
   assert.match(KV_WORDING, /creates the OAUTH_KV KV namespace itself/);
   assert.match(KV_WORDING, /re-run deploy/);
   assert.match(KV_WORDING, /wrangler kv namespace create OAUTH_KV/);
-  const failing = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "binding OAUTH_KV failed" } : { code: 0, stdout: "", stderr: "" });
-  const r = await call(["deploy", "--yes"], { runner: failing });
+  const failing = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "binding OAUTH_KV failed" } : { code: 0, stdout: cmd[1] === "secret" ? "[]" : "", stderr: "" });
+  const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: failing });
   assert.equal(r.code, 1);
   assert.ok(r.json.next_action.includes(KV_WORDING));
 });
 
 test("deploy --yes is not blocked by invalid values meant for the secrets step, which are still redacted", async () => {
   const env = { GOOGLE_CLIENT_SECRET: "bad secret\nvalue-777", OWNER_EMAILS: "not-an-email", TOKEN_KEY: "short" };
-  let r = await call(["deploy", "--yes"], { env });
+  let r = await call(["deploy", "--areas", "mail", "--yes"], { env });
   assert.equal(r.code, 0, r.raw);
   assert.equal(r.json.url, WORKER_URL);
   const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "failed with bad secret\nvalue-777 and short" } : { code: 0, stdout: "", stderr: "" });
-  r = await call(["deploy", "--yes"], { env, runner: leaky });
+  r = await call(["deploy", "--areas", "mail", "--yes"], { env, runner: leaky });
   assert.equal(r.code, 1);
   assert.ok(!r.raw.includes("value-777") && !r.raw.includes("short"), r.raw);
 });

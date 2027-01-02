@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    # The install link has no lockfile of its own and shares tools with the root, so both move together.
+    directories: ["/", "/install-link"]
+    schedule:
+      interval: weekly
+    # Dependencies are pinned to exact versions. "increase" moves the pin and never widens it to a range.
+    versioning-strategy: increase
+    groups:
+      runtime:
+        dependency-type: production
+      development:
+        dependency-type: development
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

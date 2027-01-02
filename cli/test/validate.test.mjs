@@ -72,6 +72,16 @@ test("redaction happens before truncation", () => {
   assert.equal(redact("a secret-value b", ["secret-value"]), "a [redacted] b");
 });
 
+test("clipping keeps the end of the text and never starts inside a line", () => {
+  const lines = Array.from({ length: 40 }, (_, i) => `line ${i} of the output`);
+  const out = clip(lines.join("\n"), []).split("\n");
+  assert.deepEqual(out, lines.slice(-out.length));
+  assert.ok(out.length > 10 && out.length < 20, String(out.length));
+  const long = `Please go to https://example.test/${"a/".repeat(200)} first.`;
+  assert.equal(clip(`earlier\n${long}`, []), long);
+  assert.equal(clip("  short  \n", []), "short");
+});
+
 test("every non-empty secret value is redacted, whatever its length", () => {
   assert.equal(redact("pw=ab and c", ["ab", "c", ""]), "pw=[redacted] and [redacted]");
   assert.equal(redact("abc abcd", ["abc", "abcd"]), "[redacted] [redacted]");

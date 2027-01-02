@@ -34,6 +34,15 @@ function keyBytes(tokenKey: string | undefined): Uint8Array {
   return bytes;
 }
 
+/** Whether TOKEN_KEY is base64 of exactly 32 bytes. */
+export function tokenKeyOk(tokenKey: string | undefined): boolean {
+  try {
+    return !!keyBytes(tokenKey);
+  } catch {
+    return false;
+  }
+}
+
 /** Stored beside each sealed value for a future key change. Nothing reads it to choose a key yet. */
 export const KEY_VERSION = 1;
 

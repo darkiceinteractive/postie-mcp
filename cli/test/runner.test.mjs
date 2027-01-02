@@ -40,3 +40,8 @@ test("tee mode captures the output and echoes it as it arrives with secret value
   assert.equal(sinks.out.text, "deployed https://a.workers.dev [redacted]\n");
   assert.equal(sinks.err.text, "warn [redacted]\n");
 });
+
+test("the Windows npx fallback passes the comma-separated area list in quotes", () => {
+  const { args } = spawnOptions(["npx", "wrangler", "deploy", "--var", "POSTIE_AREAS:mail,calendar"], { platform: "win32" });
+  assert.deepEqual(args, ["wrangler", "deploy", "--var", "\"POSTIE_AREAS:mail,calendar\""]);
+});

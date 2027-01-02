@@ -1,12 +1,14 @@
-// One table of threads and who a reply to each goes to, run against both providers. The addresses are read from the draft that was stored.
+// One table of threads and who a reply to each goes to, run against every provider. The addresses are read from the draft that was stored.
 import { abortAllDurableObjects, reset } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { fake, gmailMessage, installFake, rawOf } from "./fake-google";
 import { FOLDER_IDS, MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "./fake-microsoft";
+import { ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET, ZOHO_FOLDER_IDS, zohoFake, zohoMessage } from "./fake-zoho";
 import { seed, stub } from "./helpers";
 import { MS_BASE_SCOPES, MS_SCOPES } from "../src/microsoft";
 import { isAddrSpec } from "../src/mime";
 import { bareAddress, mailboxes, splitAddresses } from "../src/tool-common";
+import { ZOHO_BASE_SCOPES } from "../src/zoho";
 
 const ME = "owner@example.test";
 const BOB = "bob@example.test";
@@ -140,6 +142,7 @@ const OUTLOOK_CASES: Case[] = [
 
 type Drafted = { to: string[]; cc: string[]; answered: string };
 interface Provider {
+  thread: string;
   link: () => Promise<unknown>;
   load: (thread: Mail[]) => void;
   /** What is on the stored draft, or null when none was made. */
@@ -150,6 +153,7 @@ interface Provider {
 const day = (i: number) => String(10 + i);
 
 const gmail: Provider = {
+  thread: "t1",
   link: () => seed(ME),
   load: (thread) => {
     const label = { sent: "SENT", junk: "SPAM", bin: "TRASH", drafts: "DRAFT" };
@@ -172,6 +176,7 @@ const gmail: Provider = {
 };
 
 const outlook: Provider = {
+  thread: "t1",
   link: async () => {
     await stub().saveMicrosoftClient(MS_CLIENT_ID, MS_CLIENT_SECRET);
     await stub().upsertAccount({ sub: `ms:id-${ME}`, email: ME, refreshToken: `msrt-${ME}`, scopes: [...MS_BASE_SCOPES, MS_SCOPES.settingsWrite], provider: "microsoft" });
@@ -198,10 +203,37 @@ const outlook: Provider = {
   calls: () => msFake.calls.length,
 };
 
+const zohoBox = () => zohoFake.mailbox(ME).messages;
+let zohoCallsBefore = 0;
+const zoho: Provider = {
+  thread: "7",
+  link: async () => {
+    await stub().saveZohoClient(ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET);
+    zohoFake.codes.zc = { zuid: 7700001, email: ME, scope: ZOHO_BASE_SCOPES.join(" ") };
+    const r = await stub().linkZoho("zc", "https://example.com/zoho/callback", ZOHO_BASE_SCOPES, "au");
+    if ("error" in r) throw new Error(r.error);
+  },
+  load: (thread) => {
+    const folder = { sent: "sent", junk: "spam", bin: "trash", drafts: "drafts" } as const;
+    zohoBox().push(...thread.map((m, i) => ({
+      ...zohoMessage({ id: String(900 + i), thread: "7", folder: m.in ? folder[m.in] : "inbox", from: m.from, to: m.to ?? "", cc: m.cc, subject: "Plan", body: "x", date: `2026-11-${day(i)}T09:00:00Z`, headers: m.replyTo ? { "reply-to": m.replyTo } : {} }),
+    })));
+    zohoCallsBefore = zohoFake.calls.length;
+  },
+  draft: () => {
+    const d = zohoBox().find((m) => m.folderId === ZOHO_FOLDER_IDS.drafts && !m.messageId.startsWith("90"));
+    if (!d) return null;
+    const on = (list: string) => list.split(",").map((x) => /&lt;(.*)&gt;/.exec(x)?.[1]).filter((x) => x !== undefined);
+    return { to: on(d.toAddress), cc: on(d.ccAddress), answered: d.headers["In-Reply-To"].replace(/<90(\d)@.*/, "<m$1@example.test>") };
+  },
+  calls: () => zohoFake.calls.length - zohoCallsBefore,
+};
+
 beforeAll(installFake);
 beforeEach(async () => {
   fake.reset();
   msFake.reset();
+  zohoFake.reset();
   await reset();
   await abortAllDurableObjects();
 });
@@ -209,7 +241,7 @@ beforeEach(async () => {
 async function check(provider: Provider, c: Case, reply_all: boolean, extra: Record<string, unknown> = {}) {
   await provider.link();
   provider.load(c.thread);
-  const r = await stub().callTool("reply_draft", { account: "default", thread_id: "t1", body: "ok", reply_all, ...extra }, "https://example.com");
+  const r = await stub().callTool("reply_draft", { account: "default", thread_id: provider.thread, body: "ok", reply_all, ...extra }, "https://example.com");
   expect(provider.calls()).toBeLessThanOrEqual(5);
   if (c.refused) {
     expect(r.ok, r.text).toBe(false);
@@ -231,6 +263,7 @@ describe.each([
   ["Gmail", gmail, {}],
   ["Outlook", outlook, {}],
   ["Outlook with an HTML body", outlook, { html_body: "<p>ok</p>" }],
+  ["Zoho Mail", zoho, {}],
 ] as [string, Provider, Record<string, unknown>][])("who a reply goes to on %s", (_name, provider, extra) => {
   describe.each([false, true])("with reply_all %s", (reply_all) => {
     it.each(CASES)("$what", (c) => check(provider, c, reply_all, extra));
@@ -360,13 +393,13 @@ describe("update_draft on a Gmail draft", () => {
     fake.draftBody = { ...fake.draftBody, headers: [{ name: "To", value: to }, { name: "Subject", value: "Plan" }] };
     const r = await stub().callTool("update_draft", { account: "default", draft_id: "d1", body: "new" }, "https://example.com");
     const put = fake.calls.find((c) => c.method === "PUT");
-    return { ok: r.ok, text: r.text, to: put && /^To: (.*)\r$/m.exec(rawOf(put as { body: unknown }))?.[1] };
+    return { ok: r.ok, text: r.text, to: put && /^To: (.*)\r$/m.exec(rawOf(put as { body: unknown }).replace(/\r\n(?=[ \t])/g, ""))?.[1] };
   };
 
   it.each([
-    [`"Bob <bob@old.test>" <${BOB}>, "Carol <Accounts>" <${CAROL}>`, `${BOB}, ${CAROL}`],
-    [`Team: ${CAROL}, Dan <${DAN}>;`, `${CAROL}, ${DAN}`],
-    [`Bob :( <${BOB}>`, BOB],
+    [`"Bob <bob@old.test>" <${BOB}>, "Carol <Accounts>" <${CAROL}>`, `"Bob <bob@old.test>" <${BOB}>, "Carol <Accounts>" <${CAROL}>`],
+    [`Team: ${CAROL}, Dan <${DAN}>;`, `${CAROL}, "Dan" <${DAN}>`],
+    [`Bob :( <${BOB}>`, `"Bob :(" <${BOB}>`],
   ])("keeps the people in %s", async (written, to) => expect(await update(written)).toMatchObject({ ok: true, to }));
 
   it.each([[`"Carol", ${BOB}`, "Carol"], [`Carol <${CAROL}> Dan <${DAN}>`, CAROL]])("is refused and names who would be lost, for %s", async (written, lost) => {

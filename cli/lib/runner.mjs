@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { redact } from "./validate.mjs";
 
 // Characters allowed in an argument when a shell is involved (npx on Windows).
-const SAFE_SHELL_ARG = /^[A-Za-z0-9_.:=/@-]+$/;
+const SAFE_SHELL_ARG = /^[A-Za-z0-9_.:=/@,-]+$/;
 
 /**
  * The file, arguments and spawn options for a command. Pure, so the Windows rule can be tested anywhere.
@@ -18,6 +18,8 @@ export function spawnOptions(cmd, { cwd, env, mode = "capture", platform = proce
     for (const a of args) {
       if (!SAFE_SHELL_ARG.test(a)) throw new Error(`refusing to run npx through a shell with an unsafe argument: ${JSON.stringify(a)}`);
     }
+    // cmd.exe reads a bare comma as a separator.
+    args = args.map((a) => (a.includes(",") ? `"${a}"` : a));
     file = "npx.cmd";
     opts.shell = true;
   }

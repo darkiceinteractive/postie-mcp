@@ -160,6 +160,8 @@ test("secrets puts nothing on a server set up in the browser, so its token key i
     assert.match(r.json.error, /set up in the browser.*kept on the server/);
     assert.match(r.json.next_action, /sync your GitHub copy/);
     assert.match(r.json.next_action, /secrets --rotate-token-key.*linked again.*app secrets.*webhook/);
+    // Without them that command stops at once, as the server holds none of these values as secrets.
+    assert.match(r.json.next_action, /set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, OWNER_EMAILS in the environment and run/);
   }
 });
 

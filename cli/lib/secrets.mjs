@@ -1,6 +1,6 @@
 // Sets the server's secrets with `wrangler secret put`, passing each value on stdin and never as an argument.
 // Each name ends up set, replaced, kept, generated or rotated. TOKEN_KEY is replaced only on request, because that forces every linked account to be linked again.
-import { SECRET_NAMES, GENERATED, genKey, clip } from "./validate.mjs";
+import { SECRET_NAMES, GENERATED, REQUIRED_FROM_USER, genKey, clip } from "./validate.mjs";
 import { wr, parseSecretNames, isWorkerMissing, errorReason } from "./wrangler.mjs";
 
 // Wording for refusing to replace an existing TOKEN_KEY without --rotate-token-key.
@@ -17,7 +17,7 @@ export function browserSetupRefusal(ctx, names, rotate = false) {
   return {
     ok: false,
     error: "This server was set up in the browser, and its token key is kept on the server. The installer must not set a new one, so no secrets were set",
-    next_action: `To update it, sync your GitHub copy of the project and let Cloudflare redeploy it. To replace the key anyway, run \`${command}\`: every linked account must then be linked again, and saved Microsoft app secrets and webhook signing secrets can no longer be read`,
+    next_action: `To update it, sync your GitHub copy of the project and let Cloudflare redeploy it. To replace the key anyway, set ${REQUIRED_FROM_USER.join(", ")} in the environment and run \`${command}\`: every linked account must then be linked again, and saved Microsoft and Zoho app secrets and webhook signing secrets can no longer be read`,
   };
 }
 

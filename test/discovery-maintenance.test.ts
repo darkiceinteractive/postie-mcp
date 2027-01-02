@@ -3,9 +3,8 @@ import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { expect, it } from "vitest";
-import { describeOnce, discoveryResponse } from "../src/mcp-discovery";
-import { peekEnvelope } from "../src/mcp";
-import { TOOLS } from "../src/tools";
+import { mcpResponse, prepareMcp } from "../src/mcp-transport";
+import { TOOLS, describeOnce } from "../src/tools";
 
 it("reuses only tool descriptions and preserves every SDK schema, title and annotation", async () => {
   const reference = createMcpHandler(async () => {
@@ -39,7 +38,7 @@ it("honours encoding preferences, keeps other Vary entries and never double comp
   ] as const) {
     const req = new Request("https://example.test/mcp", { headers: { "accept-encoding": encoding } });
     const source = new Response(content, { headers: { vary: "Origin", "content-length": String(content.length) } });
-    const response = discoveryResponse(req, source);
+    const response = mcpResponse(req, source, true);
     expect(response.headers.get("vary")).toContain("Origin");
     expect(response.headers.get("content-encoding")).toBe(compress ? "gzip" : null);
     if (compress) expect(response.headers.has("content-length")).toBe(false);
@@ -47,20 +46,33 @@ it("honours encoding preferences, keeps other Vary entries and never double comp
     expect(await new Response(stream).text()).toBe(content);
   }
   const request = new Request("https://example.test/mcp", { headers: { "accept-encoding": "gzip" } });
-  for (const res of [new Response(null, { status: 204 }), new Response("missing", { status: 404 }), new Response("encoded", { headers: { "content-encoding": "br" } })]) {
-    expect(discoveryResponse(request, res)).toBe(res);
+  for (const [res, status, encoding, body] of [
+    [new Response(null, { status: 204 }), 204, null, ""],
+    [new Response("missing", { status: 404 }), 404, null, "missing"],
+    [new Response("encoded", { headers: { "content-encoding": "br" } }), 200, "br", "encoded"],
+  ] as const) {
+    const response = mcpResponse(request, res, true);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-encoding")).toBe(encoding);
+    expect(await response.text()).toBe(body);
   }
 });
 
-it("leaves malformed, missing and oversized bodies for the SDK to handle", async () => {
-  for (const body of [null, "{", " ".repeat(65_537)]) {
-    const request = new Request("https://example.test/mcp", { method: "POST", body });
-    expect(await peekEnvelope(request)).toBeNull();
+const post = (body: BodyInit | null) => new Request("https://example.test/mcp", {
+  method: "POST", headers: { "content-type": "application/json" }, body,
+});
+
+it("leaves malformed and missing bodies for the SDK to handle", async () => {
+  for (const body of [null, "{"]) {
+    const prepared = await prepareMcp(post(body));
+    expect(prepared).not.toBeInstanceOf(Response);
+    const { request, message } = prepared as Exclude<typeof prepared, Response>;
+    expect(message).toEqual({});
     expect(await request.text()).toBe(body ?? "");
   }
 });
 
-it("bounds inspection by actual bytes and leaves streamed input intact for the SDK", async () => {
+it("reads streamed input split inside a character and leaves it intact for the SDK", async () => {
   const payload = JSON.stringify({ method: "tools/list", id: "é" });
   const encoder = new TextEncoder();
   for (const length of [65_536, 65_537]) {
@@ -74,9 +86,12 @@ it("bounds inspection by actual bytes and leaves streamed input intact for the S
         controller.close();
       },
     });
-    const request = new Request("https://example.test/mcp", { method: "POST", body });
+    const request = post(body);
     expect(request.headers.has("content-length")).toBe(false);
-    expect(await peekEnvelope(request)).toEqual(length === 65_536 ? JSON.parse(payload) : null);
-    expect(await request.json()).toEqual(JSON.parse(payload));
+    const prepared = await prepareMcp(request);
+    expect(prepared).not.toBeInstanceOf(Response);
+    const ready = prepared as Exclude<typeof prepared, Response>;
+    expect(ready.message).toEqual(JSON.parse(payload));
+    expect(await ready.request.json()).toEqual(JSON.parse(payload));
   }
 });

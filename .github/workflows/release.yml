@@ -1,4 +1,6 @@
-name: Stage stable npm release
+name: Publish npm release
+
+# Publishing the GitHub release is the owner's approval. The jobs below make every later check, and no one is asked again. See docs/release.md.
 
 on:
   release:
@@ -11,18 +13,56 @@ concurrency:
   group: postie-npm-release
   cancel-in-progress: false
 
-env:
-  TAG: ${{ github.event.release.tag_name }}
-  PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
-  POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
-
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      integrity: ${{ steps.pack.outputs.integrity }}
+      integrity: ${{ steps.check.outputs.integrity }}
+      channel: ${{ steps.release.outputs.channel }}
     steps:
+      - name: Require an owner release
+        if: >-
+          github.repository != 'darkiceinteractive/postie-mcp' ||
+          github.ref_type != 'tag' ||
+          vars.POSTIE_RELEASE_OWNER_ID == '' ||
+          github.actor_id != vars.POSTIE_RELEASE_OWNER_ID ||
+          github.triggering_actor != github.actor
+        run: |
+          echo "::error::Only the configured owner may publish a release."
+          exit 1
+      - name: Wait for a passing CI run of the tagged commit
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # CI starts at the merge, so it can still be going, or not be listed yet, when the release is published.
+          idle=0
+          for _ in $(seq 1 100); do
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"' || echo "0 unknown")"
+            going=""
+            while read -r run status conclusion; do
+              if [ "$conclusion" = "success" ]; then
+                passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq 'any(.jobs[]; .name == "check" and .conclusion == "success")' || true)"
+                if [ "$passed" = "true" ]; then
+                  echo "The check job passed for $GITHUB_SHA in run $run."
+                  exit 0
+                fi
+                if [ "$passed" != "false" ]; then going="$run"; fi
+              elif [ -n "$run" ] && [ "$status" != "completed" ]; then
+                going="$run"
+              fi
+            done <<< "$runs"
+            # GitHub has taken 2 minutes to list a run, so it gets 10. A failed one gets 2, in case it is started again.
+            if [ -n "$going" ]; then idle=0; else idle=$((idle + 1)); fi
+            if [ "$idle" -gt "$([ -n "$runs" ] && echo 8 || echo 40)" ]; then break; fi
+            sleep 15
+          done
+          echo "::error::No CI run with a passing check job was found for $GITHUB_SHA. When CI has passed on this commit, choose Re-run all jobs."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -31,34 +71,53 @@ jobs:
         with:
           node-version: 26.13.0
           package-manager-cache: false
-      - run: node scripts/verify-release.mjs
+      - name: Verify release tag, source and channel
+        id: release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
+          POSTIE_ALPHA_1_SHA: ${{ vars.POSTIE_ALPHA_1_SHA }}
+          POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
+        run: |
+          channel="$(node scripts/verify-release.mjs)"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - run: npm audit --omit=dev --audit-level=high
       - run: npm ci
-      - run: npm run check
-      - name: Record the checked package integrity
-        id: pack
-        shell: bash
-        run: |
-          archive="$(npm pack --ignore-scripts --offline --silent)"
-          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+      - id: check
+        env:
+          POSTIE_FETCH_DEPENDENCIES: '1'
+        run: npm run check:release
+      - name: Check the performance budget
+        run: npm run perf
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: performance-report
+          path: dist/perf-report.json
+          if-no-files-found: warn
+      - name: Prove the live runner against local fakes
+        run: npm run test:live:local
 
-  stage:
+  publish:
     needs: verify
-    if: >-
-      needs.verify.outputs.integrity != '' &&
-      github.repository == 'darkiceinteractive/postie-mcp' &&
-      github.ref_type == 'tag' && !github.event.release.prerelease &&
-      vars.POSTIE_RELEASE_OWNER_ID != '' &&
-      github.actor_id == vars.POSTIE_RELEASE_OWNER_ID &&
-      github.triggering_actor == github.actor
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     environment: npm
     permissions:
       contents: read
       id-token: write
     steps:
+      # A failing step and not a condition on the job, because a run whose publish job is skipped still looks like a success.
+      - name: Require an owner release
+        if: >-
+          github.repository != 'darkiceinteractive/postie-mcp' ||
+          github.ref_type != 'tag' ||
+          vars.POSTIE_RELEASE_OWNER_ID == '' ||
+          github.actor_id != vars.POSTIE_RELEASE_OWNER_ID ||
+          github.triggering_actor != github.actor
+        run: |
+          echo "::error::Only the configured owner may publish a release."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -68,13 +127,33 @@ jobs:
           node-version: 26.13.0
           package-manager-cache: false
           registry-url: https://registry.npmjs.org
-      - name: Recheck the release and stage the same archive for maintainer approval
-        shell: bash
+      - name: Reproduce the tested tarball and publish it
         env:
           EXPECTED: ${{ needs.verify.outputs.integrity }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ toJSON(github.event.release.prerelease) }}
+          POSTIE_ALPHA_1_SHA: ${{ vars.POSTIE_ALPHA_1_SHA }}
+          POSTIE_RELEASE_OWNER_ID: ${{ vars.POSTIE_RELEASE_OWNER_ID }}
         run: |
-          node scripts/verify-release.mjs
-          archive="$(npm pack --ignore-scripts --offline --silent)"
-          actual="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
-          test "$actual" = "$EXPECTED"
-          npm stage publish --ignore-scripts --access public --tag latest "./$archive"
+          test "$(node scripts/verify-release.mjs)" = "$CHANNEL"
+          node scripts/npm-release.mjs publish
+
+  # Runs the package from npm, so it has no right to publish.
+  confirm:
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - name: Wait until npm gives out the tested package, and run it
+        env:
+          EXPECTED: ${{ needs.verify.outputs.integrity }}
+          CHANNEL: ${{ needs.verify.outputs.channel }}
+        run: node scripts/npm-release.mjs confirm

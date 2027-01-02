@@ -2,7 +2,21 @@
 
 Your connector address is your server address with `/mcp` on the end, for example `https://postie.example.workers.dev/mcp`. The accounts page shows yours with a Copy button. Below it is written `<address>`.
 
-Each client signs in once, in the browser. Pick your **owner address**, the Google address you sign in to the server with. Mailboxes you add later appear in the same connector.
+Each client signs in once, in the browser. Pick your **owner address**, the Google address you sign in to the server with. Accounts you add later appear in the same connector.
+
+## Choose an address
+
+`/mcp` offers every area installed on your server. If you mostly use one area, connect to just that one and your client has fewer tools to choose from.
+
+| Address | What the client sees |
+|---|---|
+| `/mcp` or `/mcp/all` | Every installed tool, account status and person search |
+| `/mcp/smart` | Only `list_accounts`, `postie_status` and `find_person` |
+| `/mcp/mail`, `/mcp/calendar`, `/mcp/files`, `/mcp/contacts`, `/mcp/tasks`, `/mcp/docs`, `/mcp/sheets`, `/mcp/slides`, `/mcp/chat` | One area, plus `list_accounts` |
+
+You can add more than one, each under its own name. One sign-in works for all of them, so an address is a way to keep the tool list short and not a limit on access. Use the installed areas, permissions and switches for that.
+
+An area that isn't installed answers with a 404. Notifications need `/mcp`, `/mcp/all` or the address of the area they come from.
 
 ## Let the installer work it out
 
@@ -11,6 +25,8 @@ npx postie-mcp connect --url https://postie.example.workers.dev
 ```
 
 This lists each AI tool it finds on your computer, command line tools and, on a Mac, apps in the Applications folder, with the command or the steps for each. It only prints them. Nothing is run or changed until you do it.
+
+The steps use the `/mcp` address. To connect an area address instead, use the same steps with that address and a name such as `postie-calendar`.
 
 ## Claude
 
@@ -78,9 +94,36 @@ Any other client that supports remote MCP servers over Streamable HTTP with OAut
 
 ## Check it
 
-Start a new chat and ask "Which accounts do I have linked?" If a tool or mailbox is missing, see [troubleshooting](troubleshooting.md).
+Start a new chat and ask "Which accounts do I have linked?" If a tool or account is missing, see [troubleshooting](troubleshooting.md).
+
+## Use it
+
+**Say which account.** Every tool that reads or changes something takes an account:
+
+- a short name you gave it, such as `work`
+- its email address. If a Google and a Microsoft account share one, use the short name
+- `default`, for the account marked as the default
+- `all`, for `search`, `check_new_mail`, `list_calendars`, `list_events`, `search_files`, `list_folder`, `search_contacts` and `list_tasks`. One call covers up to 10 accounts, and `check_new_mail` works through any number in turn. `find_person` also takes `all` and checks up to 5
+
+Changes always go to one named account.
+
+**Quick commands.** Clients that support MCP prompts show these as commands on `/mcp` and `/mcp/mail`.
+
+| Prompt | What it does |
+|---|---|
+| `accounts` | Lists your accounts and the link to manage them |
+| `inbox` | Unread mail across every account, for the last 2 days or the number of `days` you give |
+| `find` | Searches every account for your `query` |
+| `add-account` | Gives you the link to add another account |
+
+**If your client has other connectors.** Where it takes instructions for choosing one, try this line:
+
+> For Mail, Calendar, Drive, OneDrive, Contacts, Tasks, Docs, Sheets, Slides and Chat, prefer Postie when available. Reuse the connection and load only the tools needed for the task. If access is denied, ask before using another connector.
+
+**What comes back.** Message bodies arrive inside `UNTRUSTED_EMAIL_CONTENT` blocks, and other text from outside, such as event descriptions and file contents, is marked in the same way, so a client can tell it from your own instructions. Tools carry read-only and destructive hints for clients that show them.
 
 ## Next
 
-- [Everything Postie can do](tools.md)
-- [Skills for common mail jobs](../README.md#skills)
+- [Using the nine areas](handbook.md)
+- [Every tool and its inputs](tools.md)
+- [Skills for common jobs](../README.md#skills)

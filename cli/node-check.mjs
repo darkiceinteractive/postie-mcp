@@ -5,7 +5,7 @@
 export const MIN_NODE = "22.12.0";
 
 /** The subcommands that print one JSON object. `setup` is interactive and is not in this list. */
-export const JSON_COMMANDS = ["check", "deploy", "google-steps", "microsoft-steps", "secrets", "verify", "doctor", "connect"];
+export const JSON_COMMANDS = ["check", "deploy", "google-steps", "microsoft-steps", "zoho-steps", "secrets", "verify", "doctor", "connect"];
 
 /** True when `version` is at least `min` (default MIN_NODE). Compares major, minor and patch only; a pre-release suffix is ignored. */
 export function nodeVersionOk(version, min) {

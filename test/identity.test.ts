@@ -6,7 +6,7 @@ import { idToken } from "./fake-google";
 describe("Google identity", () => {
   it("keeps a Google-hosted profile picture", () => {
     const id = identityFromIdToken(env as never, idToken({ sub: "1", email: "Pat@Example.test", picture: "https://lh3.googleusercontent.com/a/abc=s96-c" }));
-    expect(id).toEqual({ sub: "1", email: "pat@example.test", picture: "https://lh3.googleusercontent.com/a/abc=s96-c" });
+    expect(id).toEqual({ sub: "1", email: "pat@example.test", workspace: false, picture: "https://lh3.googleusercontent.com/a/abc=s96-c" });
   });
 
   it("ignores a picture that is not on Google's image host", () => {

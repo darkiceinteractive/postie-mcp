@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { KvStore } from "../selfhost/kv.js";
-import { safeAssetPath } from "../selfhost/path-guard.js";
+import { publicOrigin, safeAssetPath } from "../selfhost/path-guard.js";
 import { stub } from "./helpers";
 
 describe("selfhost asset path guard", () => {
@@ -15,6 +15,17 @@ describe("selfhost asset path guard", () => {
     for (const p of ["/../etc/passwd", "/a/%2e%2e/b", "/a%2F..%2Fb", "/a\\b", "/a%5Cb", "/a%00b", "/%zz", "/%252e%252e/x", "/a%255cb"]) {
       expect(safeAssetPath(p), p).toBeNull();
     }
+  });
+});
+
+describe("selfhost PUBLIC_URL", () => {
+  it("gives the origin of a full http or https address", () => {
+    expect(publicOrigin("https://mail.example.test/some/path")).toBe("https://mail.example.test");
+    expect(publicOrigin("http://127.0.0.1:8787")).toBe("http://127.0.0.1:8787");
+  });
+
+  it("refuses anything else instead of failing on every request", () => {
+    for (const value of ["mail.example.test", "mail.example.test:8787", "https://", "ftp://mail.example.test", "/mail", " "]) expect(publicOrigin(value), value).toBeNull();
   });
 });
 

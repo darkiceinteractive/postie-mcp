@@ -2,7 +2,8 @@
 // Both prove identity with Google (google.ts) and allow only addresses in OWNER_EMAILS. The first owner sign-in marks the server claimed in the Hub.
 // Tokens for MCP clients are issued by the OAuth provider library; this file runs the consent and upstream steps.
 import { AuthorizationError, CimdFetchError, authorizationErrorRedirect, type ConsentDescription } from "@cloudflare/workers-oauth-provider";
-import { randomToken } from "./crypto";
+import { randomToken, tokenKeyOk } from "./crypto";
+import { installedAreas } from "./features";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import { setupState } from "./setup";
 import { GoogleAuthError, authUrl, exchangeCode, identityFromIdToken } from "./google";
@@ -20,11 +21,16 @@ const redirect = (location: string, headers: Headers = new Headers()) => {
 };
 
 // Consent page body. Every value the client supplied is escaped, and the page says whether the client's name is verified.
-function consentPage(d: ConsentDescription, handle: string): string {
+function consentPage(d: ConsentDescription, handle: string, env: Env): string {
+  const areas = installedAreas(env);
+  const events = areas.some(area => area.id === "mail" || area.id === "calendar");
   const origin = d.clientDomain
     ? `Published by <strong>${escapeHtml(d.clientDomain)}</strong>.`
     : "This app registered itself, so its name is not verified.";
-  return `<p><strong>${escapeHtml(d.clientName)}</strong> wants to use your mail accounts.</p>
+  return `<p><strong>${escapeHtml(d.clientName)}</strong> wants access to Postie.</p>
+<p><strong>Currently installed</strong> ${escapeHtml(areas.map(area => area.label).join(", ") || "None")}</p>
+<p>Approval applies to all connector addresses on this server. The app can read and change data across linked accounts as allowed by their permissions and switches, including access you enable later.</p>
+${events ? "<p>The app can also subscribe to notifications by webhook for permitted accounts.</p>" : ""}
 <p>${origin} Access will be sent to <strong>${escapeHtml(d.redirectHost)}</strong>.</p>
 ${d.redirectIsLoopback ? "<p><strong>This sends access to an app on your computer.</strong> Continue only if you just started signing in from it.</p>" : ""}
 <p>Next you will sign in with Google to prove you are the owner. Nothing is shared with the app until you do.</p>
@@ -39,10 +45,10 @@ function errorPage(e: unknown): Response {
   throw e;
 }
 
-// Null when all required secrets are set. Otherwise a redirect to the home page, which shows setup (GET while setup is open), or else a 503 page listing the names, never the values.
+// Null when all required secrets are set and TOKEN_KEY can be used. Otherwise a redirect to the home page, which shows setup (GET while setup is open), or else a 503 page listing the names, never the values.
 function notReady(env: Env, request: Request): Response | null {
   const missing = missingSecrets(env);
-  if (!missing.length) return null;
+  if (!missing.length) return tokenKeyOk(env.TOKEN_KEY) ? null : page("Setup needed", "<p>The secret TOKEN_KEY is not valid. Set it to base64 of exactly 32 bytes.</p>", 503);
   if (request.method === "GET" && setupState(env) === "open") return redirect("/");
   return page("Setup needed", `<p>These secrets are not set: ${escapeHtml(missing.join(", "))}.</p>`, 503);
 }
@@ -57,14 +63,15 @@ export async function handleAuthorize(request: Request, env: Env): Promise<Respo
       const authRequest = await oauth.parseAuthRequest(request);
       const details = await oauth.describeConsent(authRequest);
       const consent = await oauth.beginConsent(authRequest);
-      const res = page("Allow access", consentPage(details, consent.handle), 200, false);
+      const res = page("Allow access", consentPage(details, consent.handle, env), 200, false);
       for (const [k, v] of consent.headers) res.headers.append(k, v);
       // This page loads no script, so its policy allows none.
       res.headers.set("content-security-policy", "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'");
       return res;
     }
     if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-    const form = await request.formData();
+    const form = await request.formData().catch(() => null);
+    if (!form) return page("Cannot continue", "<p>The form could not be read.</p>", 400);
     const handle = String(form.get("handle") ?? "");
     if (form.get("decision") !== "approve") {
       const denied = await oauth.denyConsent(request, handle);

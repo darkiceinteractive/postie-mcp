@@ -8,9 +8,23 @@ The installer, `npx postie-mcp`, deploys Postie to your own Cloudflare account a
 npx postie-mcp
 ```
 
-It checks your Cloudflare sign-in, deploys the server, walks you through the Google steps with the exact values for your address, stores your secrets, checks the server answers and shows how to connect your AI client.
+It checks your Cloudflare sign-in, asks which [areas](#areas) to install, deploys the server, walks you through the Google steps with the exact values for your address, stores your secrets, checks the server answers and shows how to connect your AI client. Before it deploys it shows the plan and waits for your yes.
 
-To update a server you set up this way, run `npx postie-mcp@latest`. It keeps your settings and linked accounts. For a server set up with the button, see [updating](#updating).
+To update a server you set up this way, see [updating](#updating). It stops without changing anything on a server set up with the button, and when it cannot check whether a server already exists.
+
+## Areas
+
+Postie has nine areas: `mail`, `calendar`, `files`, `contacts`, `tasks`, `docs`, `sheets`, `slides` and `chat`. The guided setup asks for a list separated by commas, or `all`. Press Enter to install Mail only.
+
+An area you leave out is switched off on the server, for every account. When you run the installer on a server you already have, name every area you want to keep. It doesn't read the areas already installed.
+
+To skip the question, pass the list:
+
+```bash
+npx postie-mcp --areas mail,calendar,files
+```
+
+Installing an area doesn't give it access to anything. Each account still needs the provider's permission for it, see [services and permissions](setup.md#services-and-permissions).
 
 ## Commands for scripts and agents
 
@@ -19,9 +33,10 @@ Every other command prints one JSON object, with `ok` and `next_action`, so a sc
 | Command | What it does |
 |---|---|
 | `check` | Checks Node.js, Wrangler and your Cloudflare sign-in |
-| `deploy` | Shows what will be deployed. Add `--yes` to deploy it |
-| `google-steps --url <url>` | The Google Cloud steps, with the values for your server |
+| `deploy --areas <list>` | Shows what will be deployed. Add `--yes` to deploy it |
+| `google-steps --url <url>` | The Google Cloud steps, with the values for your server. Add `--areas` to see only the APIs and scopes you need |
 | `microsoft-steps --url <url>` | The Microsoft Entra steps, with the values for your server |
+| `zoho-steps --url <url>` | The Zoho API Console steps, with the values for your server |
 | `secrets` | Stores your secrets, read from the environment or from JSON with `--stdin` |
 | `verify --url <url>` | Checks a running server |
 | `doctor --url <url>` | Runs `check` and `verify` and reports the first broken step |
@@ -29,21 +44,23 @@ Every other command prints one JSON object, with `ok` and `next_action`, so a sc
 
 | Option | What it does |
 |---|---|
-| `--name <worker>` | The Worker name, if you don't want the default `postie` |
-| `--rotate-token-key` | With `secrets`, replaces the encryption key. Every mailbox then has to be added again |
+| `--areas <list>` | The areas to install, separated by commas, or `all`. Works with the guided setup, `deploy` and `google-steps`. `deploy` stops without it |
+| `--name <worker>` | The Worker name, if you don't want the default `postie`. Use the same name for `deploy`, `secrets` and later updates |
+| `--rotate-token-key` | With `secrets`, [replaces the encryption key](setup.md#replacing-the-token-key). Every account then has to be added again |
+| `--allow-replace` | With `deploy`, needed only by a prerelease of the installer, to confirm it may replace a Worker |
 | `--help`, `--version` | Help, and the installed version |
 
-Exit codes: `0` ok, `1` a check failed, `2` a usage error.
+Exit codes: `0` ok, `1` a check failed or your approval is needed, `2` a usage error.
 
 ```bash
 npx postie-mcp doctor --url https://postie.example.workers.dev
 ```
 
-Secret values are never accepted as arguments and never printed.
+`secrets` takes `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_EMAILS` and, if you want to choose it yourself, `TOKEN_KEY`. Secret values are never accepted as arguments and never printed.
 
 ## Server settings
 
-The guided setup or the setup page fills in the first four for you. The rest are optional, apart from `SETUP_CODE`, which the button asks for. Add optional ones in the Cloudflare dashboard as type Secret, so they stay when you update.
+The guided setup or the setup page fills in the first four for you. The rest are optional, apart from `SETUP_CODE`, which the button asks for. Add optional ones in the Cloudflare dashboard, as type Secret for anything private. Variables and secrets set there stay when you update.
 
 | Name | What it is |
 |---|---|
@@ -51,25 +68,34 @@ The guided setup or the setup page fills in the first four for you. The rest are
 | `TOKEN_KEY` | The encryption key for stored tokens: base64 of 32 random bytes |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Your Google OAuth client |
 | `SETUP_CODE` | Used with the Deploy to Cloudflare button in place of the four above. You enter the owner address and Google values on the setup page, and the encryption key is made for you |
+| `POSTIE_AREAS` | The installed [areas](#areas), separated by commas, or `all`. The installer sets it each time it deploys. Without it, as on a server set up with the button, all nine are offered. A list with a mistake in it switches every area off |
 | `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | Optional. Your Microsoft Entra app, if you'd rather not paste it on the accounts page |
+| `ZOHO_CLIENT_ID`, `ZOHO_CLIENT_SECRET` | Optional. Your Zoho API Console client, if you'd rather not paste it on the accounts page |
 | `PUBLIC_URL` | Optional on Cloudflare. The public HTTPS address of the server |
 | `SUBREQUEST_BUDGET` | Optional. How many outgoing calls one request may make, from 30 to 5000. The default of 36 suits the free Workers plan. Raise it on the paid plan for fuller results when searching every account |
+| `CALENDAR_PUSH` | Optional and experimental. Set it to `1`, with `PUBLIC_URL`, to let Google and Microsoft [tell the server about calendar changes](events.md#calendar-subscription-behaviour) |
+
+If `POSTIE_AREAS` holds a list, an area added by a later version stays off until you add it.
 
 ## Updating
 
 Update the same way you set up:
 
-- **With the command:** run `npx postie-mcp@latest`. If you used `--name`, pass the same name again.
-- **With the button:** bring the latest version of this repository into your copy on GitHub, and Cloudflare redeploys it.
+- **With the command:** run `npx postie-mcp@latest` and name every area you want to keep. If you used `--name`, pass the same name again.
+- **With the button:** bring the latest version of this repository into your copy on GitHub, and Cloudflare redeploys it. Don't run the command on this server. It keeps its own encryption key, and the installer stops rather than replace it.
 
-Either way your settings and linked accounts stay.
+Either way your settings and linked accounts stay. Coming from 0.2, read [what changes](../CHANGELOG.md#upgrading-from-02) first. To go back, see [rollback](release.md#rollback).
 
-## Self-hosting with Docker
+## Standalone with Docker
 
-Postie also runs on Cloudflare's open source runtime, `workerd`, outside Cloudflare. The repository has a `Dockerfile` for it. This route is experimental.
+Postie also runs on Cloudflare's open source runtime, `workerd`, outside Cloudflare. The repository has a `Dockerfile` for it, which builds on x64 and arm64. This route is experimental.
 
 ```bash
 docker build -t postie .
 ```
 
-Give the container `OWNER_EMAILS`, `TOKEN_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `PUBLIC_URL` as environment variables. It listens on port 8787 and keeps its data in `/data`. `PUBLIC_URL` has to be an HTTPS address your AI client can reach, and the server refuses requests until it is set.
+Give the container `OWNER_EMAILS`, `TOKEN_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `PUBLIC_URL` as environment variables. You can give it a `SETUP_CODE` in place of the first four and finish on the setup page. Every other setting in the [table above](#server-settings) works here too. Settings are read when the server starts, so restart it after a change.
+
+It listens on port 8787 and keeps its data in `/data`, so mount a volume there. `PUBLIC_URL` has to be a full HTTPS address your AI client can reach, such as `https://mail.example.com`, and the server refuses requests until it is set. A proxy or tunnel in front of the server can pass plain HTTP to it.
+
+Without Docker, build and start it from a checkout as described in [CI](ci.md#what-each-job-proves).

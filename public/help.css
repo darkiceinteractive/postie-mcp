@@ -1,0 +1,24 @@
+* { box-sizing: border-box }
+:root { color-scheme: light dark; --paper: light-dark(#fafaf7, #102025); --ink: light-dark(#17363d, #eff6f3); --accent: light-dark(#066156, #80e0c8); --line: light-dark(#c5d4ce, #476461) }
+body { background: var(--paper); color: var(--ink); font: 1rem/1.55 system-ui, sans-serif; max-width: 52rem; margin: auto; padding: 1.5rem 1.25rem 4rem }
+header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 1rem }
+a { color: var(--accent); font-weight: 750; font-size: 1.2rem }
+h1 { font-size: clamp(2rem, 6vw, 3rem); line-height: 1.1; letter-spacing: -.04em; margin: 2.5rem 0 0 }
+h2 { margin: 2rem 0 .65rem }
+form:not([hidden]) { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; margin: 1.5rem 0 0 }
+label { flex: 1 1 8rem; font-weight: 600 }
+label:first-child { flex: 3 1 18rem }
+button, input, select { font: inherit; border: 1px solid var(--accent); border-radius: .4rem; padding: 0 .75rem; height: 3rem; margin-top: .35rem; min-width: 0 }
+input, select { display: block; width: 100%; font-weight: 400 }
+button { background: var(--accent); color: var(--paper); font-weight: 650; cursor: pointer }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
+[role=status] { color: var(--accent) }
+details { border-bottom: 1px solid var(--line); overflow-wrap: anywhere; scroll-margin-top: 1rem }
+summary { cursor: pointer; padding: .95rem 0; font-weight: 620 }
+details[open] summary, summary:hover { color: var(--accent) }
+code { font: .91em/1.4 ui-monospace, monospace; color: var(--accent) }
+summary code { margin-inline-start: .5em }
+details p { margin: 0 0 1rem; max-width: 70ch }
+dl { display: grid; grid-template-columns: minmax(5rem, 20%) 1fr; gap: .35rem }
+dt { font-weight: 600 }
+dd { margin: 0 }
