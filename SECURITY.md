@@ -4,7 +4,7 @@ Postie can access linked Google, Microsoft and Zoho accounts. Please report susp
 
 ## Reporting a problem
 
-On GitHub, open **Security** in this repository and choose **Report a vulnerability**. Explain what you found, how to reproduce it and what might be affected. Leave credentials, personal information and account content out of the report.
+If **Security → Report a vulnerability** is available on GitHub, use it to explain what you found and what might be affected. Otherwise, [contact Dark Ice](https://darkice.au/contact) with the subject “Postie security” and ask for a private reporting channel. Keep technical details out of the contact form and public issues. Leave credentials, personal information and account content out of all reports.
 
 You'll get a reply within a few days. Fixes ship as a new release, and the [setup guide](docs/setup.md#updating-later) covers updating a deployment.
 

@@ -2,7 +2,7 @@
 
 This is the full walkthrough for getting your Google, Microsoft and Zoho accounts into your AI client through one connector. It starts with Mail, and you can add the other areas as you go. First setup takes about half an hour, and most of it is in the Google console. Do the parts in order. The [handbook](handbook.md) covers how to use the nine areas afterwards.
 
-<p align="center"><img src="images/postie-mailbox.jpg" alt="The Postie mailbox with its flag up, and eight air tubes delivering an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble" width="700"></p>
+<p align="center"><img src="images/postie-accounts.png" alt="An example of Google, Microsoft and Zoho accounts linked to Postie" width="700"></p>
 
 ## What you end up with
 
