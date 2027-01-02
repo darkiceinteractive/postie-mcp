@@ -4,7 +4,7 @@
   "title": "Postie for Google, Microsoft and Zoho",
   "description": "Your mail, calendars, contacts, files, docs, tasks and chat, self-hosted. Run npx postie-mcp.",
   "version": "0.3.0",
-  "websiteUrl": "https://github.com/darkiceinteractive/postie-mcp#readme",
+  "websiteUrl": "https://postie.darkice.au",
   "repository": {
     "url": "https://github.com/darkiceinteractive/postie-mcp",
     "source": "github"

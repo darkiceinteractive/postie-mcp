@@ -1,0 +1,85 @@
+name: Rehearse stable release
+
+on:
+  push:
+    branches: ['release/**', 'codex/postie-release-*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Stable X.Y.Z or patch, minor, major. Blank uses a prepared version or the next patch.'
+        required: false
+        type: string
+
+# No environment, publishing token, write access or OIDC. Only the runner's checkout changes.
+permissions:
+  contents: read
+
+concurrency:
+  group: rehearse-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.13.0
+          package-manager-cache: false
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm ci
+      - name: Prepare the candidate in this checkout only
+        env:
+          CANDIDATE_VERSION: ${{ inputs.version }}
+        run: |
+          npm run check:version
+          npm run check:help
+          LATEST_VERSION="$(npm view postie-mcp@latest version --prefer-online)"
+          export LATEST_VERSION
+          node scripts/prepare-release.mjs --rehearse
+          mkdir rehearsal
+          git diff --binary > rehearsal/version.patch
+          echo "LATEST_VERSION=$LATEST_VERSION" >> "$GITHUB_ENV"
+      - name: Test and install the candidate including local transport
+        id: check
+        env:
+          POSTIE_FETCH_DEPENDENCIES: '1'
+        run: npm run check:release
+      - name: Check the performance budget
+        run: npm run perf
+      - name: Exercise the live runner against local fakes
+        run: npm run test:live:local
+      - name: Repack and compare the tested bytes
+        env:
+          EXPECTED: ${{ steps.check.outputs.integrity }}
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, copyFileSync, writeFileSync } from "node:fs";
+          import { pack, integrityOf } from "./scripts/npm-release.mjs";
+          import pkg from "./package.json" with { type: "json" };
+          const cwd = process.cwd(), env = process.env;
+          const archive = await pack({ cwd, env });
+          const integrity = integrityOf(archive, cwd);
+          if (integrity !== env.EXPECTED) throw new Error("Repacked archive differs from the tested package");
+          const report = { version: pkg.version, latest: env.LATEST_VERSION, commit: env.GITHUB_SHA, integrity };
+          copyFileSync(archive, "rehearsal/" + archive);
+          copyFileSync("dist/perf-report.json", "rehearsal/perf-report.json");
+          writeFileSync("rehearsal/candidate.json", JSON.stringify(report, null, 2) + "\n");
+          appendFileSync(env.GITHUB_STEP_SUMMARY, [
+            "## Postie " + report.version + " rehearsal passed",
+            "Source commit " + report.commit + ". npm latest at start was " + report.latest + ".",
+            "The second pack matched the installed archive. See candidate.json for SHA-512.",
+            "Providers were simulated. No tag, release, npm upload or deployment was made.",
+            "Review version.patch before using it on this commit. An empty patch means the version was already prepared."
+          ].join("\n\n"));
+          JS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postie-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: rehearsal/
+          if-no-files-found: error
+          retention-days: 14

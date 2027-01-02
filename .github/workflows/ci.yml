@@ -4,7 +4,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'codex/postie-release-*']
   pull_request:
 
 permissions:
@@ -57,6 +57,7 @@ jobs:
       - run: npm ci
       - run: npx wrangler types
       - run: npx tsc --noEmit
+      - run: npm run check:version
       - run: npm run check:help
 
   worker:

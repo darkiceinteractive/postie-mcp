@@ -12,13 +12,16 @@
 </p>
 
 <p align="center">
+  <a href="https://postie.darkice.au">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="docs/provider-coverage.md">Provider coverage</a> ·
   <a href="#what-you-can-ask">What you can ask</a> ·
   <a href="docs/tools.md">Tools</a> ·
   <a href="#skills">Skills</a> ·
   <a href="docs/clients.md">AI clients</a> ·
   <a href="#built-for-developers">Developers</a> ·
-  <a href="#documentation">Docs</a>
+  <a href="#documentation">Docs</a> ·
+  <a href="https://github.com/darkiceinteractive/postie-mcp/releases/latest">Latest release</a>
 </p>
 
 <p align="center"><img src="docs/images/postie-mailbox.jpg" alt="The Postie mailbox with its flag up, and eight air tubes delivering an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble" width="800"></p>

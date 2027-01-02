@@ -1,6 +1,6 @@
 # CI
 
-Three workflows. [CI](../.github/workflows/ci.yml) runs on every pull request and on pushes to main. [Publish npm release](../.github/workflows/release.yml) runs when the owner publishes a GitHub release, see [release](release.md). [Nightly live checks](../.github/workflows/live.yml) runs on a schedule.
+[CI](../.github/workflows/ci.yml) runs on every pull request and on pushes to main and `codex/postie-release-*`. [Rehearse stable release](../.github/workflows/rehearse.yml) builds an unpublished candidate on release branches or on demand. [Publish npm release](../.github/workflows/release.yml) runs when the owner publishes a GitHub release. See [release instructions](release.md). [Nightly live checks](../.github/workflows/live.yml) runs on a schedule.
 
 ## The gate
 
@@ -15,7 +15,7 @@ Run `npm ci` once before the local commands.
 | Job | What a pass means | Run it locally |
 | --- | --- | --- |
 | commit sign-offs | Every commit in the pull request has a `Signed-off-by` line. On a push to main it does nothing. | `git log main..HEAD` |
-| types and help pages | The source and tests type check, and the tool reference and help page match their sources. | `npx wrangler types && npx tsc --noEmit && npm run check:help` |
+| types and help pages | The source and tests type check, the versions agree, and the tool reference and help page match their sources. | `npx wrangler types && npx tsc --noEmit && npm run check:version && npm run check:help` |
 | worker tests and coverage | All Worker tests and connector journeys pass against fake providers, and coverage is at or above the thresholds in `vitest.config.ts`. The report is the `worker-coverage` artifact. | `npx vitest run --coverage` |
 | installer tests | The command line installer passes its tests on Linux, macOS and Windows with Node 22 and 24. On Linux and macOS the release script also publishes to a registry inside the test. | `npm run test:cli` |
 | interface tests | The account pages work in headless Chrome, including the accessibility checks and the local preview. The job fails if no browser is found. | `npm run test:ui` |

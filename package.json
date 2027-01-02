@@ -25,7 +25,7 @@
     "chatgpt",
     "codex"
   ],
-  "homepage": "https://github.com/darkiceinteractive/postie-mcp#readme",
+  "homepage": "https://postie.darkice.au",
   "bugs": {
     "url": "https://github.com/darkiceinteractive/postie-mcp/issues"
   },
@@ -59,6 +59,8 @@
     "perf": "npm run build:selfhost && node scripts/perf-budget.mjs",
     "test:package": "node scripts/package-smoke.mjs",
     "test:transport": "node scripts/demo.mjs --check",
+    "release:prepare": "node scripts/prepare-release.mjs",
+    "check:version": "node scripts/prepare-release.mjs --check",
     "check:release": "node scripts/check-release.mjs",
     "test:cli": "node --test \"cli/test/*.test.mjs\"",
     "test:ui": "node --test \"test/ui/*.test.mjs\"",
