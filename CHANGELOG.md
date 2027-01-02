@@ -2,9 +2,9 @@
 
 All notable changes to Postie are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.3.0] - 2027-01-01
+## [0.3.0] - 2027-01-02
 
-Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2, read [upgrading from 0.2](#upgrading-from-02) before you update.
+Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2 or 0.2.3, read [upgrading from 0.2](#upgrading-from-02) before you update.
 
 ### Added
 
@@ -111,11 +111,12 @@ Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2, re
 
 ### Upgrading from 0.2
 
+- If you run 0.2.3, you already have the changes below to Gmail drafts with files, Gmail labels and filters, and Outlook replies after your own message.
 - Linked accounts, switches and connectors on `/mcp` carry on. Update the same way you installed, with the same `--name` if you gave one. See [updating](docs/cli.md#updating).
 - With the installer, include every area you want to keep. Areas you leave out are switched off. The wizard offers Mail only unless you say otherwise.
 - A server with no `POSTIE_AREAS` setting, such as one deployed from the GitHub copy, offers all areas. Each area still needs its provider permission and account switches, so an account linked on 0.2 keeps working for mail and gets nothing more until you choose Allow.
 - `/mcp` now lists every tool of the installed areas, switched on or not. To keep the list short, connect to an area address such as `/mcp/mail` instead.
-- If you set the server up with the deploy button, update it by syncing your copy of the project on GitHub. `npx postie-mcp` stops on that server without changing it.
+- If you set the server up with the deploy button, update it by bringing this release into your copy of the project on GitHub. `npx postie-mcp` stops on that server without changing it.
 - If you tried the preview on a separate Worker, pass `--name` with that Worker's name to keep updating it.
 - A saved prompt or script that passes an argument a tool does not list now gets an error that names the argument. Remove it.
 - On Outlook, a reply after your own latest message goes to the people you wrote to, not to the last other person in the thread. Check the recipients in the draft.
