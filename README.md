@@ -1,6 +1,6 @@
-<h1 align="center"><img src="docs/images/postie-mark.png" alt="" width="96"><br>Postie</h1>
+<h1 align="center"><a href="https://postie.darkice.au"><img src="docs/images/postie-accounts.png" alt="Postie. Every account. Sorted. An example of linked Google, Microsoft and Zoho accounts." width="850"></a></h1>
 
-<p align="center"><b>Every account. Sorted.</b><br>Your Google, Microsoft and Zoho accounts in one AI connector, on a server you own.</p>
+<p align="center"><b>One self-hosted MCP server for Google, Microsoft and Zoho.</b></p>
 
 <p align="center">by <a href="https://darkice.au"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/darkice-logo-inverse.png"><img src="docs/images/darkice-logo.png" alt="Dark Ice" height="22"></picture></a></p>
 
@@ -12,16 +12,17 @@
 </p>
 
 <p align="center">
+  <a href="https://postie.darkice.au">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="docs/provider-coverage.md">Provider coverage</a> ·
   <a href="#what-you-can-ask">What you can ask</a> ·
   <a href="docs/tools.md">Tools</a> ·
   <a href="#skills">Skills</a> ·
   <a href="docs/clients.md">AI clients</a> ·
   <a href="#built-for-developers">Developers</a> ·
-  <a href="#documentation">Docs</a>
+  <a href="#documentation">Docs</a> ·
+  <a href="https://github.com/darkiceinteractive/postie-mcp/releases/latest">Latest release</a>
 </p>
-
-<p align="center"><img src="docs/images/postie-mailbox.jpg" alt="The Postie mailbox with its flag up, and eight air tubes delivering an envelope, a calendar, a parcel, an address book, a document, a task list, a spreadsheet and a chat bubble" width="800"></p>
 
 Postie is an open source MCP server for the accounts you already have: mail, calendars, contacts, files, documents, spreadsheets, presentations, tasks and chat. Add it once to Claude, ChatGPT, Codex or another MCP client, link your personal and work accounts, and decide account by account what your AI may do in each one.
 

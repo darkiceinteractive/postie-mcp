@@ -619,7 +619,7 @@ export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: str
       mailFormat: a.html_body !== undefined ? "html" : "plaintext",
     },
   });
-  return { account: ctx.alias, draft_id: newDraftId(z, d), thread_id: id, to, cc, ...(note ? { note } : {}) };
+  return { account: ctx.alias, draft_id: newDraftId(z, d), thread_id: id, to, cc, ...(target.warning ? { recipient_warning: target.warning } : {}), ...(note ? { note } : {}) };
 }
 
 /** Zoho cannot forward as a draft, so the draft is a new message that quotes the original and carries its attachments. */

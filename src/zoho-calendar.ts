@@ -20,7 +20,7 @@ async function call(ctx: ToolCtx, path: string, query?: Record<string, string | 
   try {
     return await client(ctx).request<Record<string, unknown>>("calendar", "GET", path, { query, retryOnThrottle: false });
   } catch (e) {
-    if (e instanceof ZohoError) throw new ToolError(`Zoho Calendar could not read that resource (status ${e.status})`);
+    if (e instanceof ZohoError) throw new ToolError(`Zoho Calendar could not read that resource (status ${e.status})`, { cause: e });
     throw e;
   }
 }

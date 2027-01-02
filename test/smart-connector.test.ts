@@ -1,6 +1,7 @@
 import { abortAllDurableObjects, reset } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { version } from "../package.json";
 import { AREAS } from "../src/areas";
 import { SCOPES } from "../src/tools";
 import { fake, gmailMessage, installFake, OWNER, personFixture } from "./fake-google";
@@ -48,6 +49,7 @@ it("keeps a sheets-only server narrow across discovery, setup, stale tools and c
   await seed("ready@example.test", { scopes });
   const token = await bearer(OWNER, path);
   const status = await invoke(token, "postie_status");
+  expect(status.version).toBe(version);
   expect(status.server_connected).toBe(true);
   expect(status.areas.find((a: any) => a.area === "mail").state).toBe("not_installed");
   expect(status.areas.find((a: any) => a.area === "sheets").accounts[0].state).toBe("ready");

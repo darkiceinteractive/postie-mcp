@@ -2,6 +2,20 @@
 
 All notable changes to Postie are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `reply_draft` gives a `recipient_warning` when a Reply-To address sends the reply to someone other than the sender, leaves out one of several senders, or comes with a sender that cannot be read. It says so more plainly when the domain differs (#182).
+- The accounts page and `postie_status` show the version the server runs, and `doctor` prints the version of the installer. Nothing shows it before sign-in (#187).
+- Every tool call writes one log line with the tool, provider, outcome, duration, number of provider requests and error class. These lines hold no addresses, arguments or provider error text. Workers Logs is now on. See [reading the logs](docs/handbook.md#read-the-logs) (#186).
+- The Microsoft app form takes the secret's expiry date, if you give one. The accounts page and `postie_status` warn from 30 days before it. When Microsoft refuses the secret, the error says so and where to replace it (#178).
+- `find_free_time` takes `account: "all"` or a list of accounts and gives the time free in all of them. It names any account it could not check and marks the answer as not complete (#184).
+
+### Fixed
+
+- Installer: the guided setup, `deploy --yes` and `secrets` stop before any change on an existing Worker that has no `TOKEN_KEY` secret, and say how to keep it. A new Worker now gets its `TOKEN_KEY` as soon as it is deployed (#196).
+
 ## [0.3.0] - 2027-01-02
 
 Postie now covers nine areas on Google, Microsoft and Zoho. If you run 0.2.2 or 0.2.3, read [upgrading from 0.2](#upgrading-from-02) before you update.

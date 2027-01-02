@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { genKey } from "../lib/validate.mjs";
 import { KV_WORDING } from "../lib/commands.mjs";
-import { call, makeRunner, fakeIo, fakeFetch, SECRET_ENV, WORKER_URL } from "./support.mjs";
+import { call, makeRunner, missingWorker, fakeIo, fakeFetch, INSTALLED, SECRET_ENV, WORKER_URL } from "./support.mjs";
 
 test("check: all good", async () => {
   const r = await call(["check"]);
@@ -66,8 +66,8 @@ test("login detection: whoami --json is trusted, and only the text match is used
 
 test("child processes get the environment without the secret inputs, and keep the rest", async () => {
   const env = { ...SECRET_ENV, TOKEN_KEY: genKey(), CLOUDFLARE_API_TOKEN: "fake-cf-token", CLOUDFLARE_ACCOUNT_ID: "fake-account", PATH: "/usr/bin" };
-  const runner = makeRunner();
-  const r = await call(["secrets"], { runner, env });
+  const runner = makeRunner({ existing: ["TOKEN_KEY"] });
+  const r = await call(["secrets", "--rotate-token-key"], { runner, env });
   assert.equal(r.code, 0, r.raw);
   assert.ok(runner.calls.length > 0);
   for (const c of runner.calls) {
@@ -183,18 +183,18 @@ test("deploy --yes runs wrangler deploy in the project dir and returns the URL",
   assert.equal(d[0].cwd, "/proj");
 });
 
-const missingWorker = { code: 1, stdout: "", stderr: '\u2718 [ERROR] Worker "gmail-accounts" not found.\n\n  If this is a new Worker, run `wrangler deploy` first to create it.' };
 // What wrangler 4.171.0 prints when nobody is logged in.
 const LOGGED_OUT = "\u2718 [ERROR] In a non-interactive environment, it's necessary to set a CLOUDFLARE_API_TOKEN environment variable for wrangler to work. Please go to https://developers.cloudflare.com/fundamentals/api/get-started/create-token/ for instructions on how to create an api token, and assign its value to CLOUDFLARE_API_TOKEN.\n\n";
 
-test("deploy --yes on a first install or over a server the installer set up runs without questions and touches no secret", async () => {
+test("deploy --yes runs without questions on a first install, where it sets only the key, and over a server the installer set up, where it touches no secret", async () => {
   const first = makeRunner();
-  const runner = async (cmd, o) => (cmd[1] === "secret" ? missingWorker : first(cmd, o));
-  let r = await call(["deploy", "--areas", "mail", "--yes"], { runner });
+  let r = await call(["deploy", "--areas", "mail", "--yes"], { runner: first });
   assert.equal(r.code, 0, r.raw);
   assert.equal(first.wrangler("deploy").length, 1);
+  assert.deepEqual(first.puts.map((c) => c.cmd[3]), ["TOKEN_KEY"]);
+  assert.deepEqual(r.json.done, ["wrangler deploy", "wrangler secret put TOKEN_KEY"]);
 
-  for (const existing of [["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"], ["SETUP_CODE", "TOKEN_KEY"], []]) {
+  for (const existing of [INSTALLED, ["SETUP_CODE", "TOKEN_KEY"], ["TOKEN_KEY"]]) {
     const again = makeRunner({ existing });
     r = await call(["deploy", "--areas", "mail", "--yes"], { runner: again });
     assert.equal(r.code, 0, r.raw);
@@ -240,7 +240,7 @@ test("secrets when nobody is logged in shows wrangler's whole message", async ()
 });
 
 test("deploy failure names the next action and redacts secrets", async () => {
-  const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "auth failed for csecret-test-5678" } : { code: 0, stdout: cmd[1] === "secret" ? "[]" : "", stderr: "" });
+  const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "auth failed for csecret-test-5678" } : cmd[1] === "secret" ? missingWorker() : { code: 0, stdout: "", stderr: "" });
   const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: leaky, env: SECRET_ENV });
   assert.equal(r.code, 1);
   assert.ok(!r.raw.includes("csecret-test-5678"));
@@ -309,9 +309,16 @@ test("doctor reports the first broken step", async () => {
   let r = await call(["doctor", "--url", WORKER_URL], { runner: makeRunner({ loggedIn: false }), fetch: fakeFetch(WORKER_URL, "bad_mcp") });
   assert.equal(r.code, 1);
   assert.equal(r.json.first_broken, "check:wrangler_login");
+  assert.equal(r.json.installer_version, "1.2.3");
   r = await call(["doctor", "--url", WORKER_URL]);
   assert.equal(r.code, 0);
   assert.equal(r.json.first_broken, null);
+});
+
+test("doctor prints the installer's version and says where to find the server's", async () => {
+  const { json } = await call(["doctor", "--url", WORKER_URL]);
+  assert.equal(json.installer_version, "1.2.3");
+  assert.equal(json.compare_version, `This is the version of the installer, not of the server. To see what the server runs, sign in at ${WORKER_URL}/ and look at the bottom of the page, or ask for postie_status. Postie 0.3.0 and earlier do not show the server version here. If the server is older than the installer, update it the way it was set up`);
 });
 
 test("connect uses the worker name and the /mcp URL", async () => {
@@ -390,7 +397,7 @@ test("deploy plan and deploy failure hint carry the same KV namespace wording", 
   assert.match(KV_WORDING, /creates the OAUTH_KV KV namespace itself/);
   assert.match(KV_WORDING, /re-run deploy/);
   assert.match(KV_WORDING, /wrangler kv namespace create OAUTH_KV/);
-  const failing = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "binding OAUTH_KV failed" } : { code: 0, stdout: cmd[1] === "secret" ? "[]" : "", stderr: "" });
+  const failing = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "binding OAUTH_KV failed" } : cmd[1] === "secret" ? missingWorker() : { code: 0, stdout: "", stderr: "" });
   const r = await call(["deploy", "--areas", "mail", "--yes"], { runner: failing });
   assert.equal(r.code, 1);
   assert.ok(r.json.next_action.includes(KV_WORDING));
@@ -398,7 +405,7 @@ test("deploy plan and deploy failure hint carry the same KV namespace wording", 
 
 test("deploy --yes is not blocked by invalid values meant for the secrets step, which are still redacted", async () => {
   const env = { GOOGLE_CLIENT_SECRET: "bad secret\nvalue-777", OWNER_EMAILS: "not-an-email", TOKEN_KEY: "short" };
-  let r = await call(["deploy", "--areas", "mail", "--yes"], { env });
+  let r = await call(["deploy", "--areas", "mail", "--yes"], { env, runner: makeRunner({ existing: INSTALLED }) });
   assert.equal(r.code, 0, r.raw);
   assert.equal(r.json.url, WORKER_URL);
   const leaky = async (cmd) => (cmd[1] === "deploy" ? { code: 1, stdout: "", stderr: "failed with bad secret\nvalue-777 and short" } : { code: 0, stdout: "", stderr: "" });

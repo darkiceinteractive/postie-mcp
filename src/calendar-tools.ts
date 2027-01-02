@@ -5,12 +5,12 @@
 // Only `import type` from tools.ts to avoid a value import cycle through the area registry.
 
 import { z } from "zod";
-import { googleCalendar } from "./google-calendar";
+import { freeRanges, googleCalendar } from "./google-calendar";
 import { outlookCalendar } from "./outlook-calendar";
 import { recipient } from "./outlook-tools";
 import { zohoCalendar } from "./zoho-calendar";
 import type { Provider, ToolCtx, ToolDef } from "./tools";
-import { bareAddress, mailboxes, stringList, ToolError, untrusted } from "./tool-common";
+import { bareAddress, listFromString, mailboxes, stringList, ToolError, untrusted } from "./tool-common";
 
 /** Google Calendar OAuth scopes. Read tools need `read`; tools that change events need `events`. */
 export const CALENDAR_SCOPES = {
@@ -158,15 +158,22 @@ const listEventsInput = z
   })
   .refine(startsBeforeEnd, endAfterStart);
 const getEventInput = z.object({ account, event_id: eventId, calendar_id: optionalCalendar });
+const accountList = z.array(z.string().min(1)).min(1).max(50);
 const findFreeTimeInput = z
   .object({
-    account,
+    account: z
+      .union([z.string().min(1), accountList])
+      .transform((v) => (typeof v === "string" && /[,[]/.test(v) ? listFromString(v) : v))
+      .pipe(z.union([z.string(), accountList]))
+      .describe('Account alias or email address, "default", "all", or a list of accounts, for the time free in all of them'),
     start: instant,
     end: instant,
     duration_minutes: z.number().int().min(5).max(1440).describe("Length of the free time wanted"),
-    calendar_ids: stringList(z.array(calendarId).min(1).max(20)).optional().describe("Calendars to check. Defaults to the account's main calendar."),
+    calendar_ids: stringList(z.array(calendarId).min(1).max(20)).optional().describe("Calendars to check, for one account only. Defaults to the account's main calendar."),
   })
-  .refine(startsBeforeEnd, endAfterStart);
+  .refine(startsBeforeEnd, endAfterStart)
+  .refine((a) => typeof a.account === "string" || !a.account.some((s) => s.toLowerCase() === "all"), { message: 'Give "all" on its own, not in a list', path: ["account"] })
+  .refine((a) => !a.calendar_ids || (typeof a.account === "string" ? a.account.toLowerCase() !== "all" : a.account.length === 1), { message: "Calendar ids belong to one account: name that account, or leave out calendar_ids", path: ["calendar_ids"] });
 const createEventInput = z
   .object({
     account,
@@ -244,6 +251,13 @@ const invitesOthers = (ctx: ToolCtx, emails: string[] = []) => emails.some((s) =
 
 // A date has no offset. The request's own offset puts an all-day event at the start of its day among the timed ones.
 const startsAt = (e: CalendarEvent, rangeStart: string) => Date.parse(e.all_day ? `${e.start}T00:00:00${rangeStart.endsWith("Z") ? "Z" : rangeStart.slice(-6)}` : e.start);
+
+// Google and Outlook answer in whole seconds, so the window and the ranges are compared that way.
+const wholeSeconds = ({ start, end }: TimeRange): TimeRange => ({ start: start.replace(/\.\d+/, ""), end: end.replace(/\.\d+/, "") });
+
+// The time outside an account's free ranges, which come in order. Gaps too short to be listed count as busy, as no common range could fit there.
+const busyAround = (free: TimeRange[], a: FindFreeTimeArgs): TimeRange[] =>
+  Array.from({ length: free.length + 1 }, (_, i) => ({ start: free[i - 1]?.end ?? a.start, end: free[i]?.start ?? a.end }));
 
 // Each provider uses the same row logic after the hub checks its grants and switches.
 type Row<S extends z.ZodObject<z.ZodRawShape>> = Omit<ToolDef, "handler" | "outlook" | "input" | "withAttendees"> & {
@@ -327,9 +341,15 @@ export const CALENDAR_TOOLS: ToolDef[] = [
     group: "calendar",
     scope: CALENDAR_SCOPES.read,
     msScope: MS_CALENDAR_SCOPES.read,
+    allowAll: true,
     readOnly: true,
-    description: "Find free time of at least duration_minutes between start and end, from the busy times of the account's main calendar or the calendars named. Zoho checks all calendars and does not accept calendar_ids.",
+    description:
+      'Find free time of at least duration_minutes between start and end, from the busy times of the account\'s main calendar or the calendars named. Zoho checks all calendars and does not accept calendar_ids. With `account` "all" or a list, `free` is the time free in every account in `checked`, at most 10. `complete` is false when an account is in `not_checked` (switched off, not allowed or past 10) or `errors` (could not be read): name it, as the times are not confirmed for it.',
     input: findFreeTimeInput,
+    combine: (results: { free: TimeRange[] }[], asked: FindFreeTimeArgs) => {
+      const a = { ...asked, ...wholeSeconds(asked) };
+      return { free: freeRanges(results.flatMap((r) => busyAround(r.free.map(wholeSeconds), a)), a.start, a.end, a.duration_minutes) };
+    },
     run: async (api, ctx, a) => ({ free: await api.findFreeTime(ctx, a) }),
   }),
   row({

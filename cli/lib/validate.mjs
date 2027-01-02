@@ -6,8 +6,6 @@ import { randomBytes } from "node:crypto";
 export const SECRET_NAMES = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"];
 /** Secrets a person must supply on first setup. */
 export const REQUIRED_FROM_USER = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS"];
-/** Secrets the installer creates itself when they are not set. */
-export const GENERATED = ["TOKEN_KEY"];
 
 /** Thrown for bad user input. The message never contains the offending value. */
 export class ValidationError extends Error {}

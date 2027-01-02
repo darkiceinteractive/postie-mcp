@@ -1,5 +1,17 @@
 # Test and release Postie
 
+## Rehearse a stable version
+
+Choose **Actions → Rehearse stable release → Run workflow**, select the branch and give a version such as `0.4.0`. A blank input uses the branch version if it is newer than npm latest, otherwise the next patch. A push to `release/**` or `codex/postie-release-*` starts the same check. A branch older than npm latest must be brought up to date first. Manual dispatch becomes available when the workflow reaches the default branch.
+
+The runner changes only its own checkout. It runs the release checks, installs the candidate, tests transport with simulated providers, measures performance and compares a second pack against the tested SHA-512. Download the candidate artifact within 14 days for the archive, version patch, performance report and commit details. A passing rehearsal does not cover real provider consent, real delivery or npm credentials. This workflow has read-only repository access and no publishing environment.
+
+## Prepare the release commit
+
+1. On a clean branch off current main, run `npm ci`, then `npm run release:prepare -- 0.4.0` with the chosen stable version. You can also use `patch`, `minor` or `major`. The command updates the package, lockfile, MCP manifest, skills plugin and generated help together. It creates no commit or tag. If the desired version is already prepared, use `npm run check:version` instead.
+2. Review the diff, date the changelog, commit with sign-off and open a pull request. Run the rehearsal again on the prepared commit. An empty version patch means it tested the committed version. Check CI, provider acceptance and the install link before following [Release order](#release-order).
+3. Only the owner publishing a matching stable GitHub release starts the guarded npm workflow. The workflow rebuilds from the tagged commit and checks the package again. Do not publish the rehearsal archive by hand.
+
 ## Local checks
 
 Use a clean checkout with Chrome or Chromium and no real provider configuration. Run `npm ci` once, then `npm run check:release`. The command stops on a failure, including a missing browser or stale help. It never publishes to npm, deploys a Worker or connects to a real provider account.
@@ -16,12 +28,13 @@ After the release check, run `npm run coverage`. It reports Worker statements, b
 | `npm run test:transport` | An isolated demo passes health and HTTP checks on loopback ports 18791 and 18792. The interactive preview on 8791 and 8792 can stay open. |
 | `npm run check:release` | Full check, self-hosted build, then the package test with `--transport`. The HTTP tests start the Worker from the fresh npm installation and verify the MCP server version. |
 
-Two more checks run in CI and before publishing, outside `check:release`:
+Three more checks run in CI and before publishing, outside `check:release`:
 
 | Command | What a pass means |
 | --- | --- |
 | `npm run perf` | Response and bundle sizes, latency, cold start and a short stability run are within [the budgets](../scripts/perf-budgets.json). |
 | `npm run test:live:local` | The [live runner](live-tests.md) works end to end against local fake providers. It does not show that a real provider does. |
+| `node scripts/docker-smoke.mjs` | The x64 Docker image serves the installer probes with isolated settings, and a missing module causes a failure. |
 
 CI runs these as separate jobs, described in [CI](ci.md).
 
@@ -75,11 +88,11 @@ Set up the following controls before the first release with this workflow.
 
 Whoever can create a `v*` tag can publish to npm, because GitHub runs the workflow that is in the tagged commit. Without the tag rule that includes every installed GitHub App that can write to the repository. Protect the owner's GitHub account and its tokens as well as the npm account.
 
-For each release, update the package and lockfile together. The Worker and installer use the package version. Review any corresponding plugin changes and run the full checks. Stable releases require a reviewed commit on main.
+Use the [version command](#prepare-the-release-commit) for each stable release. The Worker and installer use the package version. Stable releases require a reviewed commit on main.
 
 | Intent | Package version | GitHub release | npm tag |
 | --- | --- | --- | --- |
-| Stable | `0.3.0` | `v0.3.0` with pre-release disabled | `latest` |
+| Stable | `X.Y.Z` | `vX.Y.Z` with pre-release disabled | `latest` |
 
 The tag must match the package version and release type. A mismatch or unsupported suffix fails before anything is published. If only the pre-release box was wrong, delete the GitHub release, keep the tag and publish the release again. Release one version at a time, because a third run replaces one that is still waiting.
 
@@ -99,21 +112,24 @@ Updating an individual Worker remains a separate operation.
 
 ## Release order
 
-The Deploy button copies the default branch, and the install link serves `AI-AUTO-SETUP.md` from main. Both change at the merge. npm changes later, because a stable release must be a commit that is already on main. Hold the install link on the previous release until npm has the new one, so that nobody following it gets instructions for commands their package does not have. The examples go from `0.2.3` to `0.3.0`.
+The Deploy button copies the default branch, and the install link serves `AI-AUTO-SETUP.md` from main. Both change at the merge. Hold the install link on the previous release until npm has the new one, so nobody gets instructions for commands their package does not have. Record the current npm latest and substitute the chosen release version for `X.Y.Z`.
 
 1. On the release branch, set the release date in `CHANGELOG.md`, run `npm run check:release` and `npm run perf`, and finish live acceptance. The `check` status on the pull request must be green.
 2. Before merging, deploy the install link from a checkout of main, pointed at the previous tag. Run this in `install-link/`:
 
    ```sh
-   npx wrangler deploy --domain <your-hostname> --var SOURCE_URL:https://raw.githubusercontent.com/darkiceinteractive/postie-mcp/v0.2.3/AI-AUTO-SETUP.md
+   previous="$(npm view postie-mcp@latest version --prefer-online)" && test -n "$previous" &&
+     npx wrangler deploy --domain <your-hostname> --var "SOURCE_URL:https://raw.githubusercontent.com/darkiceinteractive/postie-mcp/v$previous/AI-AUTO-SETUP.md"
    ```
 
-3. Merge the pull request. The Deploy button now builds `0.3.0` from source, with the guides that match it. `npx postie-mcp` is still `0.2.3` until step 5, so finish the next steps in one sitting.
-4. Create the tag `v0.3.0` on the merge commit and publish the GitHub release with pre-release disabled. There is no need to wait for CI, as the workflow does. This is the last approval.
-5. Watch the run until its 3 jobs are green. `npm view postie-mcp dist-tags` then shows `0.3.0` as `latest`.
+3. Merge the pull request. The Deploy button now builds the new source. npm still serves the previous version.
+4. When ready, create the tag `vX.Y.Z` on the merge commit and publish the GitHub release with pre-release disabled. This is the last approval. The workflow waits for CI on that commit.
+5. Watch the run until its 3 jobs are green. Check that `npm view postie-mcp dist-tags` shows the chosen version as `latest`.
 6. Point the install link back at main by running `npx wrangler deploy --domain <your-hostname>` in `install-link/`. After 5 minutes, check that `/install.md` shows the new instructions.
 
 ## Rollback
+
+The commands and compatibility warnings below describe the historical 0.3.0 to 0.2.3 rollback. For a later release use its recorded previous version, check compatibility and rehearse that specific downgrade before advising it.
 
 Before the publish job has started, cancel the workflow run, delete the GitHub release and its `v*` tag, and revert the merge on main with a pull request. While the tag exists, a new release with the same name builds the old commit again. Leave the install link on the previous tag until main is reverted.
 

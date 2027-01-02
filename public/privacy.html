@@ -22,6 +22,8 @@
     <p>Postie runs on a server controlled by its owner. Owners can link accounts and authorise connected apps to use enabled services. Each connector address shares the same authorisation.</p>
     <h2>What it stores</h2>
     <p>For each mailbox the owner links, it stores the address, the Google, Microsoft or Zoho account id, the permissions granted and an encrypted refresh token. If the owner saves a Microsoft or Zoho app on the accounts page, its client secret is stored encrypted too. It stores the owner's settings for each mailbox.</p>
+    <h2>What it logs</h2>
+    <p>For each tool call, Postie writes one line to the server's log: the name of the tool, the provider, whether it worked, how long it took, how many requests went to the provider and a short code for any error. Some failures outside a tool call are logged with such a code too. These lines hold no email addresses, search words, message or file content, or error text from a provider. If an app cannot sign in because the details it publishes about itself cannot be read, the log can hold the web address the app gave as its id, and the reason. On Cloudflare the lines are kept in the owner's account for up to seven days. On a self-hosted server the owner decides how long they are kept.</p>
     <h2>What connected apps receive</h2>
     <p>Apps can request data and changes within your enabled areas and permissions. Results go to the requesting app. Sending mail, inviting guests, sharing files or posting chat messages can also disclose content to the recipients you select.</p>
     <h2>Notifications</h2>

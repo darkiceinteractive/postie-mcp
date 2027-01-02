@@ -8,7 +8,7 @@ import { GmailError, ReauthRequired } from "./gmail";
 import { GoogleAuthError } from "./google";
 import { type Folders, type GraphClient, GraphError } from "./graph";
 import { MicrosoftAuthError } from "./microsoft";
-import { MAX_ATTACHMENT_BYTES, ToolError, refuseState, replyTarget, untrusted } from "./tool-common";
+import { MAX_ATTACHMENT_BYTES, NAMELESS, ToolError, refuseState, replyTarget, untrusted } from "./tool-common";
 import type { ToolCtx } from "./tools";
 
 type Address = { emailAddress?: { name?: string; address?: string } };
@@ -734,7 +734,7 @@ export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: str
     parties: (m) => ({ from: m.from ? [m.from] : [], to: m.toRecipients ?? [], cc: m.ccRecipients ?? [], sent: mine.has(m.internetMessageId) || (!!m.parentFolderId && m.parentFolderId === folders?.sentitems) }),
     replyTo: (m) => m.replyTo ?? [],
     addressOf,
-    textOf: (r) => (addressOf(r) ? fmtAddress(r) : r.emailAddress?.name?.trim() || "someone without a name or address"),
+    textOf: (r) => (addressOf(r) ? fmtAddress(r) : r.emailAddress?.name?.trim() || NAMELESS),
     // Exchange may give a colleague as "/O=EXCHANGELABS/...", and takes it back.
     usable: (address) => address.includes("@") || /^\/o=/i.test(address),
   });
@@ -765,7 +765,7 @@ export async function replyDraft(ctx: ToolCtx, a: { thread_id: string; body: str
     const content = /<body[^>]*>/i.test(quoted) ? quoted.replace(/<body[^>]*>/i, (tag) => `${tag}${a.html_body}`) : `${a.html_body}${quoted}`;
     await finish(d.id, { body: { contentType: "html", content }, ...recipientsSet });
   }
-  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: target.to.map(addressOf), cc: target.cc.map(addressOf), ...(note ? { note } : {}) };
+  return { account: ctx.alias, draft_id: d.id, thread_id: d.conversationId ?? a.thread_id, to: target.to.map(addressOf), cc: target.cc.map(addressOf), ...(target.warning ? { recipient_warning: target.warning } : {}), ...(note ? { note } : {}) };
 }
 
 /** createForward builds a draft that quotes the original, with `body` as the comment above it. */

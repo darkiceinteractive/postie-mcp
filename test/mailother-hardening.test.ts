@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, reset } from "cloudflare:test";
+import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { fake, gmailMessage, installFake } from "./fake-google";
 import { MS_CLIENT_ID, MS_CLIENT_SECRET, msFake, msMessage } from "./fake-microsoft";
@@ -84,7 +84,11 @@ describe("send_draft never sends one draft twice", () => {
       await zoho();
       args = { account: "zo", draft_id: await zDraft() };
     }
-    const both = await Promise.all([call("send_draft", args), call("send_draft", args)]);
+    // Two RPCs can arrive sequentially. Start both sends on the same turn inside the Hub.
+    const both = await runInDurableObject(stub(), hub => Promise.all([
+      hub.callTool("send_draft", args, BASE),
+      hub.callTool("send_draft", args, BASE),
+    ]));
     expect(sends()).toBe(1);
     expect(both.map((x) => x.ok).sort()).toEqual([false, true]);
     expect(both.find((x) => !x.ok)!.text).toMatch(/already being sent.*check Sent/i);

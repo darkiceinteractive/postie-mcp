@@ -315,7 +315,7 @@ Get one event with its attendees, organiser, repeat rule and description.
 
 ### find_free_time
 
-Find free time of at least duration_minutes between start and end, from the busy times of the account's main calendar or the calendars named. Zoho checks all calendars and does not accept calendar_ids.
+Find free time of at least duration_minutes between start and end, from the busy times of the account's main calendar or the calendars named. Zoho checks all calendars and does not accept calendar_ids. With `account` "all" or a list, `free` is the time free in every account in `checked`, at most 10. `complete` is false when an account is in `not_checked` (switched off, not allowed or past 10) or `errors` (could not be read): name it, as the times are not confirmed for it.
 
 - **Providers** Google, Microsoft, Zoho
 - **Address** /mcp/calendar and combined connectors

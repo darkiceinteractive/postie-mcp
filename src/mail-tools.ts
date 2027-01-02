@@ -29,7 +29,7 @@ export const BASE_SCOPES: string[] = [SCOPES.read, SCOPES.modify, SCOPES.compose
 
 export type Group = string;
 
-/** The most accounts one call with account "all" will run against. */
+/** The most accounts one call with account "all", or with a list of accounts, will run against. */
 export const MAX_FAN_OUT = 10;
 export { MAX_ATTACHMENT_BYTES, ToolError, untrusted };
 
@@ -90,6 +90,8 @@ export interface ToolDef {
   // Fan-out lowers `max_results` per account to fit the subrequest budget.
   budgeted?: boolean;
   fitBudget?: (args: any, perAccount: number) => { args: any; note?: string };
+  // Makes one answer out of every account's result, for a tool that is asked about several accounts together.
+  combine?: (results: any[], args: any) => object;
   withAttendees?: (ctx: ToolCtx, args: any) => Promise<boolean>;
   // Checks the folder something is about to go into, and reports whether other people can see it.
   intoShared?: (ctx: ToolCtx, args: any) => Promise<boolean>;
@@ -537,7 +539,7 @@ export const MAIL_TOOLS: ToolDef[] = [
       const messageId = header(last, "Message-ID");
       const raw = toRaw(buildMessage({ to, cc, subject: reSubject(receivedSubject(pool[0])), inReplyTo: threadIds(messageId), references: threadIds(`${header(last, "References")} ${messageId}`), body: a.body, html: a.html_body }));
       const d = (await ctx.gmail.createDraft(raw, a.thread_id)) as { id: string; message?: { threadId: string } };
-      return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId ?? a.thread_id, to, cc, ...(note ? { note } : {}) };
+      return { account: ctx.alias, draft_id: d.id, thread_id: d.message?.threadId ?? a.thread_id, to, cc, ...(target.warning ? { recipient_warning: target.warning } : {}), ...(note ? { note } : {}) };
     },
   }),
   tool({

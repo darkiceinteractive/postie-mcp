@@ -8,6 +8,8 @@
 //   three      signed in, 3 accounts: working default, needs permissions, sign in again
 //   requests   signed in, 4 google accounts for the strip and request dialog: nothing to request, an area allowed but switched off, an add-on whose area needs permission, an add-on whose area is allowed
 //   twelve     signed in, 12 accounts with long addresses (one recovers on Check, one fails Check)
+//   expiring   signed in, 1 Microsoft account, and the Microsoft app secret expires soon
+//   expired    the same with the secret expired: Check fails until a new secret is saved
 //   error      signed in is unknown: /api/state answers 500
 //   setup      first run with SETUP_CODE set: setup page; a good POST /api/setup turns it ready
 //   setupshort first run with a SETUP_CODE under 12 characters
@@ -27,7 +29,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "public")
 export const requests = []; // account API calls received, for tests to assert on
 export const starts = []; // /google/start and /microsoft/start requests received: { path, services, account }
 const DEFAULT_SCENARIO = "three";
-const SCENARIOS = ["chat", "providers", "requests", "sheets", "signedout", "missing", "zero", "three", "twelve", "error", "setup", "setupshort"];
+const SCENARIOS = ["chat", "providers", "requests", "sheets", "signedout", "missing", "zero", "three", "twelve", "expiring", "expired", "error", "setup", "setupshort"];
 
 // Fake values for the setup scenario. The right code saves; two others stand in for server refusals.
 export const STUB_SETUP_CODE = "stub-setup-code-0001";
@@ -135,7 +137,13 @@ function makeAccount(n, email, alias, status, extra = {}) {
   return { sub: `10000000000000000${String(n).padStart(4, "0")}`, email, alias, status, provider: extra.provider || "google", isDefault: !!extra.isDefault, groups, services, areas: [{ id: "mail", state: "on" }, ...["calendar", "files", "contacts", "tasks"].map((id) => ({ id, state: extra.provider === "zoho" && (extra.unsupportedRegion || !["calendar", "contacts"].includes(id)) ? "unavailable" : services[id] ? "on" : "needs_permission" }))], tools: Object.fromEntries(TOOLS.map((t) => [t.name, extra.off?.includes(t.name) ? false : true])) };
 }
 
+const MS_SECRET_WARNINGS = {
+  expiring: { state: "expiring", text: "The Microsoft app secret expires on 2027-01-20 (in 12 days). Create a new client secret." },
+  expired: { state: "expired", text: "The Microsoft app secret expired on 2027-01-20. Create a new client secret." },
+};
+
 function fixtures(name) {
+  if (name in MS_SECRET_WARNINGS) return [makeAccount(1, "pat@contoso.example.test", "outlook", "ok", { isDefault: true, provider: "microsoft" })];
   if (name === "sheets") {
     const account = makeAccount(1, "tables@example.test", "tables", "ok");
     return [{ ...account, groups: { read: false, sheets: true }, tools: { list_accounts: false, get_workbook: true },
@@ -196,7 +204,7 @@ const webhooks = () => [
 
 const stores = new Map();
 const store = (name) => {
-  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), webhooks: name === "three" ? webhooks() : [], added: 0, checks: new Map(), msClientId: name === "three" ? STUB_MS_CLIENT_ID : "", zohoClientId: name === "three" ? STUB_ZOHO_CLIENT_ID : "" });
+  if (!stores.has(name)) stores.set(name, { accounts: fixtures(name), webhooks: name === "three" ? webhooks() : [], added: 0, checks: new Map(), msClientId: name === "three" || name in MS_SECRET_WARNINGS ? STUB_MS_CLIENT_ID : "", msSecretWarning: MS_SECRET_WARNINGS[name], zohoClientId: name === "three" ? STUB_ZOHO_CLIENT_ID : "" });
   return stores.get(name);
 };
 
@@ -292,7 +300,7 @@ async function api(req, res, url, name) {
   const st = store(name);
   if (path === "/api/state" && req.method === "GET") {
     if (name === "error") return json(res, { error: "boom" }, 500);
-    const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
+    const microsoft = { configured: !!st.msClientId, fromEnv: false, clientId: st.msClientId, secretWarning: st.msSecretWarning, redirectUri: `http://${req.headers.host}/microsoft/callback`, scopes: MS_SCOPES };
     const areas = AREAS.map((area) => ({ ...area, enabled: area.id === "mail", toolCount: area.id === "mail" ? 18 : 1, estimatedTokens: area.id === "mail" ? 3400 : 75, mcpUrl: `http://${req.headers.host}/mcp/${area.id}` }));
     const zoho = { configured: !!st.zohoClientId, fromEnv: false, clientId: st.zohoClientId, redirectUri: `http://${req.headers.host}/zoho/callback`, scopes: ZOHO_SCOPES };
     if (name === "sheets") {
@@ -302,17 +310,17 @@ async function api(req, res, url, name) {
         tools: ["get_workbook"], providers, enabled: true, toolCount: 2, mcpUrl: `http://${req.headers.host}/mcp/sheets` };
       const lookup = { name: "list_accounts", group: "read", description: "List accounts with lookup enabled", providers };
       const workbook = { name: "get_workbook", group: "sheets", description: "Get workbook details", providers };
-      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, accounts: st.accounts,
+      return json(res, { owner: OWNER, version: "9.8.7", mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, accounts: st.accounts,
         areas: [area], services: [{ id: "sheets", label: "Sheets", description: area.description, providers, areaId: "sheets" }],
         groups: [GROUPS.find(g => g.id === "read"), sheets], tools: [lookup, workbook] });
     }
     if (name === "providers") {
       const services = [...SERVICES, { id: "calendar_zoho_create", areaId: "calendar", label: "Zoho event creation", description: "Create Zoho calendar events", providers: ["zoho"] }];
-      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
+      return json(res, { owner: OWNER, version: "9.8.7", mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
     }
     if (name === "requests") {
       const services = [...SERVICES, { id: "calendar_invites", areaId: "calendar", label: "Calendar invites", description: "Reply to invitations", providers: ["google", "microsoft"] }];
-      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
+      return json(res, { owner: OWNER, version: "9.8.7", mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services, accounts: st.accounts, areas, groups: GROUPS, tools: TOOLS });
     }
     if (name === "chat") {
       const groups = [{ id: "chat_send", label: "Chat send", description: "Send a message", defaultOn: false }];
@@ -320,16 +328,18 @@ async function api(req, res, url, name) {
       areas.push({ id: "chat", label: "Chat", groups, tools: [tool.name], providers: tool.providers });
       const accounts = st.accounts.map((a, index) => ({ ...a, groups: { ...a.groups, chat_send: true },
         areas: [...a.areas, { id: "chat", state: index === 0 ? "unavailable" : "on" }] }));
-      return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts, areas, groups: [...GROUPS, ...groups], tools: [...TOOLS, tool] });
+      return json(res, { owner: OWNER, version: "9.8.7", mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts, areas, groups: [...GROUPS, ...groups], tools: [...TOOLS, tool] });
     }
-    return json(res, { owner: OWNER, mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts: st.accounts, webhooks: st.webhooks, areas, groups: GROUPS, tools: TOOLS });
+    return json(res, { owner: OWNER, version: "9.8.7", mcpUrl: `http://${req.headers.host}/mcp`, microsoft, zoho, services: SERVICES, accounts: st.accounts, webhooks: st.webhooks, areas, groups: GROUPS, tools: TOOLS });
   }
   if (path === "/api/microsoft" && req.method === "POST") {
     const body = await readBody(req);
-    requests.push({ method: "POST", path, body: { clientId: body.clientId } });
+    requests.push({ method: "POST", path, body: { clientId: body.clientId, secretExpires: body.secretExpires } });
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(body.clientId || "").trim())) return json(res, { error: "bad_client_id" }, 400);
     if (String(body.clientSecret || "").trim().length < 10) return json(res, { error: "bad_client_secret" }, 400);
+    if (body.secretExpires && Date.parse(body.secretExpires) < Date.now()) return json(res, { error: "bad_secret_expires" }, 400);
     st.msClientId = String(body.clientId).trim();
+    st.msSecretWarning = undefined;
     return json(res, { ok: true });
   }
   if (path === "/api/zoho" && req.method === "POST") {
@@ -390,6 +400,7 @@ async function api(req, res, url, name) {
     return json(res, a);
   }
   if (action === "check") {
+    if (a.provider === "microsoft" && st.msSecretWarning?.state === "expired") return json(res, { status: a.status, error: "Microsoft refused the app secret (invalid_client)." });
     if (a.alias === "flaky") return json(res, { status: a.status, error: "Could not reach Google" });
     if (a.status === "reauth_needed" && st.accounts.length === 12 && a.email.startsWith("support")) a.status = "ok";
     return json(res, { status: a.status });

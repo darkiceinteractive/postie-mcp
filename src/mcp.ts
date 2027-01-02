@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { version } from "../package.json";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import { errorClass, logToolCall } from "./call-log";
 import { hubStub, ownerEmails, publicOrigin, type Env } from "./env";
 import { EVENTS_EXT, EVENT_TYPES } from "./events";
 import { mcpResponse, prepareMcp } from "./mcp-transport";
@@ -63,7 +64,7 @@ export const mcpApiHandler: ExportedHandler<Env> = {
     const eventsEnabled = env.DEMO_MODE !== "1" && (includes("mail") || includes("calendar"));
     const catalog = (name?: string) => [
       ...connectorTools(segment, name).filter(t => installedTool(env, t)),
-      ...(combined ? DISCOVERY.filter(t => !name || t.name === name) : []),
+      ...(combined ? DISCOVERY.filter(t => name === undefined || t.name === name) : []),
     ];
     const prepared = await prepareMcp(request);
     if (prepared instanceof Response) return prepared;
@@ -73,6 +74,12 @@ export const mcpApiHandler: ExportedHandler<Env> = {
       return mcpResponse(request, events, false);
     }
     const requested = message.method === "tools/call" && typeof message.params?.name === "string" ? message.params.name : undefined;
+    if (requested !== undefined) {
+      // The SDK refuses these two itself, so they never reach the Hub, which logs every other call.
+      const [def] = catalog(requested);
+      const error = !def ? "unknown_tool" : def.input.safeParse(message.params?.arguments === undefined ? {} : message.params.arguments).success ? undefined : "invalid_arguments";
+      if (error) logToolCall(requested, Date.now(), false, { runs: [], error });
+    }
     const handler = createMcpHandler(
       async () => {
         const server = new McpServer(
@@ -102,7 +109,12 @@ export const mcpApiHandler: ExportedHandler<Env> = {
                 // A progress frame is optional and must never cause a second invocation.
                 await context.mcpReq.notify({ method: "notifications/progress", params: { progressToken, progress: 0, total: 1, message: "Checking access" } }).catch(() => {});
               }
-              const result = await hub.callTool(def.name, args, baseUrl, email, clientId);
+              const started = Date.now();
+              const result = await hub.callTool(def.name, args, baseUrl, email, clientId).catch((e: unknown) => {
+                // The Hub logs every call it answers, so a call it failed on has no line yet.
+                logToolCall(def.name, started, false, { runs: [], error: errorClass(e) });
+                throw e;
+              });
               return { content: [{ type: "text" as const, text: result.text }], isError: !result.ok };
             },
           );

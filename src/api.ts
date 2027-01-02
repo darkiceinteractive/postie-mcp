@@ -1,6 +1,8 @@
 // JSON API for the accounts page, under /api/. index.ts routes here; this file calls the Hub.
 // Only /api/setup works before sign-in. Everything else needs an owner session, and any change needs a same-origin request.
 // Access rules are not decided here: switches are stored through the Hub, which enforces them (gate() in hub.ts).
+import { version } from "../package.json";
+import { errorClass } from "./call-log";
 import { hubStub, missingSecrets, ownerEmails, publicOrigin, type Env } from "./env";
 import type { Group, ToolDef } from "./tools";
 import { AREA_BY_TOOL_NAME, GROUPS, TOOLS, connectorTools, describeOnce } from "./tools";
@@ -109,6 +111,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     const installed = installedAreas(env);
     return json({
       owner: session.email,
+      version,
       ...(env.DEMO_MODE === "1" ? { demo: true } : {}),
       microsoft: { ...microsoft, redirectUri: `${origin}/microsoft/callback`, scopes: setupScopes(env, "microsoft") },
       zoho: { ...zoho, redirectUri: `${origin}/zoho/callback`, scopes: setupScopes(env, "zoho") },
@@ -159,7 +162,7 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   }
 
   if (path === "/api/microsoft" && request.method === "POST") {
-    const result = await hub.saveMicrosoftClient(typeof body.clientId === "string" ? body.clientId : "", typeof body.clientSecret === "string" ? body.clientSecret : "");
+    const result = await hub.saveMicrosoftClient(typeof body.clientId === "string" ? body.clientId : "", typeof body.clientSecret === "string" ? body.clientSecret : "", typeof body.secretExpires === "string" ? body.secretExpires : body.secretExpires == null ? "" : "not a date");
     return "ok" in result ? json({ ok: true }) : json({ error: result.error }, 400);
   }
 
@@ -190,7 +193,10 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
   }
 
   try {
-    if (request.method === "DELETE" && !action) return json(await hub.removeAccount(sub));
+    if (request.method === "DELETE" && !action) {
+      const result = await hub.removeAccount(sub);
+      return json(result, "error" in result ? 400 : 200);
+    }
     if (request.method === "POST" && action === "alias") {
       const result = await hub.setAlias(sub, String(body.alias ?? ""));
       return "error" in result ? json({ error: result.error }, 400) : json(result.account);
@@ -205,11 +211,12 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     }
     if (request.method === "POST" && action === "switch") {
       if (typeof body.on !== "boolean" || (typeof body.group === "string") === (typeof body.tool === "string")) return json({ error: "bad_request" }, 400);
-      const on = body.on;
-      if (typeof body.group === "string") return json(await hub.setSwitch(sub, { group: body.group as Group }, on));
-      if (typeof body.tool === "string") return json(await hub.setSwitch(sub, { tool: body.tool }, on));
+      const result = await hub.setSwitch(sub, typeof body.group === "string" ? { group: body.group as Group } : { tool: body.tool as string }, body.on);
+      return json(result, "error" in result ? 400 : 200);
     }
   } catch (e) {
+    // A refusal is returned by the Hub, so anything thrown is a fault.
+    console.error("account change failed", errorClass(e));
     return json({ error: e instanceof Error ? e.message : "failed" }, 400);
   }
   return json({ error: "not_found" }, 404);

@@ -5,6 +5,7 @@ import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { readCapped } from "./events";
 import { demoOrigin, fakeOrigin } from "./demo-origins";
 import { handleApi } from "./api";
+import { errorClass } from "./call-log";
 import { handleAuthorize, handleLoginCallback, handleUiLogin, logout } from "./authorize";
 import type { Env } from "./env";
 import { hubStub, publicOrigin } from "./env";
@@ -69,6 +70,8 @@ function providerFor(origin: string): OAuthProvider<Env> {
       scopesSupported: ["mcp"],
       refreshTokenTTL: ONE_YEAR,
       refreshTokenIdleTTL: ONE_YEAR,
+      // By default the library logs its description, which can quote what the caller sent.
+      onError: ({ code }) => console.warn("sign-in request refused", code),
       resourceMetadata: {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
@@ -122,7 +125,7 @@ async function tokenRequest(request: Request, env: Env, handle: (request: Reques
   const form = new URLSearchParams(await request.clone().text());
   const [owner, id, secret] = (form.get("token") ?? form.get("code") ?? "").split(":");
   // A failure here must not cost the client its answer. The daily look in hub.ts finds what was missed.
-  const missed = (e: unknown) => { console.error("webhooks of a client not checked", e instanceof Error ? e.message : e); return undefined; };
+  const missed = (e: unknown) => { console.error("webhooks of a client not checked", errorClass(e)); return undefined; };
   const client = owner && id && secret ? await clientOfGrant(env.OAUTH_KV, owner, id).catch(missed) : undefined;
   const response = await handle(request);
   if (!client) return response;

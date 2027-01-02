@@ -85,7 +85,7 @@ emit("public/help.html", `<!doctype html>
 <script defer src="help.js"></script>
 </head>
 <body>
-<header><a href="./">Postie</a><span>Help · ${esc(version)}</span></header>
+<header><a href="./">Postie</a><span>Help</span></header>
 <main>
 <h1>Find an answer</h1>
 <p>Search ${sections.length} guides and ${tools.size} tools. Try “Zoho contacts”, “OneDrive” or “send_draft”.</p>

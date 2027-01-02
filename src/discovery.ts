@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { version } from "../package.json";
 import type { ToolDef } from "./mail-tools";
 import type { Env } from "./env";
 import type { AccountView } from "./hub";
@@ -55,7 +56,8 @@ export function setupStep(env: Env, base: string, area: string, reason: string |
 }
 
 export function connectionReport(env: Env, base: string, input: z.infer<typeof statusInput>, visible: AccountView[],
-  gate: (account: AccountView, def: ToolDef) => string | null, configured: Record<AccountView["provider"], boolean>) {
+  gate: (account: AccountView, def: ToolDef) => string | null, configured: Record<AccountView["provider"], boolean>,
+  warnings: Partial<Record<AccountView["provider"], string>> = {}) {
   const installed = new Set(installedAreas(env).map(area => area.id));
   const wanted = input.account?.toLowerCase();
   const accounts = visible.filter(a => !wanted || wanted === "all" || (wanted === "default" && a.isDefault) || a.alias.toLowerCase() === wanted || a.email.toLowerCase() === wanted);
@@ -66,7 +68,7 @@ export function connectionReport(env: Env, base: string, input: z.infer<typeof s
     const state = linked.length ? (linked.every(a => a.status === "reauth_needed") ? "sign_in" : linked.every(a => a.status === "reauth_needed" || a.status === "unreadable") ? "unreadable" : "linked")
       : configured[provider] ? "link_account" : "configure_provider";
     if (state !== "linked") actions.add(state);
-    return { provider, state, accounts: linked.map(a => a.alias) };
+    return { provider, state, accounts: linked.map(a => a.alias), ...(warnings[provider] ? { warning: warnings[provider] } : {}) };
   });
   const selected = AREAS.filter(area => !input.area || input.area === area.id);
   const areas = selected.map(area => {
@@ -85,7 +87,7 @@ export function connectionReport(env: Env, base: string, input: z.infer<typeof s
     return { area: area.id, installed: true, connector: base + "/mcp/" + area.id, probe: probe?.name, accounts: links };
   });
   return {
-    server_connected: true, connected: accounts.length > 0, providers,
+    version, server_connected: true, connected: accounts.length > 0, providers,
     source: "Server configuration and saved grants. No provider was contacted.", manage_url: base + "/",
     ...(accounts.length ? {} : { next: "No matching visible account. Link one or review Read and list_accounts in your browser." }),
     ...(env.DEMO_MODE === "1" ? { preview: "Synthetic accounts. Live setup is disabled." } : {}),

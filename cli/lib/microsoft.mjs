@@ -24,7 +24,7 @@ export function microsoftSteps(url) {
       values: { Name: "Postie", "Supported account types": "Accounts in any organizational directory and personal Microsoft accounts", "Redirect URI platform": "Web", "Redirect URI": redirect } },
     { n: 3, title: "Copy the Application (client) ID from the Overview page" },
     { n: 4, title: "Create a client secret under Certificates and secrets and copy its Value",
-      detail: "Copy the Value column, not the Secret ID. Microsoft shows it once, and secrets expire (24 months at most); add a new one on the accounts page before then." },
+      detail: "Copy the Value column, not the Secret ID. Microsoft shows it once, and secrets expire (24 months at most). Note the Expires date and enter it on the accounts page too, to be warned from 30 days before. Then add a new one there." },
     { n: 5, title: "Add Microsoft Graph delegated permissions under API permissions",
       values: { "Delegated permissions": [...MICROSOFT_SCOPES], "Optional permission (only for the Mail settings service)": [...MICROSOFT_OPTIONAL_SCOPES],
         "Optional permissions (only for the Calendar service)": [...MICROSOFT_CALENDAR_SCOPES], "Optional permission (only for the Files service)": [...MICROSOFT_FILES_SCOPES], "Optional permissions (only for the Contacts service)": [...MICROSOFT_CONTACTS_SCOPES], "Optional permission (only for the Tasks service)": [...MICROSOFT_TASKS_SCOPES] },

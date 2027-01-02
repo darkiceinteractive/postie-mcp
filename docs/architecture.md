@@ -51,6 +51,7 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 | Gmail API calls | `src/gmail.ts`, with token refresh in `src/google.ts` |
 | Microsoft Graph calls | `src/graph.ts`, with sign-in and token refresh in `src/microsoft.ts` |
 | Zoho API calls | `src/zoho-client.ts` (the token cache, one refresh on a rejected token, one wait when throttled), with sign-in, data centre table and token calls in `src/zoho.ts`. The data centre comes from a fixed table, never from a URL in a request |
+| The log line of each tool call, and the error class used in every other log | `src/call-log.ts`; see [Read the logs](handbook.md#read-the-logs) |
 | Linking a mailbox | `src/google-link.ts`, `src/microsoft-link.ts` and `src/zoho-link.ts` |
 | Owner sign-in and the MCP sign-in screen | `src/authorize.ts`, with cookies and security headers in `src/session.ts` |
 | First-run setup page | `src/setup.ts`, saved through `/api/setup` in `src/api.ts` and `saveSetup` in `src/hub.ts` |
@@ -65,7 +66,7 @@ The gating in step 4 is the security boundary. It lives in the Hub only, never i
 
 - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_EMAILS` and `TOKEN_KEY` are Worker secrets, or are entered once on the first-run setup page and kept in the Hub, encrypted.
 - Refresh tokens for each mailbox are encrypted with `TOKEN_KEY` before they are stored.
-- Nothing secret is sent to the accounts page, written to logs, or kept in the repository. `.dev.vars.example` holds names and placeholders only.
+- Nothing secret is sent to the accounts page, written to logs, or kept in the repository. Postie's own log lines hold no addresses, arguments or provider messages either: use `errorClass` in `src/call-log.ts`, never an error's message. The sign-in library reports refusals through `onError` in `src/index.ts`, which logs only the code. `.dev.vars.example` holds names and placeholders only.
 
 ## Tests
 

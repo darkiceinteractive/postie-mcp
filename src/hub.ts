@@ -1,6 +1,7 @@
 // The Hub: one Durable Object (see hubStub in env.ts) that holds Postie's own state in SQLite (MCP client sign-ins are in OAUTH_KV): linked accounts, sealed refresh tokens,
 // switches, the stored setup config and event subscriptions. mcp.ts and api.ts call it over RPC; tool handlers from tools.ts run inside it.
 // Rule: whether a tool may run is decided only here, in gate(), from the grant AND the switches. Never move that decision to a client or the page.
+import { errorClass, failRun, logToolCall, startRun, type Run, type ToolCall } from "./call-log";
 import { clientsWithGrants } from "./grants";
 import { installedTool, hasArea, hasService, previewBlocked } from "./features";
 import { connectionReport, setupStep, statusInput } from "./discovery";
@@ -56,7 +57,9 @@ import {
   microsoftIdentity,
   normaliseScopes,
   refreshMicrosoftToken,
+  secretWarning,
   type MicrosoftClient,
+  type SecretWarning,
 } from "./microsoft";
 import { MimeError } from "./mime";
 import { PROVIDERS, mergeScopes, serviceScopes, servicesGranted, unknownProvider, type ServiceId } from "./providers";
@@ -180,10 +183,14 @@ export interface MicrosoftState {
   // Set from MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET, so the page cannot change it.
   fromEnv: boolean;
   clientId: string;
+  // Only for a saved secret with an expiry date that is near or past.
+  secretWarning?: SecretWarning;
 }
 
 const MS_CLIENT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MS_CLIENT_SECRET_RE = /^[\x21-\x7e]{10,200}$/;
+// Date.parse alone takes 30 February and moves it to March.
+const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
 // Additional data bound into the sealed client secret, so it cannot be swapped with a refresh token.
 const MS_SECRET_AAD = "provider-config:microsoft";
 
@@ -219,6 +226,7 @@ const defaultGroups = (): Record<Group, boolean> =>
   Object.fromEntries(Object.entries(GROUPS).map(([g, v]) => [g, v.defaultOn])) as Record<Group, boolean>;
 
 const fail = (text: string): CallResult => ({ ok: false, text });
+const UNEXPECTED = "Unexpected error";
 
 // Provider calls a handler may make out of `share` subrequests. One goes to a token refresh; a 401 retry costs a second
 // refresh and the repeated call. The minimum budget over MAX_FAN_OUT accounts, with no retry, still leaves 2.
@@ -267,6 +275,8 @@ export class Hub extends DurableObject<Env> {
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS setup_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS provider_config (provider TEXT PRIMARY KEY, client_id TEXT NOT NULL, secret TEXT NOT NULL, iv TEXT NOT NULL, key_version INTEGER NOT NULL)");
     // Columns added after the first release, applied to databases created before them.
+    const providerCols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(provider_config)").toArray();
+    if (!providerCols.some((c) => c.name === "secret_expires")) ctx.storage.sql.exec("ALTER TABLE provider_config ADD COLUMN secret_expires TEXT");
     const cols = ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(accounts)").toArray();
     if (!cols.some((c) => c.name === "provider")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'google'");
     if (!cols.some((c) => c.name === "photo_url")) ctx.storage.sql.exec("ALTER TABLE accounts ADD COLUMN photo_url TEXT");
@@ -449,7 +459,7 @@ export class Hub extends DurableObject<Env> {
 
   // The Microsoft app's client id and secret: env wins, else the values the owner saved on the page.
   private async microsoftClient(env: Env): Promise<MicrosoftClient | null> {
-    if (env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET) return { clientId: env.MICROSOFT_CLIENT_ID, clientSecret: env.MICROSOFT_CLIENT_SECRET };
+    if (env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET) return { clientId: env.MICROSOFT_CLIENT_ID, clientSecret: env.MICROSOFT_CLIENT_SECRET, fromEnv: true };
     const row = this.ctx.storage.sql.exec<{ client_id: string; secret: string; iv: string; key_version: number }>("SELECT * FROM provider_config WHERE provider = 'microsoft'").toArray()[0];
     if (!row) return null;
     try {
@@ -463,20 +473,27 @@ export class Hub extends DurableObject<Env> {
     const env = await this.live();
     const fromEnv = !!(env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET);
     const client = await this.microsoftClient(env);
-    return { configured: !!client, fromEnv, clientId: client?.clientId ?? "" };
+    const row = client && !fromEnv ? this.ctx.storage.sql.exec<{ secret_expires: string | null }>("SELECT secret_expires FROM provider_config WHERE provider = 'microsoft'").toArray()[0] : undefined;
+    const warning = secretWarning(row?.secret_expires ?? null, Date.now());
+    return { configured: !!client, fromEnv, clientId: client?.clientId ?? "", ...(warning ? { secretWarning: warning } : {}) };
   }
 
-  async saveMicrosoftClient(clientId: string, clientSecret: string): Promise<{ ok: true } | { error: string }> {
+  /** `secretExpires` is the secret's last day as YYYY-MM-DD, or empty when the owner gave none. */
+  async saveMicrosoftClient(clientId: string, clientSecret: string, secretExpires = ""): Promise<{ ok: true } | { error: string }> {
     const env = await this.live();
     if (env.MICROSOFT_CLIENT_ID && env.MICROSOFT_CLIENT_SECRET) return { error: "set_in_env" };
     const id = clientId.trim();
     const secret = clientSecret.trim();
     if (!MS_CLIENT_ID_RE.test(id)) return { error: "bad_client_id" };
     if (!MS_CLIENT_SECRET_RE.test(secret)) return { error: "bad_client_secret" };
+    const expires = secretExpires.trim() || null;
+    if (expires && (!isDate(expires) || secretWarning(expires, Date.now())?.state === "expired")) return { error: "bad_secret_expires" };
     const sealed = await encryptToken(env.TOKEN_KEY, secret, MS_SECRET_AAD);
-    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO provider_config (provider, client_id, secret, iv, key_version) VALUES ('microsoft', ?, ?, ?, ?)", id, sealed.ciphertext, sealed.iv, sealed.keyVersion);
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO provider_config (provider, client_id, secret, iv, key_version, secret_expires) VALUES ('microsoft', ?, ?, ?, ?, ?)", id, sealed.ciphertext, sealed.iv, sealed.keyVersion, expires);
     // Cached access tokens were issued to the old client; refresh with the new one.
     for (const r of this.rows()) if (r.provider === "microsoft") this.tokens.delete(r.sub);
+    // A picture that could not be fetched with the old secret was stored as "no photo" for a day.
+    this.ctx.storage.sql.exec("DELETE FROM photos WHERE data IS NULL AND sub IN (SELECT sub FROM accounts WHERE provider = 'microsoft')");
     return { ok: true };
   }
 
@@ -503,7 +520,7 @@ export class Hub extends DurableObject<Env> {
       return { account };
     } catch (e) {
       if (e instanceof MicrosoftAuthError) return { error: e.code };
-      console.error("microsoft link failure", e instanceof Error ? e.message : e);
+      console.error("microsoft link failure", errorClass(e));
       return { error: "failed" };
     }
   }
@@ -570,7 +587,7 @@ export class Hub extends DurableObject<Env> {
       return { account };
     } catch (e) {
       if (e instanceof ZohoAuthError) return { error: e.code };
-      console.error("zoho link failure", e instanceof Error ? e.message : e);
+      console.error("zoho link failure", errorClass(e));
       return { error: "failed" };
     }
   }
@@ -599,7 +616,7 @@ export class Hub extends DurableObject<Env> {
         sub, sealed.ciphertext, sealed.iv, sealed.keyVersion, Date.now() + t.expires_in * 1000,
       );
     } catch (e) {
-      console.error("could not store an access token", e instanceof Error ? e.message : e);
+      console.error("could not store an access token", errorClass(e));
     }
   }
 
@@ -702,16 +719,16 @@ export class Hub extends DurableObject<Env> {
     return { ok: true };
   }
 
-  /** Turns a whole group or one tool on or off for an account. Throws for an unknown account, group or tool. Takes effect through gate(). */
-  setSwitch(sub: string, target: { group: Group } | { tool: string }, on: boolean): AccountView {
+  /** Turns a whole group or one tool on or off for an account. An unknown account, group or tool is an error, returned as in setAlias. Takes effect through gate(). */
+  setSwitch(sub: string, target: { group: Group } | { tool: string }, on: boolean): AccountView | { error: string } {
     const r = this.row(sub);
-    if (!r) throw new Error("No such account");
+    if (!r) return { error: "No such account" };
     if ("group" in target) {
-      if (!Object.hasOwn(GROUPS, target.group)) throw new Error("Unknown group");
+      if (!Object.hasOwn(GROUPS, target.group)) return { error: "Unknown group" };
       const groups = { ...JSON.parse(r.group_switches), [target.group]: on };
       this.ctx.storage.sql.exec("UPDATE accounts SET group_switches = ? WHERE sub = ?", JSON.stringify(groups), sub);
     } else {
-      if (!TOOL_BY_NAME.has(target.tool)) throw new Error("Unknown tool");
+      if (!TOOL_BY_NAME.has(target.tool)) return { error: "Unknown tool" };
       const tools = { ...JSON.parse(r.tool_switches), [target.tool]: on };
       this.ctx.storage.sql.exec("UPDATE accounts SET tool_switches = ? WHERE sub = ?", JSON.stringify(tools), sub);
     }
@@ -723,9 +740,9 @@ export class Hub extends DurableObject<Env> {
    * false for Microsoft. If no default is left, the first alias takes over. The provider can take 30 seconds to answer, so everything here is
    * done before asking it: tools stop at once, and a default chosen or an account linked meanwhile stands.
    */
-  async removeAccount(sub: string): Promise<{ revoked: boolean }> {
+  async removeAccount(sub: string): Promise<{ revoked: boolean } | { error: string }> {
     const r = this.row(sub);
-    if (!r) throw new Error("No such account");
+    if (!r) return { error: "No such account" };
     this.tokens.delete(sub);
     this.folders.delete(sub);
     this.unreadable.delete(sub);
@@ -848,11 +865,11 @@ export class Hub extends DurableObject<Env> {
           if (!current()) return;
           this.ctx.storage.sql.exec("UPDATE accounts SET refresh_token = ?, iv = ?, key_version = ? WHERE sub = ?", sealed.ciphertext, sealed.iv, sealed.keyVersion, r.sub);
         } catch (e) {
-          console.error("could not store a rotated refresh token", e instanceof Error ? e.message : e);
+          console.error("could not store a rotated refresh token", errorClass(e));
         }
       };
       cache = new TokenCache(env, stored, {
-        issue: this.issuer(r, env, current),
+        issue: this.issuer(r, current),
         onRotate,
         onReject: () => { if (current()) this.ctx.storage.sql.exec("DELETE FROM access_tokens WHERE sub = ?", r.sub); },
         onDead: () => { if (current()) this.markReauth(r.sub); },
@@ -863,12 +880,12 @@ export class Hub extends DurableObject<Env> {
   }
 
   // How an access token is issued from the stored refresh token. Undefined means Google's token endpoint, TokenCache's default.
-  private issuer(r: Row, env: Env, current: () => boolean): ((refreshToken: string) => Promise<TokenResponse>) | undefined {
+  private issuer(r: Row, current: () => boolean): ((refreshToken: string, env: Env) => Promise<TokenResponse>) | undefined {
     switch (r.provider) {
       case "google":
         return undefined;
       case "microsoft":
-        return async (refreshToken: string) => {
+        return async (refreshToken: string, env: Env) => {
           const client = await this.microsoftClient(env);
           if (!client) throw new ToolError("The Microsoft app is not set up on this server");
           const cur = this.row(r.sub);
@@ -879,7 +896,7 @@ export class Hub extends DurableObject<Env> {
         // The first token a new cache asks for may be the stored one. Any later ask is a real refresh: the cached token
         // expired or was refused, and the stored one is the same token.
         let fromStore = true;
-        return async (refreshToken: string) => {
+        return async (refreshToken: string, env: Env) => {
           const cur = this.row(r.sub);
           if (!cur) throw new ToolError("Account was removed");
           const meta = this.zohoMeta(cur);
@@ -908,7 +925,7 @@ export class Hub extends DurableObject<Env> {
     const tokens: Tokens = {
       get: async (rejected) => {
         await refusal?.permitted?.();
-        return cache.get(rejected);
+        return cache.get(rejected, refusal?.run && budgetedEnv(env, undefined, { forbidden: false, scope: false, run: refusal.run }));
       },
       reject: (token) => cache.reject(token),
     };
@@ -970,8 +987,19 @@ export class Hub extends DurableObject<Env> {
     return closed && `Refused for ${now.alias}: ${closed}`;
   }
 
+  // Runs a tool on one account, and notes for the log how that went.
+  private async runOn(call: ToolCall, r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401?: boolean, share?: number, bytes?: ProviderBudget, signedIn?: () => boolean): Promise<unknown> {
+    const run = startRun(call, r.provider);
+    try {
+      return await this.runHandler(run, r, def, args, baseUrl, retryOn401, share, bytes, signedIn);
+    } catch (e) {
+      failRun(run, e);
+      throw e;
+    }
+  }
+
   // `share` is the subrequests this account may use: the whole budget for one account, an equal part of it in a fan-out.
-  private async runOn(r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env), bytes?: ProviderBudget, signedIn = () => true): Promise<unknown> {
+  private async runHandler(run: Run, r: Row, def: ToolDef, args: unknown, baseUrl: string, retryOn401 = true, share = subrequestBudget(this.env), bytes?: ProviderBudget, signedIn = () => true): Promise<unknown> {
     // Checked on every call, so a switch or grant change applies even to a tool the client already has registered.
     const view = this.view(r);
     const reason = this.gate(view, def, args, baseUrl);
@@ -991,6 +1019,7 @@ export class Hub extends DurableObject<Env> {
     const refusal: Refusal = {
       forbidden: false,
       scope: false,
+      run,
       permitted: (change, url) => {
         const stop = (why: string) => { throw (withdrawn ??= new ToolError(why)); };
         const why = this.withdrawn(r, def, asked, baseUrl, signedIn);
@@ -1078,9 +1107,9 @@ export class Hub extends DurableObject<Env> {
       const outcome = await this.afterRefusal(r, e, refusal, needs);
       if (outcome instanceof ReauthRequired) {
         if (this.row(r.sub)?.status !== "reauth_needed") throw new ToolError(`${r.alias}: the account's sign-in changed during this call. Try again.`);
-        throw new ToolError(`${r.alias}: ${outcome.message} (status reauth_needed)`);
+        throw new ToolError(`${r.alias}: ${outcome.message} (status reauth_needed)`, { cause: outcome });
       }
-      if (outcome) throw new ToolError(`${this.describe(e)} (needs_scopes). Allow this permission on the Postie accounts page.`);
+      if (outcome) throw new ToolError(`${this.describe(e)} (needs_scopes). Allow this permission on the Postie accounts page.`, { cause: e });
       throw e;
     }
   }
@@ -1088,7 +1117,7 @@ export class Hub extends DurableObject<Env> {
   // For a call that was stopped after a change had gone out. The handler's own error may say how far it got, and often ends with the refusal.
   private stoppedPartWay(withdrawn: ToolError, e: unknown): ToolError {
     const known = e === withdrawn ? "" : this.describe(e).replace(withdrawn.message, "").replace(/[\s:.]*$/, ". ");
-    return new ToolError(`${known}The change may have been made in part.${known ? "" : " Check it before trying again."} The rest was stopped: ${withdrawn.message}`);
+    return new ToolError(`${known}The change may have been made in part.${known ? "" : " Check it before trying again."} The rest was stopped: ${withdrawn.message}`, { cause: e });
   }
 
   /**
@@ -1110,23 +1139,26 @@ export class Hub extends DurableObject<Env> {
     }
   }
 
-  /** Entry point for every tool call from mcp.ts. Failures come back as { ok: false } with a message, not as exceptions. */
-  private async discover(name: string, args: unknown, baseUrl: string, signedIn: () => boolean): Promise<CallResult> {
+  private async discover(name: string, args: unknown, baseUrl: string, signedIn: () => boolean, call: ToolCall): Promise<CallResult> {
+    const invalid = (text: string) => {
+      call.error = "invalid_arguments";
+      return fail(text);
+    };
     const listing = TOOL_BY_NAME.get("list_accounts")!;
     const visible = this.listAccounts().filter(a => this.toolOn(a, listing));
     if (name === "postie_status") {
       const input = statusInput.safeParse(args ?? {});
-      if (!input.success) return fail("Invalid status filter.");
+      if (!input.success) return invalid("Invalid status filter.");
       const env = await this.live();
       const [microsoft, zoho] = await Promise.all([this.microsoftState(), this.zohoState()]);
       const current = this.listAccounts().filter(a => this.toolOn(a, listing));
       const report = connectionReport(env, baseUrl, input.data, current, (a, def) => this.gate(a, def), {
         google: !!(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET), microsoft: microsoft.configured, zoho: zoho.configured,
-      });
+      }, { microsoft: microsoft.secretWarning?.text });
       return { ok: true, text: JSON.stringify(report) };
     }
     const parsed = personInput.safeParse(args);
-    if (!parsed.success) return fail("Use a plain name and, optionally, an exact email, account alias, area and calendar window.");
+    if (!parsed.success) return invalid("Use a plain name and, optionally, an exact email, account alias, area and calendar window.");
     const allowedTools = new Set(["search_contacts", "search", "list_events", "search_files"]);
     const lookup = (tool: string, alias: string) => {
       const def = TOOL_BY_NAME.get(tool);
@@ -1159,7 +1191,7 @@ export class Hub extends DurableObject<Env> {
         const full = contacts ? contactShare : 10;
         const share = Math.min(full, budget.calls ?? 0);
         try {
-          const value = await this.runOn(target.row, target.def, contacts ? { ...(checked.data as object), ...contactLimits } : checked.data, baseUrl, false, share, budget, signedIn);
+          const value = await this.runOn(call, target.row, target.def, contacts ? { ...(checked.data as object), ...contactLimits } : checked.data, baseUrl, false, share, budget, signedIn);
           return { ok: true, text: JSON.stringify(value) };
         } catch (e) {
           // A search given less than its share stops itself, and one that runs dry on the way is stopped by the shared budget.
@@ -1175,7 +1207,8 @@ export class Hub extends DurableObject<Env> {
       });
       if (!current()) return fail("Access changed during this read. Check postie_status and retry.");
       return { ok: true, text: JSON.stringify(result) };
-    } catch {
+    } catch (e) {
+      call.error = errorClass(e);
       return fail("Could not complete this search. Use a calendar window of at most 31 days.");
     }
   }
@@ -1187,39 +1220,62 @@ export class Hub extends DurableObject<Env> {
     return () => !client || this.endings.get(client) === endings;
   }
 
+  /** Entry point for every tool call from mcp.ts, and the place where each is logged. Failures come back as { ok: false } with a message, not as exceptions. */
   async callTool(name: string, args: unknown, baseUrl: string, principal?: string, clientId?: string): Promise<CallResult> {
-    const signedIn = this.signedInFromHere(principal, clientId);
-    if (name === "postie_status" || name === "find_person") return this.discover(name, args, baseUrl, signedIn);
-    const def = TOOL_BY_NAME.get(name);
-    if (!def || !installedTool(this.env, def)) return fail(`Unknown tool: ${name}`);
-    const parsed = def.input.safeParse(args ?? {});
-    if (!parsed.success) return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
-    const input = parsed.data as { account?: string };
-    try {
-      if (def.name === "check_new_mail") {
-        const found = await this.checkNewMail(def, parsed.data as unknown as NewMailInput, baseUrl, signedIn);
-        return signedIn() ? found : fail(CALL_ENDED);
-      }
-      if (def.noAccount) {
-        const accounts = this.listAccounts();
-        const enabled = accounts.filter((a) => this.toolOn(a, def));
-        if (accounts.length > 0 && !enabled.length) return fail(`${name} is switched off for every account. Check the Postie accounts page at ${baseUrl}/. Changes apply on the next call without reconnecting.`);
-        const summaries: AccountSummary[] = name === "list_accounts" ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status, ...(status === "unreadable" ? { problem: UNREADABLE_TEXT } : {}) })) : [];
-        const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
-        return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: summaries, baseUrl }, input)) };
-      }
-      if (input.account?.toLowerCase() === "all") {
-        if (!def.allowAll) return fail(`${name} does not accept account "all"`);
-        return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl, signedIn)) };
-      }
-      const r = this.resolve(input.account ?? "");
-      if (!r) return fail(`No account matches "${input.account}" uniquely. Call list_accounts and use an alias.`);
-      const run = () => this.runOn(r, def, input, baseUrl, !def.chat, undefined, undefined, signedIn);
-      const result = def.name === "send_draft" ? this.sendOnce(r.sub, (input as { draft_id: string }).draft_id, run) : run();
-      return { ok: true, text: JSON.stringify(await result) };
-    } catch (e) {
+    const started = Date.now();
+    const call: ToolCall = { runs: [] };
+    const result = await this.runTool(name, args, baseUrl, this.signedInFromHere(principal, clientId), call).catch((e) => {
+      call.error = errorClass(e);
       return fail(this.describe(e));
+    });
+    logToolCall(name, started, result.ok, call);
+    return result;
+  }
+
+  private async runTool(name: string, args: unknown, baseUrl: string, signedIn: () => boolean, call: ToolCall): Promise<CallResult> {
+    if (name === "postie_status" || name === "find_person") return this.discover(name, args, baseUrl, signedIn, call);
+    const def = TOOL_BY_NAME.get(name);
+    if (!def || !installedTool(this.env, def)) {
+      call.error = "unknown_tool";
+      return fail(`Unknown tool: ${name}`);
     }
+    const parsed = def.input.safeParse(args ?? {});
+    if (!parsed.success) {
+      call.error = "invalid_arguments";
+      return fail(`Invalid arguments: ${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}`);
+    }
+    const input = parsed.data as { account?: string | string[] };
+    if (def.name === "check_new_mail") {
+      const found = await this.checkNewMail(def, parsed.data as unknown as NewMailInput, baseUrl, signedIn, call);
+      return signedIn() ? found : fail(CALL_ENDED);
+    }
+    if (def.noAccount) {
+      const accounts = this.listAccounts();
+      const enabled = accounts.filter((a) => this.toolOn(a, def));
+      if (accounts.length > 0 && !enabled.length) return fail(`${name} is switched off for every account. Check the Postie accounts page at ${baseUrl}/. Changes apply on the next call without reconnecting.`);
+      const summaries: AccountSummary[] = name === "list_accounts" ? enabled.map(({ alias, email, provider, isDefault, status }) => ({ alias, email, provider, isDefault, status, ...(status === "unreadable" ? { problem: UNREADABLE_TEXT } : {}) })) : [];
+      const none = new Proxy({}, { get: () => { throw new ToolError("This tool has no account"); } }) as GmailClient;
+      return { ok: true, text: JSON.stringify(await def.handler({ gmail: none, provider: "google", alias: "", email: "", accounts: summaries, baseUrl }, input)) };
+    }
+    const noMatch = (account?: string) => fail(`No account matches "${account}" uniquely. Call list_accounts and use an alias.`);
+    if (Array.isArray(input.account)) {
+      const named = new Map<string, Row>();
+      for (const account of input.account) {
+        const r = this.resolve(account);
+        if (!r) return noMatch(account);
+        named.set(r.sub, r);
+      }
+      return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl, signedIn, call, [...named.values()])) };
+    }
+    if (input.account?.toLowerCase() === "all") {
+      if (!def.allowAll) return fail(`${name} does not accept account "all"`);
+      return { ok: true, text: JSON.stringify(await this.fanOut(def, input, baseUrl, signedIn, call)) };
+    }
+    const r = this.resolve(input.account ?? "");
+    if (!r) return noMatch(input.account);
+    const run = () => this.runOn(call, r, def, input, baseUrl, !def.chat, undefined, undefined, signedIn);
+    const result = def.name === "send_draft" ? this.sendOnce(r.sub, (input as { draft_id: string }).draft_id, run) : run();
+    return { ok: true, text: JSON.stringify(await result) };
   }
 
   private describe(e: unknown): string {
@@ -1232,8 +1288,7 @@ export class Hub extends DurableObject<Env> {
     if (e instanceof MicrosoftAuthError) return e.message;
     // ZohoError text already reads "Zoho Mail <status>: ...".
     if (e instanceof ZohoError || e instanceof ZohoAuthError) return e.message;
-    console.error("tool failure", e instanceof Error ? e.message : e);
-    return "Unexpected error";
+    return UNEXPECTED;
   }
 
   // The account's own picture, fetched once and kept: a week when there is one, a day when there is none.
@@ -1337,18 +1392,20 @@ export class Hub extends DurableObject<Env> {
     return { status: cur.status };
   }
 
-  // Runs a tool on every allowed account for account "all". Accounts that fail gate() or exceed MAX_FAN_OUT are listed in `errors`, not hidden.
-  private async fanOut(def: ToolDef, input: unknown, baseUrl: string, signedIn: () => boolean) {
+  // Runs a tool on every allowed account for account "all", or on the accounts in a list. Accounts that fail gate() or exceed MAX_FAN_OUT
+  // are listed in `errors`, not hidden. A tool with `combine` lists them in `not_checked`, apart from the accounts that failed.
+  private async fanOut(def: ToolDef, input: unknown, baseUrl: string, signedIn: () => boolean, call: ToolCall, rows = this.rows()) {
     const results: unknown[] = [];
     const errors: { account: string; error: string }[] = [];
+    const notChecked: typeof errors = def.combine ? [] : errors;
     const eligible: Row[] = [];
-    for (const r of this.rows()) {
+    for (const r of rows) {
       const reason = this.gate(this.view(r), def, input, baseUrl);
-      if (reason) errors.push({ account: r.alias, error: reason });
+      if (reason) notChecked.push({ account: r.alias, error: reason });
       else if (eligible.length < MAX_FAN_OUT) eligible.push(r);
-      else errors.push({ account: r.alias, error: `skipped: fan-out is capped at ${MAX_FAN_OUT} accounts` });
+      else notChecked.push({ account: r.alias, error: `skipped: fan-out is capped at ${MAX_FAN_OUT} accounts` });
     }
-    if (!eligible.length) throw new ToolError(this.noEligibleAccount(def, errors, baseUrl));
+    if (!eligible.length) throw new ToolError(this.noEligibleAccount(def, notChecked, baseUrl));
     let args = input;
     let limit: number | undefined;
     let fitNote: string | undefined;
@@ -1407,11 +1464,22 @@ export class Hub extends DurableObject<Env> {
       fitNote = fit.note;
     }
     const bytes = { remaining: PROVIDER_MAX_BYTES };
-    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(r, def, args, baseUrl, false, shares.get(r.sub) ?? share, bytes, signedIn)));
+    const settled = await Promise.allSettled(eligible.map((r) => this.runOn(call, r, def, args, baseUrl, false, shares.get(r.sub) ?? share, bytes, signedIn)));
     settled.forEach((s, i) => {
       if (s.status === "fulfilled") results.push(s.value);
       else errors.push({ account: eligible[i].alias, error: this.describe(s.reason) });
     });
+    if (def.combine) {
+      // With nothing read there is nothing to combine, and an empty set of busy times would look like a free day.
+      if (!results.length) throw new ToolError(`No account could be read.\n${[...errors, ...notChecked].map((e) => `${e.account}: ${e.error}`).join("\n")}`);
+      return {
+        checked: eligible.filter((_, i) => settled[i].status === "fulfilled").map((r) => r.alias),
+        ...def.combine(results, args),
+        complete: !errors.length && !notChecked.length,
+        not_checked: notChecked,
+        errors,
+      };
+    }
     if (limit === undefined) return fitNote ? { results, errors, note: fitNote } : { results, errors };
     return {
       results,
@@ -1629,7 +1697,7 @@ export class Hub extends DurableObject<Env> {
   // When the budget cannot cover every account, each look takes the next ones in turn. A pass is one turn for each of them, and
   // its number is kept per account in the cursor. `hasMore` then also covers the rest of the pass, and is false at its end, so a client waits as usual.
   // `withdrawn` is asked before every request and once all have been answered. An account that is gone is reported as failed, so its position stays.
-  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def = TOOL_BY_NAME.get("search")!, withdrawn = (r: Row) => this.withdrawn(r, def)) {
+  private async collectEvents(name: EventName, args: EventArgs, start: Cursor, maxEvents: number, budget: Budget, def = TOOL_BY_NAME.get("search")!, withdrawn = (r: Row) => this.withdrawn(r, def), call?: ToolCall) {
     const lookedAt = Date.now();
     const covered = this.eventAccounts(args, false, def).filter((r) => start.a[r.sub]);
     const next: Cursor = { v: 1, n: name, a: { ...start.a } };
@@ -1656,8 +1724,9 @@ export class Hub extends DurableObject<Env> {
       const why = withdrawn(r);
       if (why) throw new ToolError(why);
     };
-    const looks = await Promise.allSettled(rows.map(async (r) => {
-      const refusal: Refusal = { forbidden: false, scope: false, permitted: () => stopIfGone(r) };
+    const runs = call && rows.map((r) => startRun(call, r.provider));
+    const looks = await Promise.allSettled(rows.map(async (r, i) => {
+      const refusal: Refusal = { forbidden: false, scope: false, run: runs?.[i], permitted: () => stopIfGone(r) };
       try {
         return await this.newMailFor(r, name, start.a[r.sub], cap, pages, budget, bytes, refusal);
       } catch (e) {
@@ -1679,6 +1748,7 @@ export class Hub extends DurableObject<Env> {
       const r = rows[i];
       if (s.status === "rejected") {
         failed.push({ account: r.alias, sub: r.sub, reason: s.reason });
+        if (runs) failRun(runs[i], s.reason);
         return;
       }
       const seen = new Set(start.a[r.sub].s);
@@ -1749,7 +1819,11 @@ export class Hub extends DurableObject<Env> {
       const maxEvents = Math.max(1, Math.min(50, typeof params.maxEvents === "number" ? Math.floor(params.maxEvents) : 25));
       const search = TOOL_BY_NAME.get("search")!;
       const got = await this.collectEvents(name, args, cursor, maxEvents, { left: subrequestBudget(this.env) - 2 }, search, (r) => this.withdrawn(r, search, undefined, undefined, signedIn));
-      const errors = got.failed.map((f) => ({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) }));
+      const errors = got.failed.map((f) => {
+        const error = f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason);
+        if (error === UNEXPECTED) console.error("events failure", errorClass(f.reason));
+        return { account: f.account, error };
+      });
       return { result: { ...base, truncated: truncated || got.gap, events: got.events, cursor: encodeCursor(got.cursor), hasMore: got.hasMore, ...(errors.length ? { errors } : {}) } };
     } catch (e) {
       return rpcError(e);
@@ -1770,7 +1844,7 @@ export class Hub extends DurableObject<Env> {
     const binding = await calendarBinding(row.provider, row.sub, args);
     const prior = await decodeCalendarCursor(params.cursor, binding);
     let result: unknown;
-    try { result = await this.runOn(row, def, input.data, "", true, subrequestBudget(this.env), bytes ?? { remaining: PROVIDER_MAX_BYTES, allowed: () => signedIn() && !!allowed(this.row(row.sub)) }); }
+    try { result = await this.runOn({ runs: [] }, row, def, input.data, "", true, subrequestBudget(this.env), bytes ?? { remaining: PROVIDER_MAX_BYTES, allowed: () => signedIn() && !!allowed(this.row(row.sub)) }); }
     catch (error) {
       if (error instanceof ReauthRequired || !allowed(this.row(row.sub))) throw new EventError(ERR.Forbidden, "Calendar reading is off or unavailable for this account");
       throw new EventError(ERR.ResourceExhausted, "Calendar snapshot could not be completed. Keep the previous cursor and retry, or start with a smaller window.");
@@ -1789,7 +1863,7 @@ export class Hub extends DurableObject<Env> {
   // It runs here and not in a handler per account because one cursor and one request budget cover
   // every account, and the Gmail, Graph and Zoho code is the poll's (newMailFor). The row's handlers
   // are never called; the `outlook` and `zoho` ones are there so the gate lets those accounts through.
-  private async checkNewMail(def: ToolDef, a: NewMailInput, baseUrl: string, signedIn: () => boolean): Promise<CallResult> {
+  private async checkNewMail(def: ToolDef, a: NewMailInput, baseUrl: string, signedIn: () => boolean, call: ToolCall): Promise<CallResult> {
     const name: EventName = a.kind === "sent" ? "email.sent" : "email.received";
     const args: EventArgs = { account: a.account };
     const errors: { account: string; error: string }[] = [];
@@ -1803,7 +1877,10 @@ export class Hub extends DurableObject<Env> {
       const r = this.resolve(a.account);
       if (!r) return fail(`No account matches "${a.account}" uniquely. Call list_accounts and use an alias.`);
       const reason = this.gate(this.view(r), def, a, baseUrl);
-      if (reason) return fail(`Refused for ${r.alias}: ${reason}`);
+      if (reason) {
+        startRun(call, r.provider).error = "refused";
+        return fail(`Refused for ${r.alias}: ${reason}`);
+      }
     }
     const rows = this.eventAccounts(args, true, def);
     if (!rows.length) return fail(this.noEligibleAccount(def, errors, baseUrl));
@@ -1822,7 +1899,7 @@ export class Hub extends DurableObject<Env> {
       const from = Date.now() - a.since_minutes * 60_000;
       for (const r of rows) norm.cursor.a[r.sub] = { w: from, s: [], f: from };
     }
-    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, { left: subrequestBudget(this.env) - 2 }, def, (r) => this.withdrawn(r, def, a, baseUrl, signedIn));
+    const got = await this.collectEvents(name, args, norm.cursor, a.max_results, { left: subrequestBudget(this.env) - 2 }, def, (r) => this.withdrawn(r, def, a, baseUrl, signedIn), call);
     for (const f of got.failed) errors.push({ account: f.account, error: f.reason instanceof ReauthRequired ? `${f.reason.message} (status reauth_needed)` : this.describe(f.reason) });
     // One line per field, so text in a subject cannot pass for another field.
     const flat = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
@@ -2129,7 +2206,7 @@ export class Hub extends DurableObject<Env> {
     const budget: Budget = { left: subrequestBudget(env) - 2 };
     const { TOKEN_KEY } = env;
     if (!only) {
-      await this.endLostClients(now, budget).catch((e) => console.error("sign-ins of webhook clients not checked", e instanceof Error ? e.message : e));
+      await this.endLostClients(now, budget).catch((e) => console.error("sign-ins of webhook clients not checked", errorClass(e)));
     }
     const rows = this.subRows().filter(s => !only || only.includes(s.id));
     const start = (await this.ctx.storage.get<number>("subscriptionOffset") ?? 0) % (rows.length || 1);
@@ -2139,7 +2216,7 @@ export class Hub extends DurableObject<Env> {
       try {
         await this.runSubscription(s, now, owners, TOKEN_KEY, budget, setupCurrent);
       } catch (e) {
-        console.error("event subscription round failed", s.id, e instanceof Error ? e.message : e);
+        console.error("event subscription round failed", s.id, errorClass(e));
       }
     }
   }
@@ -2550,7 +2627,7 @@ function shortCursor(encoded: string, name: EventName): string {
 // EventError keeps its own code; anything else is logged and sent as a generic internal error.
 function rpcError(e: unknown): RpcOut {
   if (e instanceof EventError) return { error: { code: e.code, message: e.message, ...(e.data ? { data: e.data } : {}) } };
-  console.error("events failure", e instanceof Error ? e.message : e);
+  console.error("events failure", errorClass(e));
   return { error: { code: -32603, message: "Internal error" } };
 }
 

@@ -18,8 +18,9 @@ It reports the first step that needs attention.
 | "Not allowed" when you sign in | You picked a Google account that isn't the owner address. Sign in again with the owner address. |
 | Microsoft says the redirect URI doesn't match | A new app can take a minute or two to be ready. Wait and try again, then check the URI ends in `/microsoft/callback`. |
 | Zoho says the redirect URI is invalid, or the client isn't found | The client has to be a Server-based Application with the redirect URI `https://<your-address>/zoho/callback`. In the client's Settings, tick "use the same OAuth credentials for all data centers" and turn on the US data centre (zoho.com) plus every region where you have mailboxes. |
-| `invalid_client` | The provider refused the app's client ID or secret. Check them before you add accounts again. |
+| `invalid_client` | The provider refused the app's client ID or secret. Check them before you add accounts again. For Microsoft, the secret has most likely expired, see [accounts](#accounts). |
 | The installer stops and says the server was set up in the browser | You used the button for this server. Update it through your copy on GitHub, see [updating](cli.md#updating). |
+| The installer stops and says the secrets don't show how the Worker was set up | The Worker exists but has no `TOKEN_KEY` secret, so it may keep its own key. If you used the button, update it through your copy on GitHub. If Cloudflare shows `SETUP_CODE` or `TOKEN_KEY` as plain text, save it as type Secret with the same value and run the installer again. If the Worker was never set up, [set a new key](setup.md#replacing-the-token-key). |
 | The installer stops because it can't check for an existing server | Sign in with `npx wrangler login`. With several Cloudflare accounts, set `CLOUDFLARE_ACCOUNT_ID`. Then run it again. |
 | `deploy` stops and asks for areas | Pass the full list you want to keep, such as `--areas mail,calendar`, or `all`. |
 
@@ -36,7 +37,7 @@ It reports the first step that needs attention.
 | A Google Workspace account is refused | The administrator has to allow your app. In the Admin console: Security, Access and data control, API controls, Manage App Access, Configure new app. Enter your OAuth client ID and mark it Trusted. |
 | A Microsoft 365 account is refused | The organisation's administrator has to approve your Entra app. |
 | A Zoho account is refused as unsupported | Its data centre isn't one Postie supports: US, EU, India, Australia, Japan, Canada, Saudi Arabia and the UAE. |
-| Microsoft accounts all stop working | The Entra client secret may have expired (they last 24 months at most). Add a new one on the accounts page. |
+| Microsoft accounts all stop working, with "Microsoft refused the app secret" | The Entra client secret has expired (they last 24 months at most) or was replaced. Create a new one in Entra and save it on the accounts page under **Provider apps**, or as `MICROSOFT_CLIENT_SECRET` if you set it on the server. Don't add the accounts again. |
 
 ## In your AI client
 
