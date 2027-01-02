@@ -55,7 +55,7 @@ test("an error printed after the wizard took typed values does not contain them"
   const inner = makeRunner();
   const typed = ["cid-typed-1234", "csecret-typed-5678"];
   const runner = async (cmd, o) => {
-    if (cmd[1] === "secret" && cmd[2] === "put") throw new Error(`put failed for ${typed[1]} (client ${typed[0]})`);
+    if (cmd[1] === "secret" && cmd[2] === "put" && cmd[3] !== "TOKEN_KEY") throw new Error(`put failed for ${typed[1]} (client ${typed[0]})`);
     return inner(cmd, o);
   };
   const io = fakeIo(["y", ...googleStepAnswers(), typed[0], typed[1], "a@example.test"]);

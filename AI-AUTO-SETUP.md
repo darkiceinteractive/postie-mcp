@@ -69,9 +69,9 @@ Use the same selection as deployment. Read the numbered steps one at a time. Ena
 read -r GOOGLE_CLIENT_ID && read -rs GOOGLE_CLIENT_SECRET && read -r OWNER_EMAILS && export GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OWNER_EMAILS && npx postie-mcp secrets; unset GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OWNER_EMAILS
 ```
 
-They paste the Client ID, then the secret, then the owner address, pressing Enter after each. `OWNER_EMAILS` is the Google address they will sign in to the server with. The output lists each secret as `set`, `replaced`, `kept`, `generated`, `missing` or `failed` and holds no values, so they can paste it back to you. On `missing` or `failed`, follow `next_action`.
+They paste the Client ID, then the secret, then the owner address, pressing Enter after each. `OWNER_EMAILS` is the Google address they will sign in to the server with. The output lists each secret as `set`, `replaced`, `kept`, `rotated`, `missing` or `failed` and holds no values, so they can paste it back to you. On `missing` or `failed`, follow `next_action`.
 
-If `secrets` says the server was set up in the browser, stop and tell the person. That server keeps its own token key and is updated by syncing its GitHub copy. Do not add `--rotate-token-key` without their clear yes, as every linked account must then be linked again.
+If `deploy` or `secrets` says the server was set up in the browser, or that its secrets do not show how it was set up, stop and tell the person. Nothing was changed. A server set up in the browser keeps its own token key and is updated by syncing its GitHub copy. Do not add `--rotate-token-key` without their clear yes, as every linked account must then be linked again.
 
 **Button route.** They open `<address>`, paste the Client ID and secret, enter the owner address and type the setup code they made up in the Cloudflare form.
 

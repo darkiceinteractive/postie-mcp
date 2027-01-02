@@ -421,6 +421,7 @@ main.wide { max-width: 82rem; }
 body:not(.solo):not(.setup) .masthead { max-width: 82rem; box-shadow: 0 0 0 100vmax var(--surface); clip-path: inset(0 -100vmax); border-bottom: 1px solid var(--rule); }
 body:not(.solo):not(.setup) .masthead::after { content: none; }
 .dash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.version { margin-top: 1.25rem; }
 .dash-main, .dash-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; min-width: 0; }
 .panel, .dash .section { min-width: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 1.1rem 1.25rem 1.25rem; }
 .dash .section, .dash .section:first-of-type { border-top: 1px solid var(--rule); }

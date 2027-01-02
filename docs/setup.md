@@ -180,13 +180,15 @@ Outlook.com, Hotmail and Microsoft 365 work or school mailboxes sit next to your
 1. In the [Microsoft Entra admin center](https://entra.microsoft.com/), go to App registrations, then New registration. Use any plain name and set:
    - Supported account types: Accounts in any organizational directory and personal Microsoft accounts
    - Redirect URI (Web): `<your address>/microsoft/callback`
-2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once.
+2. Copy the Application (client) ID from the Overview page. Open Certificates and secrets, choose New client secret, and copy its Value (not the Secret ID). Microsoft shows it once. Note the Expires date as well.
 3. Under API permissions, add these Microsoft Graph delegated permissions: `openid email offline_access User.Read Mail.ReadWrite Mail.Send MailboxSettings.Read`. Add `MailboxSettings.ReadWrite` for Mail settings, which creating inbox rules and new labels needs, `Calendars.Read Calendars.ReadWrite` for Calendar, `Files.ReadWrite` for Files, `Contacts.ReadWrite People.Read` for Contacts, and `Tasks.ReadWrite` for Tasks. The table under [Services and permissions](#services-and-permissions) has the ones for Word, Excel, PowerPoint and Teams.
-4. On your accounts page, choose **Add an account**, then **Microsoft**. The steps walk through the app setup above and end with a form for the client ID and secret value. Then add each mailbox the same way.
+4. On your accounts page, choose **Add an account**, then **Microsoft**. The steps walk through the app setup above and end with a form for the client ID, the secret value and, if you like, its expiry date. Then add each mailbox the same way.
 
 A personal Microsoft account needs a Microsoft Entra tenant to register the app, and a free Azure account creates one. A work organisation may require its administrator to approve the app first.
 
-Entra client secrets expire, after 24 months at most. Add a new one on the accounts page before then, under **Provider apps**. To keep the app as server secrets instead, set [`MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`](cli.md#server-settings). `npx postie-mcp microsoft-steps --url <your address>` prints these steps with your values filled in, but it leaves out `Files.Read` and the Teams permissions, so add those from the table under [Services and permissions](#services-and-permissions).
+Entra client secrets expire, after 24 months at most. If you saved the expiry date, the accounts page and `postie_status` warn you from 30 days before it. Create a new secret in Entra and save it under **Provider apps**, with its own date. Your accounts keep working and don't need linking again. The date is saved together with the secret, so adding one later means entering the secret again.
+
+To keep the app as server secrets instead, set [`MICROSOFT_CLIENT_ID` and `MICROSOFT_CLIENT_SECRET`](cli.md#server-settings). Postie doesn't know when a secret set that way expires, so it gives no warning. `npx postie-mcp microsoft-steps --url <your address>` prints these steps with your values filled in, but it leaves out `Files.Read` and the Teams permissions, so add those from the table under [Services and permissions](#services-and-permissions).
 
 ## Part 5: Zoho mailboxes (optional)
 
@@ -302,9 +304,11 @@ If you used the button, bring the latest version of this repository into your co
 
 Variables you set in the Cloudflare dashboard, such as `PUBLIC_URL` or `SUBREQUEST_BUDGET`, are kept when the server is redeployed. If `POSTIE_AREAS` holds a list of areas, an area added by a later version stays off until you add it to the list.
 
+Last, check the version. Sign in to the accounts page and look at the bottom, or ask your AI to call `postie_status`. It should match the [newest release](https://github.com/darkiceinteractive/postie-mcp/releases/latest). Postie 0.3.0 and earlier do not show the server version here.
+
 ### Replacing the token key
 
-`TOKEN_KEY` encrypts every saved sign-in. Leave it alone unless you have a reason to replace it. `npx postie-mcp secrets --rotate-token-key` sets a new one. On a server set up in the browser it needs `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `OWNER_EMAILS` in the environment. Afterwards you must link every account again. Microsoft and Zoho app details saved on the accounts page and webhook signing secrets can no longer be read, so enter the details again and have each app subscribe again.
+`TOKEN_KEY` encrypts every saved sign-in. Leave it alone unless you have a reason to replace it. `npx postie-mcp secrets --rotate-token-key` sets a new one. On a server set up in the browser, or one that was never finished, it needs `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `OWNER_EMAILS` in the environment. Afterwards you must link every account again. Microsoft and Zoho app details saved on the accounts page and webhook signing secrets can no longer be read, so enter the details again and have each app subscribe again.
 
 Changing `SETUP_CODE` in Cloudflare on a server set up in the browser resets setup in the same way: you enter the Google values again and add each account again.
 

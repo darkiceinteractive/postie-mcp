@@ -3,7 +3,7 @@
 import { normUrl, validateValue, REQUIRED_FROM_USER, ValidationError } from "./validate.mjs";
 import { wr, extractWorkersUrl } from "./wrangler.mjs";
 import { googleSteps } from "./google.mjs";
-import { applySecrets, browserSetupRefusal, listSecrets } from "./secrets.mjs";
+import { applySecrets, setupRefusal, listSecrets, setFirstKey } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { runChecks, deployPlan, connectInfo } from "./commands.mjs";
 import { AREAS, parseAreas } from "./areas.mjs";
@@ -80,16 +80,16 @@ async function ensureReady(ctx, io) {
   return true;
 }
 
-// Says why and returns true when the server was set up in the browser.
-function refusedBrowserSetup(ctx, io, names) {
-  const refusal = browserSetupRefusal(ctx, names);
+// Says why and returns true when the server keeps its own key, or may do.
+function refusedSetup(ctx, io, names) {
+  const refusal = setupRefusal(ctx, names);
   if (refusal) io.say(`${refusal.error}.\n${refusal.next_action}.`);
   return !!refusal;
 }
 
 // Returns the server URL, or null if the person declined or deploy failed.
-// If the URL is not in wrangler's output it asks for it, up to 3 times.
-async function deployStep(ctx, io) {
+// A new Worker gets its key first. If the URL is not in wrangler's output it asks for it, up to 3 times.
+async function deployStep(ctx, io, isNew) {
   io.say("");
   io.say("Step 1: deploy the Worker");
   io.say("  Plan:");
@@ -100,9 +100,19 @@ async function deployStep(ctx, io) {
   }
   const d = await withTerminal(io, () => wr(ctx, ["deploy", "--var", `POSTIE_AREAS:${ctx.areas.join(",")}`], { mode: "tee" }));
   if (d.code !== 0) {
+    const first = isNew ? await setFirstKey(ctx) : { ok: true };
     io.say("");
-    io.say("Deploy failed (wrangler output is above). With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID and run again.");
+    io.say("Deploy failed (wrangler output is above).");
+    if (!first.ok && !first.noWorker) io.say(`${first.result.error}.\n${first.result.next_action}.`);
+    if (!first.refused) io.say("Fix the wrangler error, then run setup again. With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID first.");
     return null;
+  }
+  if (isNew) {
+    const first = await setFirstKey(ctx);
+    if (!first.ok) {
+      io.say(`\n${first.result.error}.\n${first.result.next_action}.`);
+      return null;
+    }
   }
   let url = extractWorkersUrl(d.stdout + d.stderr);
   for (let attempt = 0; !url && attempt < 3; attempt++) {
@@ -212,7 +222,7 @@ export async function runWizard(ctx, io) {
     io.say("Fix that, then run setup again. For a login problem run `wrangler login`. With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID.");
     return 1;
   }
-  if (before.ok && refusedBrowserSetup(ctx, io, before.names)) return 1;
+  if (before.ok && refusedSetup(ctx, io, before.names)) return 1;
 
   if (!ctx.areas) {
     io.say(`Available areas: ${AREAS.join(", ")}. Enter all for every area. For an existing Worker, include every area you want to keep; unselected areas will be disabled.`);
@@ -223,7 +233,7 @@ export async function runWizard(ctx, io) {
     if (!ctx.areas) return 1;
   }
 
-  const url = await deployStep(ctx, io);
+  const url = await deployStep(ctx, io, before.noWorker);
   if (!url) return 1;
 
   const listed = await listSecrets(ctx);
@@ -233,7 +243,7 @@ export async function runWizard(ctx, io) {
     return 1;
   }
   const names = listed.names;
-  if (refusedBrowserSetup(ctx, io, names)) return 1;
+  if (refusedSetup(ctx, io, names)) return 1;
   const configured = REQUIRED_FROM_USER.every((n) => names.has(n));
   let supplied = {};
   if (!configured || (await confirm(io, "\nGoogle values are already set. Walk through the Google steps and change them?", false))) {

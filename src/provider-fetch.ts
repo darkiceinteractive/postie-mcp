@@ -1,3 +1,4 @@
+import type { Run } from "./call-log";
 import { ToolError } from "./tool-common";
 import type { Env } from "./env";
 
@@ -7,6 +8,9 @@ export const PROVIDER_TIMEOUT_MS = 30_000;
 // Check the decoded stream, since compressed Content-Length cannot bound memory used by JSON parsers.
 export const PROVIDER_MAX_BYTES = 16 * 1024 * 1024;
 export class ProviderResponseTooLarge extends ToolError {}
+
+// Errors of requests that got no whole answer. Other calls can wait on the same request, and each of them is then given the same error.
+export const lostRequests = new WeakSet<object>();
 
 // Share one decoded-byte ceiling across the short-lived clients in a multi-account read.
 // Cached token issuers keep the original environment, so a later call starts with a fresh allowance.
@@ -20,8 +24,9 @@ const refusalNote = Symbol("providerRefusal");
  * It is told whether the request is a change and its address, and may have to read something first. It is then asked again.
  * `changes` counts the changes that went out and were not turned away.
  * `grant` is the token cache the call began with, which tells its account's grant from a later link.
+ * `run` counts the requests for the log and notes how the last one failed.
  */
-export type Refusal = { forbidden: boolean; scope: boolean; permitted?: (change?: boolean, url?: URL) => Promise<void> | void; changes?: number; grant?: object };
+export type Refusal = { forbidden: boolean; scope: boolean; permitted?: (change?: boolean, url?: URL) => Promise<void> | void; changes?: number; grant?: object; run?: Run };
 // Told the access token of a request answered 401. Only some callers repeat the request with a new token, so the refusal is reported here for all of them.
 const tokenRefused = Symbol("providerTokenRefused");
 type FetchEnv = Pick<Env, "DEMO_MODE"> & { [readBudget]?: ProviderBudget; [refusalNote]?: Refusal; [tokenRefused]?: (token: string) => void };
@@ -71,14 +76,14 @@ export function providerFetch(env: FetchEnv, input: string | URL, init: RequestI
   const onRefused = env[tokenRefused];
   // A pre-authorised address is called without a token, so its 401 or 403 says nothing about one or its permissions.
   const token = (note || onRefused) && new Headers(init.headers).get("authorization")?.replace(/^\S+\s+/, "");
-  const response = fetchWithDeadline(url, init, env[readBudget]);
+  const response = fetchWithDeadline(url, init, env[readBudget], note?.run);
   return token || change ? response.then((res) => {
     if (change && res.status >= 400 && res.status < 500) note.changes!--;
     return token ? noteRefusal(res, note, () => onRefused?.(token)) : res;
   }) : response;
 }
 
-async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderBudget): Promise<Response> {
+async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderBudget, run?: Run): Promise<Response> {
   if (budget && budget.remaining <= 0) throw new ToolError("Shared response limit reached. Try a smaller search or one account.");
   if (budget?.allowed && !budget.allowed()) throw new ToolError("Access changed during read.");
   if (budget?.calls !== undefined && budget.calls-- <= 0) throw new ToolError("Shared request limit reached.");
@@ -88,6 +93,12 @@ async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderB
     if ((url.hostname === "googleapis.com" || url.hostname.endsWith(".googleapis.com")) && !headers.has("user-agent")) headers.set("user-agent", "Postie (gzip)");
   }
 
+  const failed = (error: unknown) => {
+    if (error instanceof ToolError) return;
+    const timeout = error instanceof DOMException && error.name === "TimeoutError";
+    if (!timeout && error instanceof Object) lostRequests.add(error);
+    if (run) run.lastFailure = timeout ? "timeout" : "network_error";
+  };
   const controller = new AbortController();
   const caller = init.signal;
   const abort = () => controller.abort(caller?.reason);
@@ -101,9 +112,11 @@ async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderB
   });
 
   try {
+    if (run) run.calls++;
     const pending = fetch(url, { ...init, headers, signal: controller.signal, redirect: "manual" });
     pending.then((response) => { if (controller.signal.aborted) void response.body?.cancel().catch(() => {}); }, () => {});
     const response = await Promise.race([pending, aborted]);
+    if (run) run.lastFailure = response.status >= 400 ? `http_${response.status}` : undefined;
     if (!response.body) { cleanup(); return response; }
     const reader = response.body.getReader();
     let done = false;
@@ -114,6 +127,7 @@ async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderB
           if (done) return;
           done = true;
           cleanup();
+          failed(controller.signal.reason);
           void reader.cancel(controller.signal.reason).catch(() => {});
           stream.error(controller.signal.reason);
         }, { once: true });
@@ -133,7 +147,7 @@ async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderB
             stream.enqueue(part.value);
           }
         } catch (error) {
-          if (!done) { done = true; cleanup(); void reader.cancel(error).catch(() => {}); stream.error(error); }
+          if (!done) { done = true; cleanup(); failed(error); void reader.cancel(error).catch(() => {}); stream.error(error); }
         }
       },
       cancel(reason) { done = true; cleanup(); return reader.cancel(reason); },
@@ -145,6 +159,7 @@ async function fetchWithDeadline(url: URL, init: RequestInit, budget?: ProviderB
     return wrapped;
   } catch (error) {
     cleanup();
+    failed(error);
     throw error;
   }
 }

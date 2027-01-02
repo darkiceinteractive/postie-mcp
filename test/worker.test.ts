@@ -670,11 +670,32 @@ describe("account UI", () => {
     expect(cookie).not.toMatch(/Domain=/);
     const state = await go(jar, "/api/state");
     expect(state.status).toBe(200);
-    expect(((await state.json()) as any).owner).toBe(OWNER);
+    expect(await state.json()).toMatchObject({ owner: OWNER, version });
 
     const tampered = new Jar();
     tampered.absorb(new Response(null, { headers: { "set-cookie": cookie.replace(/\.[^.;]+;/, ".AAAA;") } }));
     expect((await go(tampered, "/api/state")).status).toBe(401);
+  });
+
+  it("does not give the version to anyone who is not signed in", async () => {
+    const mcp = { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "0" } } }) };
+    const answers: [string, number, RequestInit?][] = [
+      ["/", 200], ["/help", 200], ["/privacy", 200], ["/api/setup", 200], ["/api/state", 401], ["/api/nothing", 401], ["/mcp", 401, mcp], ["/mcp/mail", 401, mcp],
+      ["/.well-known/oauth-protected-resource/mcp", 200], ["/.well-known/oauth-authorization-server", 200], ["/authorize", 400], ["/nothing", 404],
+      ["/app.js", 200], ["/help.js", 200], ["/prefs.js", 200], ["/style.css", 200], ["/help.css", 200], ["/favicon.ico", 200],
+      ...["postie.svg", "google.svg", "microsoft.svg", "zoho.svg", "postie-192.png", "postie-512.png", "apple-touch-icon.png"].map((f): [string, number] => [`/icons/${f}`, 200]),
+      ["/login", 302], ["/login/callback", 400], ["/logout", 403, { method: "POST" }], ["/google/start", 302], ["/google/callback", 302], ["/microsoft/start", 302], ["/microsoft/callback", 302], ["/zoho/start", 302], ["/zoho/callback", 302],
+      ["/oauth/token", 401, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "grant_type=authorization_code" }], ["/oauth/token", 405],
+      ["/oauth/register", 201, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://client.test/cb"] }) }], ["/oauth/register", 405],
+      ["/hooks/calendar/google", 404, { method: "POST" }],
+    ];
+    for (const [path, status, init] of answers) {
+      const res = await send(path, init);
+      const text = `${[...res.headers].join("\n")}\n${await res.text()}`;
+      expect.soft(res.status, path).toBe(status);
+      // The whole text in a failure would hide which page it was.
+      expect.soft(text.includes(version), `${init?.method ?? "GET"} ${path} shows the version`).toBe(false);
+    }
   });
 
   it("enforces the Origin check on writes", async () => {

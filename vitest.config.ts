@@ -36,6 +36,8 @@ export default defineConfig({
   ],
   test: {
     include: ["test/**/*.test.ts"],
+    // The tests make thousands of tool calls, and each logs a line (src/call-log.ts) that would bury everything else.
+    onConsoleLog: (log) => !log.startsWith('{"tool":'),
     coverage: {
       provider: "istanbul",
       include: ["src/**/*.ts"],

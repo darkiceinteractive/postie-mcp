@@ -1,6 +1,7 @@
 import { abortAllDurableObjects, reset, runInDurableObject } from "cloudflare:test";
 import { http, HttpResponse } from "msw";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { AccountView } from "../src/hub";
 import { MS_BASE_SCOPES, MS_SCOPES } from "../src/microsoft";
 import { ZOHO_BASE_SCOPES } from "../src/zoho";
 import { fake, installFake, useHandlers } from "./fake-google";
@@ -110,7 +111,7 @@ describe("reconnecting an existing account", () => {
   it("rejects another Microsoft identity and leaves the original alias, grants and switches intact", async () => {
     const a = await microsoft();
     await stub().setAlias(a.sub, "desk");
-    const original = await stub().setSwitch(a.sub, { tool: "search" }, false);
+    const original = await stub().setSwitch(a.sub, { tool: "search" }, false) as AccountView;
     expect(await linkMs(crypto.randomUUID(), "other@example.test", a.sub, [MS_SCOPES.user])).toEqual({ error: "wrong_account" });
     expect(await stub().listAccounts()).toEqual([original]);
     expect(await search(original.alias)).toMatchObject({ ok: false, text: expect.stringContaining("switched off") });
@@ -141,7 +142,7 @@ describe("reconnecting an existing account", () => {
     await configureMs();
     const linked = await linkMs(id);
     if ("error" in linked) throw new Error(linked.error);
-    const a = await stub().setSwitch(linked.account.sub, { tool: "search" }, false);
+    const a = await stub().setSwitch(linked.account.sub, { tool: "search" }, false) as AccountView;
     msFake.invalidGrant.add("msrt-" + address);
     expect(await stub().checkAccount(a.sub)).toEqual({ status: "reauth_needed" });
     expect(await search(a.alias)).toMatchObject({ ok: false, text: expect.stringContaining("reauth_needed") });
@@ -196,7 +197,7 @@ describe("reconnecting an existing account", () => {
     const a = await microsoft();
     expect(await stub().checkAccount(a.sub)).toEqual({ status: "ok" });
     expect(await stub().saveMicrosoftClient(MS_CLIENT_ID, crypto.randomUUID())).toEqual({ ok: true });
-    expect(await search(a.alias)).toEqual({ ok: false, text: "Microsoft token endpoint refused the request (invalid_client)" });
+    expect(await search(a.alias)).toEqual({ ok: false, text: expect.stringMatching(/^Microsoft refused the app secret \(invalid_client\)/) });
     expect(await stub().listAccounts()).toEqual([a]);
     await configureMs();
     expect(await stub().checkAccount(a.sub)).toEqual({ status: "ok" });
@@ -309,10 +310,10 @@ describe("account editing and permission boundaries", () => {
     expect(await stub().linkScopes(missing, "google", [])).toBeNull();
     await runInDurableObject(stub(), async hub => {
       expect(hub.setDefault(missing)).toEqual({ error: "No such account" });
-      expect(() => hub.setSwitch(missing, { group: "send" }, true)).toThrow("No such account");
-      expect(() => hub.setSwitch(a.sub, { group: "unavailable" }, true)).toThrow("Unknown group");
-      expect(() => hub.setSwitch(a.sub, { tool: "unavailable" }, true)).toThrow("Unknown tool");
-      await expect(hub.removeAccount(missing)).rejects.toThrow("No such account");
+      expect(hub.setSwitch(missing, { group: "send" }, true)).toEqual({ error: "No such account" });
+      expect(hub.setSwitch(a.sub, { group: "unavailable" }, true)).toEqual({ error: "Unknown group" });
+      expect(hub.setSwitch(a.sub, { tool: "unavailable" }, true)).toEqual({ error: "Unknown tool" });
+      expect(await hub.removeAccount(missing)).toEqual({ error: "No such account" });
     });
     expect(await stub().listAccounts()).toEqual([a]);
     expect(fake.calls).toHaveLength(0);

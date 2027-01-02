@@ -388,7 +388,7 @@ describe("refresh failures", () => {
 
     const m = await microsoft();
     over.ms = refreshOnly(() => json({ error: "invalid_client" }, 401));
-    expect(await stub().checkAccount(m.sub)).toEqual({ status: "ok", error: "Microsoft token endpoint refused the request (invalid_client)" });
+    expect(await stub().checkAccount(m.sub)).toEqual({ status: "ok", error: expect.stringMatching(/^Microsoft refused the app secret \(invalid_client\)/) });
   });
 });
 

@@ -8,27 +8,28 @@ const names = (r) => r.puts.map((c) => c.cmd[3]);
 
 test("secrets go to wrangler on stdin, never argv, stdout or stderr", async () => {
   const runner = makeRunner();
+  const deployed = await call(["deploy", "--areas", "mail", "--yes"], { runner });
   const r = await call(["secrets"], { runner, env: SECRET_ENV });
   assert.equal(r.code, 0);
   assert.deepEqual(new Set(names(runner)), new Set(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"]));
-  assert.equal(r.json.secrets.TOKEN_KEY, "generated");
+  assert.equal(r.json.secrets.TOKEN_KEY, "kept");
   const generated = runner.puts.find((c) => c.cmd[3] === "TOKEN_KEY").input;
   assert.equal(Buffer.from(generated, "base64").length, 32);
   const values = [...Object.values(SECRET_ENV), generated];
   for (const c of runner.calls) for (const v of values) assert.ok(!c.cmd.join(" ").includes(v));
-  for (const v of values) assert.ok(!r.raw.includes(v));
+  for (const v of values) assert.ok(!r.raw.includes(v) && !deployed.raw.includes(v));
   assert.equal(runner.puts.find((c) => c.cmd[3] === "GOOGLE_CLIENT_SECRET").input, SECRET_ENV.GOOGLE_CLIENT_SECRET);
 });
 
 test("next_action tells the person to verify with the printed Worker URL, with no unfilled placeholder", async () => {
-  const r = await call(["secrets"], { runner: makeRunner(), env: SECRET_ENV });
+  const r = await call(["secrets"], { runner: makeRunner({ existing: ["TOKEN_KEY"] }), env: SECRET_ENV });
   assert.equal(r.code, 0);
   assert.match(r.json.next_action, /verify with --url set to the Worker URL printed by deploy/);
   assert.ok(!/[<>]/.test(r.json.next_action), r.json.next_action);
   const withUrl = await applySecrets(
     { run: makeRunner(), wranglerCmd: ["wrangler"], projectDir: "/proj", workerName: "w" },
     { GOOGLE_CLIENT_ID: "id-1234", GOOGLE_CLIENT_SECRET: "sec-1234", OWNER_EMAILS: "a@example.test" },
-    { existing: new Set(), url: "https://w.me.workers.dev" });
+    { existing: new Set(["TOKEN_KEY"]), url: "https://w.me.workers.dev" });
   assert.match(withUrl[0].next_action, /verify --url https:\/\/w\.me\.workers\.dev$/);
 });
 
@@ -103,7 +104,7 @@ test("a rerun with no new values keeps all secrets and puts nothing", async () =
 });
 
 test("missing required values fail before anything is set", async () => {
-  const runner = makeRunner();
+  const runner = makeRunner({ existing: ["TOKEN_KEY"] });
   const r = await call(["secrets"], { runner, env: {} });
   assert.equal(r.code, 1);
   assert.deepEqual(new Set(r.json.missing), new Set(["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS"]));
@@ -125,7 +126,7 @@ test("control characters are rejected without echoing the value", async () => {
 });
 
 test("secrets can arrive as JSON on stdin", async () => {
-  const runner = makeRunner();
+  const runner = makeRunner({ existing: ["TOKEN_KEY"] });
   const r = await call(["secrets", "--stdin"], { runner, stdin: JSON.stringify(SECRET_ENV) });
   assert.equal(r.code, 0);
   assert.ok(!r.raw.includes(SECRET_ENV.GOOGLE_CLIENT_SECRET));
@@ -136,7 +137,7 @@ test("a put failure does not leak the value, even when wrangler echoes it", asyn
     calls = [];
     async run(cmd, o) {
       this.calls.push(cmd);
-      if (cmd[1] === "secret" && cmd[2] === "list") return { code: 0, stdout: "[]", stderr: "" };
+      if (cmd[1] === "secret" && cmd[2] === "list") return { code: 0, stdout: '[{"name": "TOKEN_KEY"}]', stderr: "" };
       if (cmd[1] === "secret" && cmd[2] === "put") return { code: 1, stdout: "", stderr: "x".repeat(250) + "bad value " + o.input + " rejected" };
       return { code: 0, stdout: "", stderr: "" };
     }
@@ -187,7 +188,7 @@ test("TOKEN_KEY is not reported as changed when it was not put", async () => {
     { existing: ["SETUP_CODE"], env: SECRET_ENV, fail: ["secret put TOKEN_KEY"], key: "failed" },
   ];
   for (const { existing, env, fail = [], key } of cases) {
-    const runner = makeRunner({ existing, fail });
+    const runner = makeRunner({ deployed: true, existing, fail });
     const r = await call(["secrets", "--rotate-token-key"], { runner, env });
     assert.equal(r.code, 1);
     assert.equal(r.json.secrets.TOKEN_KEY, key, JSON.stringify({ existing, fail }));
@@ -196,6 +197,6 @@ test("TOKEN_KEY is not reported as changed when it was not put", async () => {
 
 test("a failed put reports the names before it as put and those after it as not put", async () => {
   const runner = makeRunner({ existing: ["OWNER_EMAILS"], fail: ["secret put GOOGLE_CLIENT_SECRET"] });
-  const r = await call(["secrets"], { runner, env: SECRET_ENV });
+  const r = await call(["secrets", "--rotate-token-key"], { runner, env: SECRET_ENV });
   assert.deepEqual(r.json.secrets, { GOOGLE_CLIENT_ID: "set", GOOGLE_CLIENT_SECRET: "failed", OWNER_EMAILS: "kept", TOKEN_KEY: "not set" });
 });

@@ -280,11 +280,13 @@ const MS_APP = {
   errors: {
     bad_client_id: ["clientId", "This does not look like an application (client) ID. Copy it again from the app's Overview page."],
     bad_client_secret: ["clientSecret", "This does not look like a client secret. Copy the Value column, not the Secret ID."],
+    bad_secret_expires: ["secretExpires", "Enter a full date that is today or later, or leave this empty."],
     set_in_env: [null, "The Microsoft app is set by server secrets, so it cannot be changed here."],
   },
   fields: [
     { name: "clientId", label: "Application (client) ID", hint: "On the app's Overview page.", type: "text" },
     { name: "clientSecret", label: "Client secret value", hint: "The Value column, shown once when you create the secret.", type: "password" },
+    { name: "secretExpires", label: "Secret expiry date (optional)", hint: "The Expires column next to the Value. Postie warns you from 30 days before.", type: "date", optional: true },
   ],
 };
 const ZOHO_APP = {
@@ -309,7 +311,7 @@ function clientForm(app, replacing, onSaved) {
   const errors = {};
   const rows = fields.map((f) => {
     const id = `${app.prefix}-${f.name}`;
-    const input = el("input", { id, name: f.name, type: f.type, autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: true, "aria-describedby": `${id}-hint ${id}-error` });
+    const input = el("input", { id, name: f.name, type: f.type, autocomplete: "off", spellcheck: "false", autocapitalize: "off", required: !f.optional, "aria-describedby": `${id}-hint ${id}-error` });
     const error = el("p", { class: "field-error", id: `${id}-error`, hidden: true });
     inputs[f.name] = input;
     errors[f.name] = error;
@@ -329,8 +331,8 @@ function clientForm(app, replacing, onSaved) {
       inputs[name].removeAttribute("aria-invalid");
       errors[name].hidden = true;
     }
-    const body = { clientId: inputs.clientId.value, clientSecret: inputs.clientSecret.value };
-    const empty = fields.filter((f) => !body[f.name].trim());
+    const body = Object.fromEntries(fields.map((f) => [f.name, inputs[f.name].value]));
+    const empty = fields.filter((f) => !f.optional && !body[f.name].trim());
     if (empty.length) {
       for (const f of empty) {
         inputs[f.name].setAttribute("aria-invalid", "true");
@@ -342,7 +344,11 @@ function clientForm(app, replacing, onSaved) {
     }
     submit.disabled = true;
     try {
+      // A half typed date reads as empty and would be saved as no date.
+      if (inputs.secretExpires?.validity.badInput) throw new Error("bad_secret_expires");
       await call("POST", app.endpoint, body);
+      // A failed check may have been about the old details.
+      checks.clear();
       if (onSaved) return await onSaved();
       await load();
       say(`${app.name} app saved. You can now add ${app.name} accounts.`);
@@ -381,7 +387,7 @@ function microsoftStepDefs(ms) {
     ["On the app's Overview page, find the Application (client) ID. You will paste it at the end."],
     [
       "Open Certificates and secrets, choose New client secret, and copy its Value. You will paste it at the end.",
-      stepNote("Microsoft shows the value only once, and secrets expire (24 months at most). Come back to Provider apps with a new one before it does."),
+      stepNote("Microsoft shows the value only once, and secrets expire (24 months at most). Note the Expires date too, so that Postie can warn you from 30 days before. Then come back to Provider apps with a new one."),
     ],
     [
       "Open API permissions, choose Add a permission, Microsoft Graph, Delegated permissions, and add these.",
@@ -1086,7 +1092,7 @@ function webhookItem(w) {
 function webhooksSection(webhooks) {
   return el("section", { class: "section", "aria-labelledby": "webhooks-h" },
     el("h2", { id: "webhooks-h" }, "Webhooks"),
-    el("p", { class: "aside" }, "Connected apps asked for these notices. Mail notices carry sender, recipients and subject. A webhook ends when its app's access ends. One set up before version 0.3.0 does so only once its app has renewed it."),
+    el("p", { class: "aside" }, "Connected apps asked for these notices. Mail notices carry sender, recipients and subject. A webhook ends when its app's access ends. One set up on 0.2 does so only once its app has renewed it."),
     el("ul", { class: "perms" }, webhooks.map(webhookItem)));
 }
 
@@ -1291,6 +1297,8 @@ function renderSignedIn(setup, state) {
   if (lookupGroup) groups.unshift(lookupGroup);
   const cols = groups.filter((g) => !g.hidden);
   const parts = [];
+  const secret = state.microsoft?.secretWarning;
+  if (secret) parts.push(el("div", { class: `notice ${secret.state === "expired" ? "error" : "warn"}`, id: "ms-secret" }, el("span", { class: "msg" }, secret.text)));
   if (setup.missing.length) parts.push(setupChecklist(setup, n > 0));
   const cards = el("div", { class: "dash-cards" },
     connectSection(state.mcpUrl, state.areas),
@@ -1301,6 +1309,8 @@ function renderSignedIn(setup, state) {
   );
   parts.push(el("div", { class: "dash" }, accountsPanel({ ...state, groups, lookupGroup }, cols), cards));
   if (!state.demo && !setup.missing.length && n === 0) parts.push(setupChecklist(setup, false));
+  // Only here, so that a signed-out visitor is not told which version runs.
+  parts.push(el("p", { class: "muted version", id: "version" }, `Postie ${state.version}`));
   app.replaceChildren(...parts);
 }
 
@@ -1492,6 +1502,7 @@ function wizSignin(state) {
 const params = new URLSearchParams(location.search);
 // Link errors that get a plain sentence. Any other code is shown as is.
 const LINK_ERRORS = {
+  invalid_client: "The provider refused the app's client ID or secret (invalid_client), so nothing was changed. Check them under Provider apps, or on the server if they are set there, then try again. For Microsoft, the secret has most likely expired.",
   account_not_found: "That account is no longer here, so nothing was changed. Add it again to use it.",
   wrong_account: "That sign-in was for a different account than the one you were adding a permission to, so nothing was changed. Sign in again with the same address.",
 };

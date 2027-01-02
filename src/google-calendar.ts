@@ -85,7 +85,7 @@ async function call<T = any>(g: GoogleApiClient, method: string, path: string, o
   try {
     return await g.request<T>(method, path, opts);
   } catch (e) {
-    if (e instanceof GoogleApiError) throw new ToolError(explain(e));
+    if (e instanceof GoogleApiError) throw new ToolError(explain(e), { cause: e });
     throw e;
   }
 }
@@ -197,7 +197,7 @@ async function storedEvent(ctx: ToolCtx, a: GetEventArgs): Promise<GEvent> {
 }
 
 /** Free ranges of at least `minutes` inside [start, end], from busy ranges that may overlap, touch or reach outside the window. */
-function freeRanges(busy: { start: string; end: string }[], start: string, end: string, minutes: number): TimeRange[] {
+export function freeRanges(busy: { start: string; end: string }[], start: string, end: string, minutes: number): TimeRange[] {
   const from = Date.parse(start);
   const to = Date.parse(end);
   const offset = offsetMinutes(start);

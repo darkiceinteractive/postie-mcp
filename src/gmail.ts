@@ -79,7 +79,7 @@ export class TokenCache {
     private refreshToken: () => Promise<string>,
     private opts: {
       // Defaults to Google's token endpoint.
-      issue?: (refreshToken: string) => Promise<TokenResponse>;
+      issue?: (refreshToken: string, env: Env) => Promise<TokenResponse>;
       // Called when the provider hands back a new refresh token (Microsoft rotates them).
       onRotate?: (refreshToken: string) => Promise<void>;
       // Called when a provider refuses the cached access token, for a copy kept elsewhere.
@@ -95,12 +95,13 @@ export class TokenCache {
   // `rejected` is the token a caller just saw refused. It forces a refresh, but never one that
   // started at or before the refresh that issued that token, as it could return the same token.
   // A token cached since then is newer than the refused one, so it is used as it is.
-  async get(rejected?: AccessToken): Promise<AccessToken> {
+  // `env` is the caller's, so that a request for a new token is counted for the call that caused it.
+  async get(rejected?: AccessToken, env = this.env): Promise<AccessToken> {
     // A token within a minute of expiry counts as expired.
     if (this.cached && this.cached.expires - 60_000 > Date.now() && (!rejected || this.cached.gen > rejected.gen || this.justReplaced())) return this.cached;
     if (this.pending && (!rejected || this.pending.gen > rejected.gen)) return this.pending.promise;
     const gen = ++this.generation;
-    const promise = this.refresh(gen).finally(() => {
+    const promise = this.refresh(gen, env).finally(() => {
       if (this.pending?.gen === gen) this.pending = null;
     });
     this.pending = { gen, promise };
@@ -119,10 +120,10 @@ export class TokenCache {
     this.opts.onReject?.();
   }
 
-  private async refresh(gen: number): Promise<AccessToken> {
+  private async refresh(gen: number, env: Env): Promise<AccessToken> {
     try {
       const current = await this.refreshToken();
-      const res = await (this.opts.issue ?? ((rt: string) => refreshAccessToken(this.env, rt)))(current);
+      const res = await (this.opts.issue ?? ((rt: string) => refreshAccessToken(env, rt)))(current, env);
       if (res.refresh_token && res.refresh_token !== current && this.opts.onRotate) await this.opts.onRotate(res.refresh_token);
       const issued = { token: res.access_token, scope: res.scope ?? "", gen, expires: Date.now() + res.expires_in * 1000 };
       // A slower, older refresh never overwrites a newer token.

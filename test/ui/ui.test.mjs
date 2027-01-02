@@ -194,7 +194,8 @@ describe("account page in headless Chrome", { skip }, () => {
   describe("states", () => {
     test("signed out shows the sign-in control and no account table", async () => {
       await visit("signedout");
-      const r = await ev(`JSON.stringify({ link: document.querySelector('#app a.button[href="/login"]')?.textContent, table: !!document.querySelector('table'), who: document.getElementById('who').textContent })`).then(JSON.parse);
+      const r = await ev(`JSON.stringify({ link: document.querySelector('#app a.button[href="/login"]')?.textContent, table: !!document.querySelector('table'), who: document.getElementById('who').textContent, version: document.getElementById('version') })`).then(JSON.parse);
+      assert.equal(r.version, null);
       assert.equal(r.link, "Sign in with Google");
       assert.equal(r.table, false);
       assert.equal(r.who, "");
@@ -230,6 +231,10 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.deepEqual(rows.map((r) => [r.switches.read, r.switches.organise, r.switches.draft]), [[true, true, true], [true, true, true], [true, true, true]]);
       const tally = await ev("document.getElementById('tally').textContent");
       assert.equal(tally, "3 linked, 2 need attention");
+      assert.equal(await ev("document.getElementById('version').textContent"), "Postie 9.8.7");
+      // The same gap as between the sections.
+      const gap = await ev("(() => { const dash = document.querySelector('.dash'); return [document.getElementById('version').getBoundingClientRect().top - dash.getBoundingClientRect().bottom, parseFloat(getComputedStyle(dash).rowGap)]; })()");
+      assert.deepEqual(gap, [20, 20]);
       const defaults = await ev("document.querySelectorAll('.default-tag').length");
       assert.equal(defaults, 1);
     });
@@ -790,6 +795,56 @@ describe("account page in headless Chrome", { skip }, () => {
       assert.ok(!requests.some((r) => JSON.stringify(r).includes("fake-secret-value-0001")), "stub never records the secret");
     });
 
+    test("the page warns before the app secret expires and after, and otherwise says nothing", async () => {
+      const shown = () => ev("JSON.stringify([document.getElementById('ms-secret')?.textContent, document.getElementById('ms-secret')?.className])").then(JSON.parse);
+      await visit("expiring", { width: 390, height: 844 });
+      let [text, cls] = await shown();
+      assert.match(text, /app secret expires on 2027-01-20/);
+      assert.match(cls, /\bwarn\b/);
+      assert.ok(await ev("document.documentElement.scrollWidth <= innerWidth"), "fits a narrow screen");
+      await visit("expired");
+      [text, cls] = await shown();
+      assert.match(text, /app secret expired on 2027-01-20/);
+      assert.match(cls, /\berror\b/);
+      assert.deepEqual(await problems("expired"), []);
+      await visit("three");
+      assert.deepEqual(await shown(), [null, null]);
+    });
+
+    test("saving a new secret clears the warning and the failed check, and the accounts stay", async () => {
+      await visit("expired");
+      await ev("[...__t.row('outlook').querySelectorAll('button')].find((b) => b.textContent.startsWith('Check')).click()");
+      await waitFor("/app secret/.test(__t.msg('outlook').text)", "the failed check");
+      await fillMs({ clientId: "11111111-2222-3333-4444-555555555555", clientSecret: "fake-secret-value-0001", secretExpires: "2099-12-31" });
+      await waitFor("/Microsoft app saved/.test(document.getElementById('notice').textContent)", "the saved notice");
+      assert.deepEqual(requests.at(-1), { method: "POST", path: "/api/microsoft", body: { clientId: "11111111-2222-3333-4444-555555555555", secretExpires: "2099-12-31" } });
+      assert.equal(await ev("!!document.getElementById('ms-secret')"), false);
+      assert.equal(await ev("__t.msg('outlook').text"), "");
+      assert.deepEqual((await info()).map((r) => r.alias), ["outlook"]);
+    });
+
+    test("the expiry date is optional, and a date that is refused or half typed is flagged on its field", async () => {
+      const details = { clientId: "11111111-2222-3333-4444-555555555555", clientSecret: "fake-secret-value-0001" };
+      const flagged = "document.getElementById('ms-secretExpires-error').hidden === false && document.getElementById('ms-secretExpires').getAttribute('aria-invalid') === 'true'";
+      await visit("three");
+      assert.equal(await ev("document.getElementById('ms-secretExpires').required"), false);
+      await ev("document.querySelector('#ms-clientId').closest('details').open = true");
+      await fillMs({ ...details, secretExpires: "2020-01-31" });
+      await waitFor(flagged, "the refused date");
+      requests.length = 0;
+
+      await ev("document.getElementById('ms-secretExpires').value = ''; document.getElementById('ms-secretExpires').focus()");
+      for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "1", code: "Digit1", windowsVirtualKeyCode: 49, ...(type === "keyDown" ? { text: "1" } : {}) });
+      await waitFor("document.getElementById('ms-secretExpires').validity.badInput", "a half typed date");
+      await ev("document.querySelector('#ms-clientId').form.querySelector('button[type=\"submit\"]').click()");
+      await waitFor(flagged, "the half typed date");
+      assert.deepEqual(requests, []);
+
+      await fillMs({ ...details, secretExpires: "" });
+      await waitFor("/Microsoft app saved/.test(document.getElementById('notice').textContent)", "the saved notice");
+      assert.equal(requests.at(-1).body.secretExpires, "");
+    });
+
     test("an added Microsoft account shows a Microsoft tag and removing it says how to finish at Microsoft", async () => {
       await visit("three");
       await send("Page.navigate", { url: `${base}/microsoft/start` });
@@ -1315,6 +1370,11 @@ describe("account page in headless Chrome", { skip }, () => {
       await visit("three", { query: "?linked=added-1" });
       assert.match(await ev("document.getElementById('notice').textContent"), /Account added as added-1/);
       assert.equal(await ev("location.search"), "");
+    });
+
+    test("a refused app secret says what to replace and where", async () => {
+      await visit("three", { query: "?link_error=invalid_client" });
+      assert.match(await ev("document.getElementById('notice').textContent"), /client ID or secret \(invalid_client\).*Provider apps/);
     });
 
     test("?link_error= shows an error notice", async () => {

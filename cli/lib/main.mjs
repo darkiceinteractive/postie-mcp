@@ -53,13 +53,15 @@ Usage:
 Commands:
   check                       Node, wrangler and Cloudflare login state
   deploy [--areas LIST] [--yes] [--allow-replace]
-                              show the plan; with approval run wrangler deploy
+                              show the plan; with approval run wrangler deploy. A new Worker
+                              gets a TOKEN_KEY, yours from the environment or a generated one
   google-steps --url URL [--areas LIST]   Google Cloud console steps for the selected areas
   microsoft-steps --url URL   Microsoft Entra steps and exact values for URL (optional, for Microsoft accounts)
   zoho-steps --url URL        Zoho API console steps and exact values for URL (optional, for Zoho accounts)
   secrets [--stdin] [--rotate-token-key]
                               set secrets; values from GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-                              OWNER_EMAILS (and optional TOKEN_KEY) in the environment, or a JSON object on stdin
+                              OWNER_EMAILS (and TOKEN_KEY, with --rotate-token-key) in the environment,
+                              or a JSON object on stdin
   verify --url URL            check a running server
   doctor --url URL            check + verify, reports the first broken step
   connect --url URL           connection instructions for each detected MCP client

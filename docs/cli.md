@@ -10,7 +10,7 @@ npx postie-mcp
 
 It checks your Cloudflare sign-in, asks which [areas](#areas) to install, deploys the server, walks you through the Google steps with the exact values for your address, stores your secrets, checks the server answers and shows how to connect your AI client. Before it deploys it shows the plan and waits for your yes.
 
-To update a server you set up this way, see [updating](#updating). It stops without changing anything on a server set up with the button, and when it cannot check whether a server already exists.
+To update a server you set up this way, see [updating](#updating). It stops without changing anything on a server set up with the button, on a Worker whose secrets don't show how it was set up, and when it cannot check whether a server already exists.
 
 ## Areas
 
@@ -56,7 +56,7 @@ Exit codes: `0` ok, `1` a check failed or your approval is needed, `2` a usage e
 npx postie-mcp doctor --url https://postie.example.workers.dev
 ```
 
-`secrets` takes `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_EMAILS` and, if you want to choose it yourself, `TOKEN_KEY`. Secret values are never accepted as arguments and never printed.
+`secrets` takes `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `OWNER_EMAILS`. `deploy` gives a new Worker its `TOKEN_KEY`. To choose that key yourself, set `TOKEN_KEY` in the environment for the `deploy` that creates the Worker, or for `secrets --rotate-token-key`. Unset it before you run plain `secrets`. Secret values are never accepted as arguments and never printed.
 
 ## Server settings
 
@@ -85,6 +85,8 @@ Update the same way you set up:
 - **With the button:** bring the latest version of this repository into your copy on GitHub, and Cloudflare redeploys it. Don't run the command on this server. It keeps its own encryption key, and the installer stops rather than replace it.
 
 Either way your settings and linked accounts stay. Coming from 0.2, read [what changes](../CHANGELOG.md#upgrading-from-02) first. To go back, see [rollback](release.md#rollback).
+
+Last, check the version. Sign in to the accounts page and look at the bottom. Postie 0.3.0 and earlier do not show the server version here. `npx postie-mcp@latest doctor --url https://<your-address>` prints the version of the installer to compare it with.
 
 ## Standalone with Docker
 

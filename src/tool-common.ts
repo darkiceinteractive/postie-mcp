@@ -9,7 +9,7 @@ export const account = z.string().min(1).describe('Account alias or email addres
 
 // Some clients send an array argument as a string: a JSON array or a comma-separated list.
 // Anything that still does not parse falls through to the array check and is rejected there.
-function listFromString(v: unknown): unknown {
+export function listFromString(v: unknown): unknown {
   if (typeof v !== "string") return v;
   const s = v.trim();
   if (s.startsWith("[")) {
@@ -352,11 +352,85 @@ const FROM_FORM = "This message came from your own address, as website forms sen
 // Notes to self that are looked through for a website form's mail, as reading one can cost a request.
 const OWN_READ = 5;
 
+/** What textOf() gives for an entry that holds nothing. */
+export const NAMELESS = "someone without a name or address";
+
+// What one side of an address holds without quotes. Anything else can be prose.
+const PLAIN = /^(?:(?!\p{Default_Ignorable_Code_Point})[\p{L}\p{M}\p{N}.!#$%&'*+/=?^_`{|}~-])+$/u;
+const QUOTES = /["\u00ab\u00bb\u02ba\u05f4\u201c-\u201f\u2033\u2034\u2036\u275d\u275e\u3003\u301d-\u301f\uff02]/g;
+const domainOf = (address: string) => address.slice(address.lastIndexOf("@") + 1).toLowerCase();
+
+/** Cuts a long text in the middle. Both ends stay, as the domain that counts is the end of an address. */
+function ends(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, Math.floor(max / 2)).join("")}...${chars.slice(-Math.floor(max / 2)).join("")}` : text;
+}
+
+/** One address for the warning. The sender wrote it, and the part before the "@" may be prose in quotes, so only a plain one is repeated. */
+function shown(address: string): string {
+  if (!address.includes("@")) {
+    // An Exchange address ("/O=.../OU=.../CN=...") has spaces of its own. Its first and last parts tell whose it is.
+    const org = address.slice(0, address.indexOf("/", 1));
+    const person = address.slice(address.lastIndexOf("/"));
+    return /^\/cn=/i.test(person) && PLAIN.test(person) ? `"${ends(`${PLAIN.test(org) ? org : ""}...${person}`, 254)}"` : "an Exchange address";
+  }
+  // Without its "@". A second one is not plain.
+  if (PLAIN.test(address.replace("@", ""))) return `"${ends(address, 254)}"`;
+  const domain = domainOf(address);
+  return PLAIN.test(domain) ? `an unusual address at "${ends(domain, 254)}"` : "an unusual address without a domain that can be shown";
+}
+
+const listed = (addresses: string[]) => `${addresses.slice(0, 3).map(shown).join(", ")}${addresses.length > 3 ? ` and ${addresses.length - 3} more` : ""}`;
+
+/** A few words of the sender's own, on one line and without quotes, so that they cannot pass for the warning's words. */
+const said = (texts: string[]) => ends(texts.join(", ").replace(QUOTES, "").replace(/\s+/g, " ").replace(/[\p{C}\p{Default_Ignorable_Code_Point}]+/gu, "").trim(), 40);
+
+/**
+ * Warns of a reply that goes to a Reply-To address and not to everyone the mail says it is from, which a hostile message can use.
+ * `asked` is who the Reply-To names, `on` every address on the draft. In `from` an address that cannot be used is empty. Undefined when the two match.
+ */
+function redirected(asked: string[], from: { address: string; text: string }[], on: Set<string>): string | undefined {
+  const isOn = (address: string) => on.has(address.toLowerCase());
+  // Outlook takes any text with an "@" for an address.
+  const isRead = ({ address: a }: { address: string }) => !!a && (isOn(a) || !a.includes("@") || PLAIN.test(domainOf(a)));
+  const senders = from.filter(isRead).map((f) => f.address);
+  const unread = from.filter((f) => !isRead(f) && f.text !== NAMELESS).map((f) => f.text);
+  const domains = new Set(senders.filter((a) => a.includes("@")).map(domainOf));
+  const own = new Set(senders.map((a) => a.toLowerCase()));
+
+  const other = asked.filter((a) => !own.has(a.toLowerCase()));
+  const foreign = other.filter((a) => domains.size && a.includes("@") && !domains.has(domainOf(a)));
+  const absent = senders.filter((a) => !isOn(a));
+  // Next to a sender that was read, a mere name is no second sender, even with an "@" in it. An "@" before a domain makes it one.
+  const stray = senders.length ? unread.filter((text) => {
+    const words = new Set(addressWords(text));
+    if ([...words].some((w) => !isOn(w))) return true;
+    // The address on the draft can stand in the same entry, and a comment between the "@" and the domain.
+    const rest = [...words].reduce((t, w) => t.replaceAll(w, " "), text);
+    return [rest, rest.replace(/\([^()]*\)/g, " ")].some((t) => /@\s*[^\s@]+\.[^\s@]/.test(t));
+  }) : [];
+  if (senders.length && !other.length && !absent.length && !stray.length) return undefined;
+
+  let goes = `This reply goes to ${listed(asked)}.`;
+  // Those at another domain come first, so that a long list cannot push them into the count.
+  if (foreign.length) goes = `This reply goes to ${listed([...new Set([...foreign, ...other])])}, but the mail came from ${listed(senders)}, at a different domain.`;
+  else if (other.length && absent.length) goes = `This reply goes to ${listed(other)}, not to the sender, ${listed(absent)}.`;
+  else if (other.length && senders.length) goes = `This reply goes to ${listed(other)} as well as to the sender, ${listed(senders)}.`;
+  else if (absent.length) goes = `This reply goes to ${listed(asked)} and not to ${listed(absent)}, which the mail also gives as its sender.`;
+
+  let who = "";
+  if (stray.length) who = `The sender also wrote "${said(stray)}", and this reply does not go there.`;
+  else if (!senders.length) who = said(unread) ? `The sender's own address could not be read from what the sender wrote: "${said(unread)}".` : "The message does not show who sent it.";
+
+  const check = who || !other.length || foreign.length || domains.size !== 1 ? "Check that this is right before sending." : "";
+  return [goes, who, check].filter(Boolean).join(" ");
+}
+
 /**
  * Picks the message a reply answers and who it goes to, the same way for every provider. `msgs` holds the messages that may be answered, oldest first.
  * The owner is on no list, except when the thread is only a note to self. Anyone who cannot be put on the draft is named in the note.
  */
-export async function replyTarget<M, A>(msgs: M[], owner: A, replyAll: boolean, read: ReplyReader<M, A>): Promise<{ message: M; to: A[]; cc: A[]; note?: string }> {
+export async function replyTarget<M, A>(msgs: M[], owner: A, replyAll: boolean, read: ReplyReader<M, A>): Promise<{ message: M; to: A[]; cc: A[]; note?: string; warning?: string }> {
   if (!msgs.length) throw new ToolError("Thread has no messages to reply to.");
   const key = (a: A) => read.addressOf(a).toLowerCase();
   const self = key(owner);
@@ -379,14 +453,17 @@ export async function replyTarget<M, A>(msgs: M[], owner: A, replyAll: boolean, 
       return !isOwner(a) && !seen.has(key(a)) && !!seen.add(key(a));
     });
   };
-  const result = (message: M, to: A[], cc: A[], note?: string) => {
+  // `asked` is who a Reply-To names, when the reply goes there.
+  const result = (message: M, to: A[], cc: A[], note?: string, asked: A[] = []) => {
     const reached = new Set([self, ...to.map(key), ...cc.map(key)]);
     const lost = [...left].filter((text) => {
       const people = addressWords(text);
       return !people.length || people.some((p) => !reached.has(p.toLowerCase()));
     });
     const leftOut = lost.length ? `Left out, because there is no address here that can be used: ${named(lost)}. Add them yourself if they belong on the reply.` : "";
-    return { message, to, cc, note: [note, leftOut].filter(Boolean).join(" ") || undefined };
+    const senders = () => read.parties(message).from.map((a) => ({ address: read.usable(read.addressOf(a)) ? read.addressOf(a) : "", text: read.textOf(a) }));
+    const warning = asked.length ? redirected(asked.map(read.addressOf), senders(), new Set([...to, ...cc].map(key))) : undefined;
+    return { message, to, cc, note: [note, leftOut].filter(Boolean).join(" ") || undefined, warning };
   };
   // The people the owner's own message went to, or undefined when it names nobody else.
   const followUp = (m: M, note?: string) => {
@@ -410,7 +487,7 @@ export async function replyTarget<M, A>(msgs: M[], owner: A, replyAll: boolean, 
     const { to, cc } = read.parties(m);
     const rest = others([...to, ...cc], visitor);
     const absent = rest.length && !replyAll ? `Also on that message, and not on this reply: ${named(rest.map(read.textOf))}.` : "";
-    return result(m, visitor, replyAll ? rest : [], [skipped, FROM_FORM, absent, CHECK].filter(Boolean).join(" "));
+    return result(m, visitor, replyAll ? rest : [], [skipped, FROM_FORM, absent, CHECK].filter(Boolean).join(" "), visitor);
   };
 
   let message = msgs[msgs.length - 1];
@@ -453,5 +530,5 @@ export async function replyTarget<M, A>(msgs: M[], owner: A, replyAll: boolean, 
   const asked = others(await read.replyTo(message));
   const sender = asked.length ? asked : others(from);
   if (!sender.length) throw new ToolError(`The message has no address to reply to.${left.size ? ` It shows only ${named(left)}.` : ""}`);
-  return result(message, sender, replyAll ? others([...to, ...cc], sender) : [], note);
+  return result(message, sender, replyAll ? others([...to, ...cc], sender) : [], note, asked);
 }

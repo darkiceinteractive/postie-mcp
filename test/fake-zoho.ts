@@ -188,6 +188,8 @@ export const zohoFake = {
   contactRows: {} as Record<string, any[]>,
   categoryRows: {} as Record<string, { category_id: string; category_name: string }[]>,
   calendarEvents: {} as Record<string, any[]>,
+  // Busy times as Zoho sends them, for example 20261215T100000+0530.
+  freeBusy: {} as Record<string, { startTime: string; endTime: string; fbtype: string }[]>,
   workdriveFiles: {} as Record<string, any[]>,
   // External share links by file or folder id, as `attributes` of each link.
   workdriveLinks: {} as Record<string, Record<string, unknown>[]>,
@@ -221,6 +223,7 @@ export const zohoFake = {
     this.contactRows = {};
     this.categoryRows = {};
     this.calendarEvents = {};
+    this.freeBusy = {};
     this.workdriveFiles = {};
     this.workdriveLinks = {};
     this.workdriveShares = {};
@@ -658,7 +661,7 @@ const handlers = [
     if (zohoFake.serviceError) return HttpResponse.json({ errors: [{ code: "FAIL", params: "private-value" }], contacts: [] });
     if (url.host.startsWith("calendar.")) {
       if (path === "/calendars") return HttpResponse.json({ calendars: [{ uid: "main", name: "Main", timezone: "Australia/Brisbane", isdefault: true }] });
-      if (path === "/calendars/freebusy") return HttpResponse.json({ freebusy: [] });
+      if (path === "/calendars/freebusy") return HttpResponse.json({ freebusy: zohoFake.freeBusy[mailbox] ?? [] });
       const events = zohoFake.calendarEvents[mailbox] ??= [{ uid: "event1", etag: "1", title: "Example", isallday: false, dateandtime: { start: "20261213T100000+1000", end: "20261213T110000+1000", timezone: "Australia/Brisbane" } }];
       if (path === "/calendars/main/events" && request.method === "POST") {
         const data = JSON.parse(url.searchParams.get("eventdata") ?? "{}");

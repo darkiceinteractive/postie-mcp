@@ -1,13 +1,13 @@
 // One handler per JSON subcommand (check, deploy, google-steps, microsoft-steps, zoho-steps, secrets, verify, doctor, connect).
 // Each handler returns [result, exitCode]; main.mjs prints the result as the one JSON object. next_action tells the agent or person what to do next.
 // No secret value may appear in a result. wizard.mjs reuses runChecks, deployPlan and connectInfo for the guided setup.
-import { normUrl, readInputs, collectSecretValues, clip } from "./validate.mjs";
+import { normUrl, readInputs, collectSecretValues, validateValue, clip } from "./validate.mjs";
 import { MIN_NODE, nodeVersionOk, nodeVersionMessage } from "../node-check.mjs";
 import { wr, extractWorkersUrl, loginState } from "./wrangler.mjs";
 import { googleSteps, CALENDAR_SCOPES, FILES_SCOPES, CONTACTS_SCOPES, GCLOUD_NOTE } from "./google.mjs";
 import { microsoftSteps, MICROSOFT_SCOPES, MICROSOFT_OPTIONAL_SCOPES, MICROSOFT_CALENDAR_SCOPES, MICROSOFT_FILES_SCOPES, MICROSOFT_CONTACTS_SCOPES, MICROSOFT_TASKS_SCOPES } from "./microsoft.mjs";
 import { zohoSteps, ZOHO_SCOPES, ZOHO_OPTIONAL_SCOPES } from "./zoho.mjs";
-import { applySecrets, browserSetupRefusal, listSecrets } from "./secrets.mjs";
+import { applySecrets, setupRefusal, listSecrets, setFirstKey } from "./secrets.mjs";
 import { verifyServer } from "./verify.mjs";
 import { listClients, isConnectorUrl } from "./clients.mjs";
 
@@ -100,10 +100,11 @@ export async function cmdSecrets(ctx, args) {
 /** What deploy will run, as lines of text. Shown to the person before they approve. */
 export function deployPlan(ctx) {
   const selection = ctx.areas ? `--var POSTIE_AREAS:${ctx.areas.join(",")}` : "--areas REQUIRED";
-  return [`wrangler deploy${ctx.nameFlag ? ` --name ${ctx.nameFlag}` : ""} ${selection}  (from ${ctx.projectDir})`, `This deploy can replace an existing Worker named ${ctx.workerName}; omitted areas will be disabled.`, KV_WORDING];
+  return [`wrangler deploy${ctx.nameFlag ? ` --name ${ctx.nameFlag}` : ""} ${selection}  (from ${ctx.projectDir})`, `This deploy can replace an existing Worker named ${ctx.workerName}; omitted areas will be disabled.`,
+    "A new Worker also gets a TOKEN_KEY secret, the key that encrypts stored sign-ins.", KV_WORDING];
 }
 
-/** `deploy`: without --yes it only returns the plan and exits 1. With --yes it checks for an existing server, runs wrangler deploy and returns the workers.dev URL if one is printed. */
+/** `deploy`: without --yes it only returns the plan and exits 1. With --yes it checks for an existing server, runs wrangler deploy, gives a new Worker its TOKEN_KEY and returns the workers.dev URL if one is printed. */
 export async function cmdDeploy(ctx, args) {
   const plan = deployPlan(ctx);
   if (!ctx.areas) return [{ ok: false, ran: false, will_do: plan, error: "Select all areas to retain using --areas before deploying; the existing selection is unknown.",
@@ -121,15 +122,26 @@ export async function cmdDeploy(ctx, args) {
     return [{ ok: false, ran: false, will_do: plan, error: `Nothing was deployed, because deploy could not check for an existing server and its secrets: ${before.result.error}`,
       next_action: "Fix that, then re-run deploy --yes. For a login problem run `wrangler login`. With several Cloudflare accounts, set CLOUDFLARE_ACCOUNT_ID" }, 1];
   }
-  const refusal = before.ok && browserSetupRefusal(ctx, before.names);
+  const refusal = before.ok && setupRefusal(ctx, before.names);
   if (refusal) return [{ ...refusal, ran: false }, 1];
+  const ownKey = before.noWorker && ctx.env.TOKEN_KEY ? validateValue("TOKEN_KEY", ctx.env.TOKEN_KEY) : undefined;
   const d = await wr(ctx, ["deploy", "--var", `POSTIE_AREAS:${ctx.areas.join(",")}`]);
   if (d.code !== 0) {
-    return [{ ok: false, done: [], error: clip(d.stderr || d.stdout, secretValues),
-      next_action: `Fix the wrangler error, then re-run deploy --yes. ${KV_WORDING} With several Cloudflare accounts set CLOUDFLARE_ACCOUNT_ID` }, 1];
+    // wrangler can fail after it has created the Worker, and the next run has to recognise that one.
+    const first = before.noWorker ? await setFirstKey(ctx, ownKey) : { ok: true };
+    // The key comes first, because another deploy is refused until the Worker has one.
+    const keyless = first.ok || first.noWorker ? "" : `${first.result.error}. ${first.result.next_action}`;
+    return [{ ok: false, done: first.set ? ["wrangler secret put TOKEN_KEY"] : [], error: clip(d.stderr || d.stdout, secretValues),
+      next_action: first.refused ? keyless : `${keyless ? `${keyless}. After that, fix` : "Fix"} the wrangler error, then re-run deploy --yes. ${KV_WORDING} With several Cloudflare accounts set CLOUDFLARE_ACCOUNT_ID` }, 1];
   }
   const url = extractWorkersUrl(d.stdout + d.stderr);
-  return [{ ok: true, done: ["wrangler deploy"], url,
+  const done = ["wrangler deploy"];
+  if (before.noWorker) {
+    const first = await setFirstKey(ctx, ownKey);
+    if (!first.ok) return [{ ...first.result, done, url }, 1];
+    if (first.set) done.push("wrangler secret put TOKEN_KEY");
+  }
+  return [{ ok: true, done, url,
     next_action: url ? `Run google-steps --url ${url} --areas ${ctx.areas.join(",")}, then secrets, then verify --url ${url}`
       : "URL not found in wrangler output; read it from the Cloudflare dashboard, then run google-steps and verify" }, 0];
 }
@@ -150,6 +162,8 @@ export async function cmdDoctor(ctx, args) {
   const steps = [...chk.map((c) => ["check:" + c.name, c]), ...ver.map((c) => ["verify:" + c.name, c])];
   const first = steps.find(([, c]) => !c.ok);
   return [{ ok: !first, url, check: chk, verify: ver, first_broken: first ? first[0] : null,
+    installer_version: ctx.pkg.version,
+    compare_version: `This is the version of the installer, not of the server. To see what the server runs, sign in at ${url}/ and look at the bottom of the page, or ask for postie_status. Postie 0.3.0 and earlier do not show the server version here. If the server is older than the installer, update it the way it was set up`,
     next_action: first ? first[1].fix : "Everything passes. Run connect to add it to your clients" }, first ? 1 : 0];
 }
 

@@ -36,6 +36,29 @@ export const MS_SIGN_IN_SCOPES = ["openid", "email", "offline_access"];
 export interface MicrosoftClient {
   clientId: string;
   clientSecret: string;
+  // Set by server variables, so a new secret goes there and not on the accounts page.
+  fromEnv?: boolean;
+}
+
+const replaceSecret = (fromEnv?: boolean) =>
+  `Create a new client secret in the Microsoft Entra admin center, then ${fromEnv ? "set MICROSOFT_CLIENT_SECRET on the server to its Value" : "save its Value on the accounts page under Provider apps"}. Accounts do not need linking again.`;
+
+export interface SecretWarning {
+  state: "expiring" | "expired";
+  text: string;
+}
+
+const DAY_MS = 86_400_000;
+const WARN_DAYS = 30;
+
+/** What to say at `now` about a saved client secret that expires on `expires` (YYYY-MM-DD), or null when there is nothing to say. Counts whole UTC days; the secret counts as expired from the day after. */
+export function secretWarning(expires: string | null, now: number): SecretWarning | null {
+  if (!expires) return null;
+  const days = Date.parse(expires) / DAY_MS - Math.floor(now / DAY_MS);
+  if (days > WARN_DAYS) return null;
+  if (days < 0) return { state: "expired", text: `The Microsoft app secret expired on ${expires}. ${replaceSecret()}` };
+  const when = days === 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
+  return { state: "expiring", text: `The Microsoft app secret expires on ${expires} (${when}). ${replaceSecret()}` };
 }
 
 /** `code` is Microsoft's error code (for example invalid_grant) or one of this file's own codes such as no_identity. */
@@ -99,6 +122,8 @@ async function tokenRequest(env: Env, client: MicrosoftClient, form: Record<stri
     // AADSTS50173 (password changed or tokens revoked) means a dead grant whatever error it comes with.
     const revoked = (Array.isArray(data.error_codes) && data.error_codes.includes(50173)) || /\bAADSTS50173\b/.test(String(data.error_description ?? ""));
     const code = revoked ? "invalid_grant" : data.error || "token_error";
+    // This is about the app, not the account, so it is not in DEAD_GRANT.
+    if (code === "invalid_client") throw new MicrosoftAuthError(`Microsoft refused the app secret (invalid_client). It has expired or does not match the app. ${replaceSecret(client.fromEnv)}`, code);
     // Entra error descriptions carry trace and correlation ids; the code is enough for the owner.
     throw new MicrosoftAuthError(`Microsoft token endpoint refused the request (${code})`, code);
   }

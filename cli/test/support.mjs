@@ -8,10 +8,18 @@ export const SECRET_ENV = {
 export const WORKER_URL = "https://gmail-accounts.me.workers.dev";
 export const PROJECT = { dir: "/proj", pkg: { name: "mail-hub", version: "1.2.3" }, workerName: "gmail-accounts" };
 
+/** Every secret the installer sets, as on a Worker it has finished setting up. */
+export const INSTALLED = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "OWNER_EMAILS", "TOKEN_KEY"];
+
+/** What `wrangler secret list` answers for a Worker that does not exist. */
+export const missingWorker = (name = PROJECT.workerName) => ({ code: 1, stdout: "", stderr: `\u2718 [ERROR] Worker "${name}" not found.\n\n  If this is a new Worker, run \`wrangler deploy\` first to create it.` });
+
 export class FakeRunner {
-  constructor({ existing = [], loggedIn = true, fail = [], listOutput, deployOutput, hasClaude = false, oldWrangler = false } = {}) {
+  // `deployed` is whether the Worker exists and `existing` is the names of its secrets. They are separate, because a Worker set up in the
+  // browser with SETUP_CODE stored as a plain variable exists and lists no secret: { deployed: true, existing: [] }.
+  constructor({ existing = [], deployed = existing.length > 0, loggedIn = true, fail = [], listOutput, deployOutput, hasClaude = false, oldWrangler = false } = {}) {
     this.calls = [];
-    Object.assign(this, { existing, loggedIn, fail, listOutput, hasClaude, oldWrangler });
+    Object.assign(this, { existing: [...existing], deployed, loggedIn, fail, listOutput, hasClaude, oldWrangler });
     this.deployOutput = deployOutput ?? `Deployed gmail-accounts triggers\n  ${WORKER_URL}\n`;
   }
 
@@ -42,9 +50,15 @@ export class FakeRunner {
       return { code: 0, stdout: "", stderr: "" };
     }
     if (a === "secret" && b === "list") {
-      return { code: 0, stdout: this.listOutput ?? JSON.stringify(this.existing.map((name) => ({ name, type: "secret_text" }))), stderr: "" };
+      if (this.listOutput !== undefined) return { code: 0, stdout: this.listOutput, stderr: "" };
+      if (!this.deployed) return missingWorker(cmd.includes("--name") ? cmd[cmd.indexOf("--name") + 1] : undefined);
+      return { code: 0, stdout: JSON.stringify(this.existing.map((name) => ({ name, type: "secret_text" }))), stderr: "" };
     }
-    if (a === "deploy") return { code: 0, stdout: this.deployOutput, stderr: "" };
+    if (a === "secret" && b === "put" && !this.existing.includes(cmd[3])) this.existing.push(cmd[3]);
+    if (a === "deploy") {
+      this.deployed = true;
+      return { code: 0, stdout: this.deployOutput, stderr: "" };
+    }
     return { code: 0, stdout: "", stderr: "" };
   }
 }
