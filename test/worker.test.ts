@@ -891,7 +891,11 @@ describe("Google account linking", () => {
 
     it("answers an overlapping check with the in-flight result and makes no second Google call", async () => {
       const acct = await seed("a@example.test");
-      const [first, second] = await Promise.all([stub().checkAccount(acct.sub), stub().checkAccount(acct.sub)]);
+      // Two RPCs can arrive sequentially. Start both checks on the same turn inside the Hub.
+      const [first, second] = await runInDurableObject(stub(), hub => Promise.all([
+        hub.checkAccount(acct.sub),
+        hub.checkAccount(acct.sub),
+      ]));
       expect(first).toEqual({ status: "ok" });
       expect(second).toEqual(first);
       expect(fake.calls.filter((c) => c.kind === "gmail" && c.path === "profile")).toHaveLength(1);
