@@ -75,16 +75,16 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "1.10.3",
+    "@cloudflare/vitest-plugin": "1.13.2",
     "@tailwindcss/cli": "4.3.5",
     "@vitest/coverage-istanbul": "5.1.2",
     "axe-core": "4.14.1",
     "esbuild": "0.28.2",
-    "msw": "3.0.8",
+    "msw": "3.0.13",
     "tailwindcss": "4.3.5",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vitest": "5.1.2",
-    "workerd": "1.20261127.1"
+    "workerd": "1.20261227.1"
   },
   "overrides": {
     "ws": "8.23.4"
