@@ -49,6 +49,8 @@ jobs:
         env:
           POSTIE_FETCH_DEPENDENCIES: '1'
         run: npm run check:release
+      - name: Verify the container with isolated settings
+        run: node scripts/docker-smoke.mjs
       - name: Check the performance budget
         run: npm run perf
       - name: Exercise the live runner against local fakes

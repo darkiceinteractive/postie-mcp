@@ -42,7 +42,7 @@ jobs:
           # CI starts at the merge, so it can still be going, or not be listed yet, when the release is published.
           idle=0
           for _ in $(seq 1 100); do
-            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"' || echo "0 unknown")"
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=100" --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"' || echo "0 unknown")"
             going=""
             while read -r run status conclusion; do
               if [ "$conclusion" = "success" ]; then
@@ -87,6 +87,8 @@ jobs:
         env:
           POSTIE_FETCH_DEPENDENCIES: '1'
         run: npm run check:release
+      - name: Verify the container with isolated settings
+        run: node scripts/docker-smoke.mjs
       - name: Check the performance budget
         run: npm run perf
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

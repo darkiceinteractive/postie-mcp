@@ -28,12 +28,13 @@ After the release check, run `npm run coverage`. It reports Worker statements, b
 | `npm run test:transport` | An isolated demo passes health and HTTP checks on loopback ports 18791 and 18792. The interactive preview on 8791 and 8792 can stay open. |
 | `npm run check:release` | Full check, self-hosted build, then the package test with `--transport`. The HTTP tests start the Worker from the fresh npm installation and verify the MCP server version. |
 
-Two more checks run in CI and before publishing, outside `check:release`:
+Three more checks run in CI and before publishing, outside `check:release`:
 
 | Command | What a pass means |
 | --- | --- |
 | `npm run perf` | Response and bundle sizes, latency, cold start and a short stability run are within [the budgets](../scripts/perf-budgets.json). |
 | `npm run test:live:local` | The [live runner](live-tests.md) works end to end against local fake providers. It does not show that a real provider does. |
+| `node scripts/docker-smoke.mjs` | The x64 Docker image serves the installer probes with isolated settings, and a missing module causes a failure. |
 
 CI runs these as separate jobs, described in [CI](ci.md).
 
